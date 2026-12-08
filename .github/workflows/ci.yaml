@@ -65,7 +65,7 @@ jobs:
       - name: Run qlot-uninstaller.sh
         run: |
           scripts/qlot-uninstaller.sh
-          [ ! $(which qlot) ]
+          ! command -v qlot
 
   test-windows:
     name: ${{ matrix.lisp }} on ${{ matrix.os }}
