@@ -11,9 +11,9 @@ ansi() {
 [ -t 1 ] || ansi() { :; }
 errmsg() { printf "%sError: %s%s\n" "$(ansi 31)" "$1" "$(ansi 0)"; }
 
-if [ "$(which sbcl 2>/dev/null)" != "" ]; then
+if command -v sbcl >/dev/null 2>&1; then
   lisp="sbcl"
-elif [ "$(which ros 2>/dev/null)" != "" ]; then
+elif command -v ros >/dev/null 2>&1; then
   lisp="ros +Q -L sbcl-bin run --"
 else
   errmsg "sbcl is required by Qlot."
