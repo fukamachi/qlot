@@ -52,7 +52,7 @@ success() { printf "%s%s%s\n" "$(ansi 32)" "$1" "$(ansi 0)"; }
 check_requirement() {
   for cmd in "$@"
   do
-    if [ "$(which "$cmd" 2>/dev/null)" != "" ]; then
+    if command -v "$cmd" >/dev/null 2>&1; then
       return
     fi
   done
@@ -65,11 +65,9 @@ check_requirement() {
   exit 1
 }
 
-check_requirement "which"
-
-if [ "$(which sbcl 2>/dev/null)" != "" ]; then
+if command -v sbcl >/dev/null 2>&1; then
   lisp="sbcl"
-elif [ "$(which ros 2>/dev/null)" != "" ]; then
+elif command -v ros >/dev/null 2>&1; then
   lisp="ros +Q -L sbcl-bin run --"
 else
   errmsg "sbcl is required to setup Qlot."
@@ -96,7 +94,7 @@ mkdir -p "$QLOT_TMP_DIR"
 # Download
 
 printf "Downloading an archive from '%s'..." "$QLOT_ARCHIVE"
-if [ "$(which curl 2>/dev/null)" != "" ]; then
+if command -v curl >/dev/null 2>&1; then
   curl -sL "$QLOT_ARCHIVE" -o "$QLOT_TMP_DIR/qlot.tar.gz"
 else
   wget -q "$QLOT_ARCHIVE" -O "$QLOT_TMP_DIR/qlot.tar.gz"

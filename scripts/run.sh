@@ -16,15 +16,15 @@ errmsg() { printf "%sError: %s%s\n" "$(ansi 31)" "$1" "$(ansi 0)"; }
 
 # shellcheck disable=SC2153
 if [ "$LISP" = "" ]; then
-  if [ "$(which sbcl 2>/dev/null)" != "" ]; then
+  if command -v sbcl >/dev/null 2>&1; then
     lisp="sbcl"
-  elif [ "$(which ros 2>/dev/null)" != "" ]; then
+  elif command -v ros >/dev/null 2>&1; then
     lisp="ros"
-  elif [ "$(which ecl 2>/dev/null)" != "" ]; then
+  elif command -v ecl >/dev/null 2>&1; then
     lisp="ecl"
-  elif [ "$(which clasp 2>/dev/null)" != "" ]; then
+  elif command -v clasp >/dev/null 2>&1; then
     lisp="clasp"
-  elif [ "$(which abcl 2>/dev/null)" != "" ]; then
+  elif command -v abcl >/dev/null 2>&1; then
     lisp="abcl"
   else
     errmsg "A Lisp implementation is required to run Qlot."

@@ -50,7 +50,7 @@
                  (uiop:run-program #+win32
                                    `("where" ,cmd)
                                    #-win32
-                                   `("which" ,cmd)
+                                   `("sh" "-c" "command -v \"$1\"" "sh" ,cmd)
                                    :output s)))
              (trim-at (position-if
                        (lambda (c)
