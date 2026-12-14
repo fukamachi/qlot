@@ -2,7 +2,7 @@
 
 set -eu
 
-CDPATH= cd -P "$(dirname "$0")/.."
+CDPATH='' cd -P "$(dirname "$0")/.."
 
 scripts/setup.sh
 scripts/run.sh install
