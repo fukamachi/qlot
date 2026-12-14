@@ -19,6 +19,7 @@ uninstall:
 	./scripts/setup.sh
 
 .bundle-libs:
+	./scripts/run.sh install
 	./scripts/run.sh bundle --exclude qlot-tests --exclude "qlot-tests/*"
 
 .PHONY: clean
