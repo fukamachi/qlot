@@ -5,7 +5,7 @@ all: build
 build: .qlot
 
 .PHONY: bundle
-bundle: .bundle-libs
+bundle: build .bundle-libs
 
 .PHONY: install
 install: build
@@ -19,7 +19,8 @@ uninstall:
 	./scripts/setup.sh
 
 .bundle-libs:
-	./scripts/bundle.sh
+	./scripts/run.sh install
+	./scripts/run.sh bundle --exclude qlot-tests --exclude "qlot-tests/*"
 
 .PHONY: clean
 clean:

@@ -52,8 +52,12 @@ jobs:
           curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
       - name: Install Ultralisp
         run: ros -e '(ql-dist:install-dist "http://dist.ultralisp.org/ultralisp/${{ needs.test.outputs.ultralisp_version }}/distinfo.txt" :prompt nil)'
+      - name: Setup Qlot
+        run: scripts/setup.sh
       - name: Bundle dependencies
-        run: scripts/bundle.sh
+        run: |
+          scripts/run.sh install
+          scripts/run.sh bundle --exclude qlot-tests --exclude "qlot-tests/*"
       - name: Create a bundled tarball
         run: |
           tar cvfz /tmp/qlot-${{ github.ref_name }}.tar.gz --exclude '.git' --exclude '.qlot' --exclude '.github' -C ../ qlot
