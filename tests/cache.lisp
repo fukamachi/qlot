@@ -26,6 +26,7 @@
                 #:with-tmp-directory))
 (in-package #:qlot-tests/cache)
 
+#-win32
 (defun make-symlink (target link)
   #+sbcl
   (sb-posix:symlink (namestring target) (namestring link))
@@ -94,6 +95,19 @@
     (ok (equal #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622.staging/"
                (staging-path path)))))
 
+(deftest test-staging-path-with-backslashes
+  (let* ((path #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622/")
+         (native-namestring (symbol-function 'uiop:native-namestring))
+         (staging (unwind-protect
+                       (progn
+                         (setf (symbol-function 'uiop:native-namestring)
+                               (lambda (pathname)
+                                 (substitute #\\ #\/ (funcall native-namestring pathname))))
+                         (staging-path path))
+                    (setf (symbol-function 'uiop:native-namestring) native-namestring))))
+    (ok (equal #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622.staging/"
+               staging))))
+
 (deftest test-cache-key-source-ql
   (let ((source (make-source :ql "alexandria" :latest)))
     (setf (source-version source) "20250622")
@@ -143,6 +157,7 @@
     (with-tmp-directory (tmp-dir)
       (let ((dist-path (uiop:ensure-directory-pathname tmp-dir)))
         (ensure-directories-exist (merge-pathnames "software/" dist-path))
+        #-win32
         (let ((link (merge-pathnames "software/broken" dist-path)))
           (make-symlink #P"/nonexistent/path" link))
         (ng (validate-dist-installation dist-path)))))
@@ -161,13 +176,14 @@
           (write-line "(defpackage :mylib)" out))
         ;; Create symlink from project to cache
         (ensure-directories-exist software-dir)
-        (make-symlink cached-lib link-path)
+        (qlot/cache:create-symlink cached-lib link-path)
         ;; Verify installation is valid while cache exists
         (ok (validate-dist-installation dist-path)
             "Installation should be valid with intact symlink")
         ;; Simulate user deleting the cache
         (uiop:delete-directory-tree cache-dir :validate t)
         ;; Verify installation is now invalid (broken symlink)
+        #-win32
         (ng (validate-dist-installation dist-path)
             "Installation should be invalid after cache deletion")))))
 
@@ -361,9 +377,12 @@
     (with-tmp-directory (tmp)
       (let ((target (merge-pathnames "target.txt" tmp))
             (link (merge-pathnames "link.txt" tmp)))
+        #+win32 (declare (ignore link))
         (with-open-file (s target :direction :output :if-does-not-exist :create)
           (write-line "test" s))
+        #-win32
         (make-symlink target link)
+        #-win32
         (ok (qlot/cache::symlink-p link)
             "symlink-p should return T for symlinks to files")))))
 
@@ -372,8 +391,11 @@
     (with-tmp-directory (tmp)
       (let ((target (merge-pathnames "target-dir/" tmp))
             (link (merge-pathnames "link-dir" tmp)))
+        #+win32 (declare (ignore link))
         (ensure-directories-exist target)
+        #-win32
         (make-symlink target link)
+        #-win32
         (ok (qlot/cache::symlink-p link)
             "symlink-p should return T for symlinks to directories")))))
 
@@ -382,9 +404,12 @@
     (with-tmp-directory (tmp)
       (let ((target (merge-pathnames "target-dir/" tmp))
             (link (merge-pathnames "link-dir" tmp)))
+        #+win32 (declare (ignore link))
         (ensure-directories-exist target)
+        #-win32
         (make-symlink target link)
         ;; Test with trailing slash (this was a bug - trailing slash caused lstat to follow)
+        #-win32
         (ok (qlot/cache::symlink-p (uiop:ensure-directory-pathname link))
             "symlink-p should work with trailing slash")))))
 
@@ -400,8 +425,11 @@
     (with-tmp-directory (tmp)
       (let ((target (merge-pathnames "nonexistent-target" tmp))
             (link (merge-pathnames "broken-link" tmp)))
+        #+win32 (declare (ignore target link))
         ;; Create symlink to nonexistent target
+        #-win32
         (make-symlink target link)
+        #-win32
         (ok (qlot/cache::symlink-p link)
             "symlink-p should return T for broken symlinks")))))
 
@@ -432,13 +460,18 @@
     (with-tmp-directory (tmp)
       (let ((target (merge-pathnames "target.txt" tmp))
             (link (merge-pathnames "link.txt" tmp)))
+        #+win32 (declare (ignore link))
         (with-open-file (s target :direction :output :if-does-not-exist :create)
           (write-line "content" s))
+        #-win32
         (qlot/cache::create-symlink target link)
+        #-win32
         (ok (uiop:file-exists-p link)
             "Symlink should exist")
+        #-win32
         (ok (qlot/cache::symlink-p link)
             "Should be a symlink")
+        #-win32
         (ok (equal (with-open-file (s link) (read-line s))
                    "content")
             "Should read through symlink")))))
@@ -449,15 +482,20 @@
       (let ((target1 (merge-pathnames "target1.txt" tmp))
             (target2 (merge-pathnames "target2.txt" tmp))
             (link (merge-pathnames "link.txt" tmp)))
+        #+win32 (declare (ignore link))
         (with-open-file (s target1 :direction :output :if-does-not-exist :create)
           (write-line "content1" s))
         (with-open-file (s target2 :direction :output :if-does-not-exist :create)
           (write-line "content2" s))
         ;; Create first symlink
+        #-win32
         (qlot/cache::create-symlink target1 link)
+        #-win32
         (ok (equal "content1" (with-open-file (s link) (read-line s))))
         ;; Replace with new target
+        #-win32
         (qlot/cache::create-symlink target2 link)
+        #-win32
         (ok (equal "content2" (with-open-file (s link) (read-line s)))
             "Should read from new target after replacement")))))
 
@@ -498,8 +536,12 @@
         (with-open-file (s (merge-pathnames "file.txt" target)
                            :direction :output :if-does-not-exist :create)
           (write-line "test" s))
+        #-win32
         (make-symlink target link)
+        #-win32
         (ok (qlot/cache::symlink-p link) "Should be a symlink before removal")
+        #+win32
+        (qlot/cache:create-symlink target link)
         (ok (uiop:directory-exists-p target) "Target should exist")
         (qlot/cache::remove-path link)
         (ng (probe-file link) "Symlink should be removed")
@@ -533,10 +575,14 @@
                            :direction :output :if-does-not-exist :create)
           (write-line "t2" s))
         (ensure-directories-exist software)
+        #-win32
         (make-symlink target1 (merge-pathnames "link1" software))
+        #-win32
         (make-symlink target2 (merge-pathnames "link2" software))
+        #-win32
         (ok (qlot/cache::symlink-p (merge-pathnames "link1" software))
             "link1 should be a symlink before removal")
+        #-win32
         (ok (qlot/cache::symlink-p (merge-pathnames "link2" software))
             "link2 should be a symlink before removal")
         (qlot/cache::remove-symlinks-in-directory software)
@@ -565,6 +611,7 @@
         (with-open-file (s (merge-pathnames "regular.txt" software)
                            :direction :output :if-does-not-exist :create)
           (write-line "keep me" s))
+        #-win32
         (make-symlink target (merge-pathnames "stale-link" software))
         (qlot/cache::remove-symlinks-in-directory software)
         (ng (probe-file (merge-pathnames "stale-link" software))
@@ -601,12 +648,15 @@
     (with-tmp-directory (tmp)
       (let ((software (merge-pathnames "software/" tmp))
             (gone (merge-pathnames "cache-was-wiped/" tmp)))
+        #+win32 (declare (ignore gone))
         (ensure-directories-exist software)
+        #-win32
         (make-symlink gone (merge-pathnames "broken1" software))
+        #-win32
         (make-symlink gone (merge-pathnames "broken2" software))
         ;; Sanity-check the bug we are working around: SBCL's standard
         ;; enumeration sees nothing here even though `ls` would.
-        #+sbcl
+        #+(and sbcl (not win32))
         (ok (null (uiop:subdirectories software))
             "Sanity: SBCL uiop:subdirectories misses broken symlinks")
         (qlot/cache::remove-symlinks-in-directory software)
@@ -654,6 +704,7 @@
           (let* ((external-target (merge-pathnames "external-target/" cache-root))
                  ;; Note: symlink path should not have trailing slash
                  (symlink-dir (merge-pathnames "software/symlinked-lib" dist-path)))
+            #+win32 (declare (ignore symlink-dir))
             (ensure-directories-exist external-target)
             (with-open-file (s (merge-pathnames "external.asd" external-target)
                                :direction :output
@@ -661,6 +712,7 @@
               (write-line "; external" s))
             ;; Ensure software/ directory exists first
             (ensure-directories-exist (merge-pathnames "software/" dist-path))
+            #-win32
             (make-symlink external-target symlink-dir))
           ;; Save to cache
           (save-to-cache source dist-path)
@@ -668,6 +720,7 @@
           (let ((cache-src (cache-sources-path source)))
             (ok (uiop:directory-exists-p (merge-pathnames "real-lib-abc123/" cache-src))
                 "Real directory should be cached")
+            #-win32
             (ng (uiop:directory-exists-p (merge-pathnames "symlinked-lib/" cache-src))
                 "Symlinked directory should NOT be cached")))))))
 

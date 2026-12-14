@@ -82,9 +82,11 @@ jobs:
     steps:
       - uses: msys2/setup-msys2@v2
         with:
+          msystem: UCRT64
           update: true
           install: >-
             git
+            mingw-w64-ucrt-x86_64-roswell
       - name: Prepare git
         run: git config --global core.autocrlf input
         shell: bash
@@ -107,7 +109,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ros -s rove -e '(or (rove:run :qlot-tests) (uiop:quit -1))'
+          ros -e '(sb-ext:disable-debugger)' -s rove -s qlot-tests -e '(unless (rove:run :qlot-tests) (uiop:quit 1))'
 
   test-exec:
     name: qlot exec - ${{ matrix.lisp }} on ${{ matrix.os }}

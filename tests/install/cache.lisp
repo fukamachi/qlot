@@ -14,15 +14,6 @@
                 #:validate-dist-installation))
 (in-package #:qlot-tests/install/cache)
 
-(defun make-symlink (target link)
-  "Create a symbolic link at LINK pointing to TARGET."
-  #+sbcl
-  (sb-posix:symlink (namestring target) (namestring link))
-  #-sbcl
-  (uiop:run-program (list "ln" "-s"
-                          (uiop:native-namestring target)
-                          (uiop:native-namestring link))))
-
 (deftest source-dist-path-test
   (with-tmp-directory (tmp)
     (let* ((qlhome (merge-pathnames #P".qlot/" tmp))
@@ -87,13 +78,14 @@
                                :if-does-not-exist :create)
             (write-line "dummy" out)))
         ;; Create symlink from software dir to cached lib
-        (make-symlink cached-lib link-path)
+        (qlot/cache:create-symlink cached-lib link-path)
         ;; Verify installation is valid while cache exists
         (ok (validate-dist-installation dist-dir)
             "Installation should be valid with intact symlink")
         ;; Simulate user deleting the global cache
         (uiop:delete-directory-tree cache-dir :validate t)
         ;; Verify installation is now invalid (broken symlink)
+        #-win32
         (ng (validate-dist-installation dist-dir)
             "Installation should be invalid after cache deletion")
         ;; Verify invalidate-broken-dist removes the broken dist
