@@ -260,10 +260,11 @@ release hook handles caching. Only metadata needs source-level caching."
                (uiop:split-string path :separator "/"))))
 
 (defun staging-path (pathname)
-  (let* ((namestring (uiop:native-namestring (uiop:ensure-directory-pathname pathname)))
-         (trimmed (string-right-trim "/" namestring)))
-    (uiop:ensure-directory-pathname
-     (format nil "~A.staging/" trimmed))))
+  (let* ((target (uiop:ensure-directory-pathname pathname))
+         (directory (pathname-directory target))
+         (staging-name (concatenate 'string (car (last directory)) ".staging")))
+    (make-pathname :directory (append (butlast directory) (list staging-name))
+                   :defaults target)))
 
 (defun url-has-credentials-p (url)
   (when (stringp url)

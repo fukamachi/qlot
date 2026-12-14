@@ -95,6 +95,19 @@
     (ok (equal #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622.staging/"
                (staging-path path)))))
 
+(deftest test-staging-path-with-backslashes
+  (let* ((path #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622/")
+         (native-namestring (symbol-function 'uiop:native-namestring))
+         (staging (unwind-protect
+                       (progn
+                         (setf (symbol-function 'uiop:native-namestring)
+                               (lambda (pathname)
+                                 (substitute #\\ #\/ (funcall native-namestring pathname))))
+                         (staging-path path))
+                    (setf (symbol-function 'uiop:native-namestring) native-namestring))))
+    (ok (equal #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622.staging/"
+               staging))))
+
 (deftest test-cache-key-source-ql
   (let ((source (make-source :ql "alexandria" :latest)))
     (setf (source-version source) "20250622")
