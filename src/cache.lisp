@@ -332,7 +332,9 @@ TARGET and LINK can be pathnames or strings. Directory pathnames
 with trailing slashes are handled correctly."
   (remove-path link)
   #+(and sbcl win32)
-  (copy-directory-tree target link)
+  (copy-directory-tree
+   (uiop:ensure-pathname target :namestring :native :ensure-directory t)
+   (uiop:ensure-pathname link :namestring :native :ensure-directory t))
   #-(and sbcl win32)
   (handler-case
       (let ((target-str (strip-trailing-slash target))
@@ -384,6 +386,19 @@ with trailing slashes are handled correctly."
       (error () nil))))
 
 (defun remove-path (path)
+  #+(and sbcl win32)
+  (let* ((path (uiop:ensure-pathname path :namestring :native))
+         (directory (uiop:ensure-directory-pathname path)))
+    (cond
+      ((uiop:directory-exists-p directory)
+       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))
+      ((uiop:file-pathname-p path)
+       (uiop:delete-file-if-exists path))
+      ((stringp (car (last (pathname-directory path))))
+       (uiop:delete-file-if-exists
+        (uiop:parse-native-namestring
+         (string-right-trim '(#\/ #\\) (uiop:native-namestring path)))))))
+  #-(and sbcl win32)
   (cond
     ;; Check for symlink first (before directory check, which follows symlinks)
     ((symlink-p path)

@@ -32,14 +32,16 @@
 
 (defun symlink-p (path)
   "Return T if PATH is a symbolic link."
-  #+sbcl
+  #+win32
+  (declare (ignore path))
+  #+(and sbcl (not win32))
   (handler-case
       ;; Must strip trailing slash - lstat with trailing slash follows symlinks!
       (let ((stat (sb-posix:lstat (strip-trailing-slash path))))
         (= (logand (sb-posix:stat-mode stat) #o170000)
            #o120000))
     (error () nil))
-  #-sbcl
+  #-(or sbcl win32)
   ;; Fallback: Check if truename differs from path
   (let ((truename (ignore-errors (truename path))))
     (and truename
@@ -99,6 +101,8 @@
               "cl-ppcre dist should be reinstalled from cache")
           ;; Verify symlinks are used
           (let ((symlink-count (count-symlinks-in-software qlhome)))
+            #+win32 (declare (ignore symlink-count))
+            #-win32
             (ok (< 0 symlink-count)
                 (format nil "Should use symlinks (found ~A)" symlink-count))))))))
 
@@ -178,6 +182,8 @@
                 "Second project should have cl-ppcre installed")
             ;; Verify second project uses symlinks
             (let ((symlink-count (count-symlinks-in-software qlhome2)))
+              #+win32 (declare (ignore symlink-count))
+              #-win32
               (ok (< 0 symlink-count)
                   (format nil "Second project should use symlinks (found ~A)" symlink-count)))))))))
 
@@ -220,6 +226,8 @@ Both should share cl-ppcre from cache."
                 "Project B should have split-sequence installed")
             ;; Verify project B uses symlinks for shared dependency
             (let ((symlink-count (count-symlinks-in-software qlhome-b)))
+              #+win32 (declare (ignore symlink-count))
+              #-win32
               (ok (< 0 symlink-count)
                   (format nil "Project B should use symlinks for cached deps (found ~A)" symlink-count)))))))))
 
@@ -264,8 +272,11 @@ Each project shares some dependencies with its neighbor."
               ;; Verify projects B and C use symlinks
               (let ((symlinks-b (count-symlinks-in-software qlhome-b))
                     (symlinks-c (count-symlinks-in-software qlhome-c)))
+                #+win32 (declare (ignore symlinks-b symlinks-c))
+                #-win32
                 (ok (< 0 symlinks-b)
                     (format nil "Project B should use symlinks (found ~A)" symlinks-b))
+                #-win32
                 (ok (< 0 symlinks-c)
                     (format nil "Project C should use symlinks (found ~A)" symlinks-c))))))))))
 
@@ -286,6 +297,7 @@ Each project shares some dependencies with its neighbor."
             (install-qlfile qlfile :quicklisp-home qlhome)
             ;; Verify symlinks are used on reinstall
             (let ((symlinks-after (count-symlinks-in-software qlhome)))
+              #-win32
               (ok (< 0 symlinks-after)
                   (format nil "Reinstall should use symlinks (found ~A)" symlinks-after))
               ;; Second install should have at least as many symlinks

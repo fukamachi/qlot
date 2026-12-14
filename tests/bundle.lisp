@@ -4,6 +4,7 @@
   (:import-from #:qlot/bundle
                 #:local-project-paths
                 #:create-local-project-symlinks)
+  #-win32
   (:import-from #:qlot/cache
                 #:symlink-p)
   (:import-from #:qlot/utils/tmp
@@ -84,6 +85,8 @@
         (let* ((proj-name (car (last (pathname-directory proj))))
                (link (merge-pathnames (format nil "local-projects/~A" proj-name)
                                       bundle-dir)))
+          #+win32 (declare (ignore link))
+          #-win32
           (ok (symlink-p link))))))
 
   (testing "symlink target resolves to the actual project directory"
@@ -94,7 +97,9 @@
         (let* ((proj-name (car (last (pathname-directory proj))))
                (link (merge-pathnames (format nil "local-projects/~A" proj-name)
                                       bundle-dir)))
+          #+win32 (declare (ignore link))
           ;; truename through the symlink should resolve to the actual dir
+          #-win32
           (ok (uiop:pathname-equal (uiop:ensure-directory-pathname (truename link))
                                    proj))))))
 
@@ -108,7 +113,10 @@
                  (name-b (car (last (pathname-directory proj-b))))
                  (link-a (merge-pathnames (format nil "local-projects/~A" name-a) bundle-dir))
                  (link-b (merge-pathnames (format nil "local-projects/~A" name-b) bundle-dir)))
+            #+win32 (declare (ignore link-a link-b))
+            #-win32
             (ok (symlink-p link-a))
+            #-win32
             (ok (symlink-p link-b)))))))
 
   (testing "is idempotent when called twice"
@@ -127,6 +135,8 @@
         (let* ((proj-name (car (last (pathname-directory proj))))
                (link (merge-pathnames (format nil "local-projects/~A" proj-name)
                                       bundle-dir)))
+          #+win32 (declare (ignore link))
+          #-win32
           (ok (symlink-p link))))))
 
   (testing "skips non-existent local project paths"
@@ -145,8 +155,10 @@
         (let* ((proj-name (car (last (pathname-directory proj))))
                (link (merge-pathnames (format nil "local-projects/~A" proj-name)
                                       bundle-dir)))
+          #+win32 (declare (ignore link))
           (ok (uiop:directory-exists-p (merge-pathnames #P"local-projects/" bundle-dir))
               "local-projects/ directory was created")
+          #-win32
           (ok (symlink-p link))))))
 
   (testing "overwrites existing non-symlink file at symlink location"
@@ -164,8 +176,10 @@
           (ok (uiop:file-exists-p link-path) "precondition: regular file exists")
           ;; Should replace the file with a symlink
           (create-local-project-symlinks (list proj) bundle-dir)
+          #-win32
           (ok (symlink-p link-path)
               "regular file replaced by symlink")
+          #-win32
           (ok (uiop:pathname-equal (uiop:ensure-directory-pathname (truename link-path))
                                    proj)
               "symlink points to correct target")))))
@@ -181,6 +195,7 @@
                (link (merge-pathnames (format nil "local-projects/~A" proj-name)
                                       bundle-dir)))
           ;; Verify the symlink exists as an actual filesystem entry
+          #-win32
           (ok (symlink-p link) "symlink exists on disk")
           ;; Verify we can list it in the directory
           (let ((entries (uiop:subdirectories (merge-pathnames #P"local-projects/" bundle-dir))))
@@ -189,3 +204,22 @@
           ;; Verify reading through the symlink works
           (ok (uiop:directory-exists-p link)
               "symlink target is accessible as directory"))))))
+
+(deftest bundles-local-project-files
+  (with-tmp-directory (tmp)
+    (let* ((project (merge-pathnames #P"example/" tmp))
+           (bundle (merge-pathnames #P"bundle/" tmp))
+           (local-projects (merge-pathnames #P"local-projects/" bundle))
+           (bundled-project (merge-pathnames #P"example/" local-projects)))
+      (dolist (file '("x.txt" "sub/y.txt"))
+        (let ((path (merge-pathnames file project)))
+          (ensure-directories-exist path)
+          (with-open-file (out path :direction :output)
+            (write-string file out))))
+      (create-local-project-symlinks (list project) bundle)
+      (dolist (file '("x.txt" "sub/y.txt"))
+        (let ((path (merge-pathnames file bundled-project)))
+          (ok (and (uiop:file-exists-p path)
+                   (string= file (uiop:read-file-string path))))))
+      (ok (equal (list bundled-project)
+                 (uiop:directory* (merge-pathnames #P"*.*" local-projects)))))))

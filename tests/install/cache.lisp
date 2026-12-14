@@ -14,6 +14,7 @@
                 #:validate-dist-installation))
 (in-package #:qlot-tests/install/cache)
 
+#-win32
 (defun make-symlink (target link)
   "Create a symbolic link at LINK pointing to TARGET."
   #+sbcl
@@ -87,13 +88,17 @@
                                :if-does-not-exist :create)
             (write-line "dummy" out)))
         ;; Create symlink from software dir to cached lib
+        #-win32
         (make-symlink cached-lib link-path)
+        #+win32
+        (qlot/cache:create-symlink cached-lib link-path)
         ;; Verify installation is valid while cache exists
         (ok (validate-dist-installation dist-dir)
             "Installation should be valid with intact symlink")
         ;; Simulate user deleting the global cache
         (uiop:delete-directory-tree cache-dir :validate t)
         ;; Verify installation is now invalid (broken symlink)
+        #-win32
         (ng (validate-dist-installation dist-dir)
             "Installation should be invalid after cache deletion")
         ;; Verify invalidate-broken-dist removes the broken dist

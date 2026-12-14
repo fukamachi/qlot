@@ -1,6 +1,7 @@
 (defpackage #:qlot-tests/quicklisp/clean
   (:use #:cl
         #:rove)
+  (:import-from #:qlot/cache)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory))
 (in-package #:qlot-tests/quicklisp/clean)
@@ -19,6 +20,7 @@
 (defmethod ql-dist:local-archive-file ((release test-release))
   (test-archive-path release))
 
+#-win32
 (defun make-symlink (target link)
   #+sbcl
   (sb-posix:symlink (namestring target) (namestring link))
@@ -63,7 +65,10 @@
         (write-line "dummy" out))
       (ensure-directories-exist cache-target)
       (ensure-directories-exist software-dir)
+      #-win32
       (make-symlink cache-target symlink-file)
+      #+win32
+      (qlot/cache:create-symlink cache-target symlink-file)
       (ok (uiop:directory-exists-p symlink-path) "symlink exists before clean")
       (let* ((present-directories (ql-dist::directory-entries
                                    (ql-dist:relative-to dist "software/")))
