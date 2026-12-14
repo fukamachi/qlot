@@ -34,6 +34,18 @@ if [ ! -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ]; then
         --eval '(ql-dist:install-dist "https://beta.quicklisp.org/dist/quicklisp.txt" :prompt nil)'
     fi
   fi
+  # Quicklisp's cl+ssl fails on OpenSSL 4 (issue #363). Delete once Quicklisp ships the fix.
+  if [ ! -d "$QLOT_SOURCE_DIR/.qlot/local-projects/cl-plus-ssl-master" ]; then
+    url=https://github.com/cl-plus-ssl/cl-plus-ssl/archive/refs/heads/master.tar.gz
+    archive="$QLOT_SOURCE_DIR/.qlot/tmp/cl-plus-ssl.tar.gz"
+    if command -v curl >/dev/null; then
+      curl -sSfL "$url" -o "$archive"
+    else
+      wget -q "$url" -O "$archive"
+    fi
+    tar xzf "$archive" -C "$QLOT_SOURCE_DIR/.qlot/tmp"
+    mv "$QLOT_SOURCE_DIR/.qlot/tmp/cl-plus-ssl-master" "$QLOT_SOURCE_DIR/.qlot/local-projects/"
+  fi
 fi
 
 if [ -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ]; then
