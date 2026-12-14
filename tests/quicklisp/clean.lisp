@@ -20,15 +20,6 @@
 (defmethod ql-dist:local-archive-file ((release test-release))
   (test-archive-path release))
 
-#-win32
-(defun make-symlink (target link)
-  #+sbcl
-  (sb-posix:symlink (namestring target) (namestring link))
-  #-sbcl
-  (uiop:run-program (list "ln" "-s"
-                          (uiop:native-namestring target)
-                          (uiop:native-namestring link))))
-
 (deftest clean-preserves-software-symlink
   (with-tmp-directory (tmp-dir)
     (let* ((archives-dir (merge-pathnames #P"archives/" tmp-dir))
@@ -65,9 +56,6 @@
         (write-line "dummy" out))
       (ensure-directories-exist cache-target)
       (ensure-directories-exist software-dir)
-      #-win32
-      (make-symlink cache-target symlink-file)
-      #+win32
       (qlot/cache:create-symlink cache-target symlink-file)
       (ok (uiop:directory-exists-p symlink-path) "symlink exists before clean")
       (let* ((present-directories (ql-dist::directory-entries

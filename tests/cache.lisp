@@ -176,9 +176,6 @@
           (write-line "(defpackage :mylib)" out))
         ;; Create symlink from project to cache
         (ensure-directories-exist software-dir)
-        #-win32
-        (make-symlink cached-lib link-path)
-        #+win32
         (qlot/cache:create-symlink cached-lib link-path)
         ;; Verify installation is valid while cache exists
         (ok (validate-dist-installation dist-path)
