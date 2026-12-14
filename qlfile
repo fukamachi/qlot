@@ -1,0 +1,2 @@
+# Delete this entry once Quicklisp ships the cl+ssl OpenSSL 4 fix.
+ultralisp cl-plus-ssl-cl-plus-ssl
