@@ -113,8 +113,7 @@
                 (let ((name (dep-list-name dep)))
                   (etypecase name
                     ((or symbol string) (string-downcase name))
-                    (list (ecase (first name)
-                            (:require (normalize (second name))))))))
+                    (list (normalize name)))))
                ((or (symbolp dep)
                     (stringp dep))
                 (string-downcase dep))

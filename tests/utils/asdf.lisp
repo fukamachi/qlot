@@ -17,3 +17,15 @@
     (ok (null (set-difference (gethash (asdf:system-source-file :qlot-tests) system-hash)
                               '("qlot-tests" "qlot-tests/patched")
                               :test 'equal)))))
+
+(deftest read-asd-form-feature-tests
+  (qlot/utils/asdf:with-traversal-context
+    (let ((qlot/utils/asdf::*load-asd-file* #P"/tmp/feature-deps.asd"))
+      (qlot/utils/asdf::read-asd-form
+       '(asdf:defsystem "feature-deps"
+          :depends-on ("cl-ppcre"
+                       (:feature (:or) (:version "alexandria" "1.0"))
+                       (:feature :sbcl (:feature :unix "babel"))
+                       (:feature :sbcl (:require "sb-posix")))))
+      (ok (equal (gethash qlot/utils/asdf::*load-asd-file* qlot/utils/asdf:*registry*)
+                 '(("feature-deps" "alexandria" "babel" "cl-ppcre")))))))
