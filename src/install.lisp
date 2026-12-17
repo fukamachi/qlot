@@ -171,23 +171,27 @@ This makes Quicklisp recognize the release as installed."
   "When T, the release-level cache :around method performs caching.")
 
 (defvar *release-cache-method-loaded* nil
-  "Flag to track if the release cache :around method has been loaded.")
+  "When T, the CLI release cache hook and uninstall methods are installed.")
+
+(defun enable-cli-release-cache ()
+  (unless (uiop:find-symbol* '#:*release-cache-install-hook* '#:qlot/local-init/cache nil)
+    (load (asdf:system-relative-pathname :qlot #P"local-init/qlot-30-cache.lisp")))
+  (uiop:symbol-call '#:qlot/local-init/cache '#:setup-release-cache-method)
+  (setf (symbol-value (uiop:find-symbol* '#:*release-cache-install-hook* '#:qlot/local-init/cache))
+        (lambda (release next-method)
+          (if (and *release-cache-active* *cache-enabled*)
+              (release-cache-install-around release next-method)
+              (funcall next-method)))))
 
 (defun load-release-cache-method ()
-  "Define the :around method for release-level caching.
+  "Set up release-level caching and the corresponding uninstall methods.
 Should be called after Quicklisp is loaded."
   (unless *release-cache-method-loaded*
-    (let ((install-sym (uiop:intern* '#:install '#:ql-dist))
-          (uninstall-sym (uiop:intern* '#:uninstall '#:ql-dist))
+    (let ((uninstall-sym (uiop:intern* '#:uninstall '#:ql-dist))
           (release-sym (uiop:intern* '#:release '#:ql-dist))
           (dist-class-sym (uiop:intern* '#:dist '#:ql-dist))
           (base-directory-sym (uiop:intern* '#:base-directory '#:ql-dist))
           (local-archive-file-sym (uiop:intern* '#:local-archive-file '#:ql-dist)))
-      (eval
-       `(defmethod ,install-sym :around ((release ,release-sym))
-          (if (and *release-cache-active* qlot/cache:*cache-enabled*)
-              (release-cache-install-around release (lambda () (call-next-method)))
-              (call-next-method))))
       ;; Patch release-level uninstall to handle cache artifacts:
       ;; - Missing archive files (from cache restoration)
       ;; - Symlinked release directories (from release-level cache)
@@ -225,6 +229,7 @@ Should be called after Quicklisp is loaded."
           (let ((software-dir (merge-pathnames "software/" (,base-directory-sym dist))))
             (qlot/cache:remove-symlinks-in-directory software-dir))
           (call-next-method))))
+    (enable-cli-release-cache)
     (setf *release-cache-method-loaded* t)))
 
 (defmacro with-release-cache (&body body)
