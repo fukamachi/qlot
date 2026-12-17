@@ -462,4 +462,5 @@ This makes Quicklisp recognize the release as installed."
 ;;;
 
 (initialize-cache)
-(setup-release-cache-method)
+(when *cache-enabled*
+  (setup-release-cache-method))

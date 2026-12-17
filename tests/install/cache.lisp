@@ -279,3 +279,33 @@
   (assert (= local-calls ~D)))"
                          (if no-cache 0 1)))
            :no-cache no-cache))))))
+
+#+sbcl
+(deftest disabled-release-cache-method
+  (with-tmp-directory (tmp)
+    (let ((home (merge-pathnames "quicklisp/" tmp))
+          (cache-directory (merge-pathnames "cache/" tmp))
+          (local-init (asdf:system-relative-pathname
+                       :qlot "local-init/qlot-30-cache.lisp")))
+      (make-release-cache-quicklisp-home home)
+      (delete-file (merge-pathnames "local-init/qlot-30-cache.lisp" home))
+      (check-release-cache-child
+       home cache-directory
+       (list *stub-release-install-form*
+             "(progn
+                (defvar *existing-wrapper-calls* 0)
+                (defmethod ql-dist:install :around ((release ql-dist:release))
+                  (incf *existing-wrapper-calls*)
+                  (call-next-method)))"
+             (format nil "(let ((method ~A))
+                            (load ~S)
+                            (ql-dist:install *release*)
+                            (let ((same-method (eq method ~A)))
+                              (assert (and same-method
+                                           (= *existing-wrapper-calls* 1)
+                                           (= *primary-calls* 1))
+                                      ()
+                                      \"same-method=~~A, existing-wrapper-calls=~~A, primary-calls=~~A\"
+                                      same-method *existing-wrapper-calls* *primary-calls*)))"
+                     *release-install-method-form* local-init *release-install-method-form*))
+       :no-cache t))))
