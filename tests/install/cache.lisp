@@ -140,9 +140,12 @@
     (with-open-file (out script :direction :output :if-exists :supersede)
       (write-line "(require :asdf)" out)
       (when (member :ros.init *features*)
-        (format out "(asdf:initialize-output-translations '~S)~%"
-                (list :output-translations (list t (merge-pathnames "fasls/" home))
-                      :ignore-inherited-configuration)))
+        (let ((fasls (make-pathname :directory (append (pathname-directory home) '("fasls"))
+                                    :defaults home)))
+          (format out "(asdf:initialize-output-translations '~S)~%"
+                  `(:output-translations
+                    (t (,fasls :**/ :*.*.*))
+                    :ignore-inherited-configuration))))
       (write-line "(defun report-redefinition (warning)
                      (format *error-output* \"~&WARNING: ~A~%\" warning)
                      (muffle-warning warning))" out)
@@ -237,6 +240,9 @@
                           (assert (find-method #'ql-dist:uninstall '(:around)
                                                (list (find-class class)))))")
                  check-dispatch (list check-method))))
+      (testing "Quicklisp setup before the CLI with the Roswell feature"
+        (let ((*features* (adjoin :ros.init *features*)))
+          (check-release-cache-child home cache-directory load-cli)))
       (delete-file local-init)
       (testing "CLI before the cache local-init file"
         (check-release-cache-child
