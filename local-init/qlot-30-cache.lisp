@@ -434,32 +434,33 @@ This makes Quicklisp recognize the release as installed."
 ;;; Method setup
 ;;;
 
-(defun qlot-install-mode-p ()
-  "Check if we're running inside qlot install (where :around method handles caching)."
-  (and (find-package '#:qlot/install)
-       (let ((sym (find-symbol (string '#:*release-cache-active*) '#:qlot/install)))
-         (and sym (boundp sym) (symbol-value sym)))))
+(defvar *release-cache-method-defined* nil)
+
+(defvar *release-cache-install-hook* nil
+  "When set by qlot/install, handle release installation in place of local caching.")
 
 (defun setup-release-cache-method ()
-  "Define an :around method on ql-dist:install to enable release-level caching.
-Uses eval to avoid read-time symbol resolution errors on environments
-where ql-dist symbols are not yet available."
-  (when (and *cache-enabled* (find-package '#:ql-dist))
-    (let ((install-sym (intern (string '#:install) '#:ql-dist))
-          (release-sym (intern (string '#:release) '#:ql-dist)))
-      (eval
-       `(defmethod ,install-sym :around ((release ,release-sym))
-          (cond
-            ((qlot-install-mode-p)
-             (call-next-method))
-            (*cache-enabled*
-             (release-cache-install-impl release (lambda () (call-next-method))))
-            (t
-             (call-next-method))))))))
+  "Define the release installation wrapper once Quicklisp is available."
+  (when (and (not *release-cache-method-defined*) (find-package '#:ql-dist))
+    (let ((install-sym (uiop:find-symbol* '#:install '#:ql-dist))
+          (release-sym (uiop:find-symbol* '#:release '#:ql-dist)))
+      (handler-bind (#+sbcl (sb-kernel:redefinition-warning #'muffle-warning))
+        (eval
+         `(defmethod ,install-sym :around ((release ,release-sym))
+            (let ((next-method (lambda () (call-next-method))))
+              (cond
+                (*release-cache-install-hook*
+                 (funcall *release-cache-install-hook* release next-method))
+                (*cache-enabled*
+                 (release-cache-install-impl release next-method))
+                (t
+                 (funcall next-method)))))))
+      (setf *release-cache-method-defined* t))))
 
 ;;;
 ;;; Initialize on load
 ;;;
 
 (initialize-cache)
-(setup-release-cache-method)
+(when *cache-enabled*
+  (setup-release-cache-method))

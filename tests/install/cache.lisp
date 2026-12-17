@@ -112,3 +112,206 @@
       (let ((message (format-cache-status source :hit :update 0.5)))
         (ok (search "Updated" message))
         (ok (search "from cache" message))))))
+
+#+sbcl
+(defun release-cache-child-registry ()
+  `(:source-registry
+    (:directory ,(asdf:system-source-directory :qlot))
+    ,@(loop for name in (asdf:already-loaded-systems)
+            for system = (asdf:find-system name nil)
+            for directory = (and system (asdf:system-source-directory system))
+            when directory collect (list :directory directory) into directories
+            finally (return (remove-duplicates directories :test #'equal)))
+    :ignore-inherited-configuration))
+
+#+sbcl
+(defun run-release-cache-child (home cache-directory &key no-cache forms)
+  (let ((script (merge-pathnames "release-cache-child.lisp" home))
+        (environment
+          (remove-if (lambda (entry)
+                       (some (lambda (prefix) (uiop:string-prefix-p prefix entry))
+                             '("QLOT_NO_CACHE=" "QLOT_CACHE_DIRECTORY=")))
+                     (sb-ext:posix-environ))))
+    (push (concatenate 'string "QLOT_CACHE_DIRECTORY="
+                       (uiop:native-namestring cache-directory))
+          environment)
+    (when no-cache
+      (push "QLOT_NO_CACHE=1" environment))
+    (with-open-file (out script :direction :output :if-exists :supersede)
+      (write-line "(require :asdf)" out)
+      (when (member :ros.init *features*)
+        (let ((fasls (make-pathname :directory (append (pathname-directory home) '("fasls"))
+                                    :defaults home)))
+          (format out "(asdf:initialize-output-translations '~S)~%"
+                  `(:output-translations
+                    (t (,fasls :**/ :*.*.*))
+                    :ignore-inherited-configuration))))
+      (write-line "(defun report-redefinition (warning)
+                     (format *error-output* \"~&WARNING: ~A~%\" warning)
+                     (muffle-warning warning))" out)
+      (dolist (form (cons (format nil "(load ~S)" (merge-pathnames "setup.lisp" home)) forms))
+        (format out "(handler-bind ((sb-kernel:redefinition-warning #'report-redefinition))
+                       ~A)~%" form)))
+    (uiop:with-temporary-file (:pathname stderr :directory home)
+      (let ((process (sb-ext:run-program
+                      (namestring sb-ext:*runtime-pathname*)
+                      (list "--noinform" "--script" (uiop:native-namestring script))
+                      :environment environment
+                      :output nil :error stderr :if-error-exists :supersede)))
+        (values (sb-ext:process-exit-code process)
+                (uiop:read-file-string stderr))))))
+
+#+sbcl
+(defun make-release-cache-quicklisp-home (home)
+  (qlot/install/quicklisp::install-quicklisp-from-subdir home)
+  (qlot/install/quicklisp::copy-local-init-files home)
+  (with-open-file (out (merge-pathnames "source-registry.conf" home)
+                       :direction :output)
+    (prin1 (release-cache-child-registry) out)))
+
+#+sbcl
+(defun check-release-cache-child (home cache-directory forms &key no-cache)
+  (multiple-value-bind (code stderr)
+      (run-release-cache-child home cache-directory :forms forms :no-cache no-cache)
+    (ok (zerop code) (if (zerop code) "Child exited successfully" stderr))
+    (let ((warning (find-if (lambda (line) (search "redefining QL-DIST:" line))
+                            (uiop:split-string stderr :separator '(#\Newline)))))
+      (ng warning (or warning "No Quicklisp method redefinition warning")))))
+
+#+sbcl
+(defparameter *release-install-method-form*
+  "(find-method #'ql-dist:install '(:around) (list (find-class 'ql-dist:release)))")
+
+#+sbcl
+(defparameter *stub-release-install-form*
+  "(progn
+     (defvar *primary-calls* 0)
+     (handler-bind ((sb-kernel:redefinition-warning #'muffle-warning))
+       (defmethod ql-dist:install ((release ql-dist:release))
+         (incf *primary-calls*)))
+     (defparameter *release* (allocate-instance (find-class 'ql-dist:release))))")
+
+#+sbcl
+(defparameter *check-cli-release-cache-form*
+  "(progn
+     (defvar *cli-calls* 0)
+     (defvar *local-calls* 0)
+     (setf (symbol-function 'qlot/install::release-cache-install-around)
+           (lambda (release next)
+             (declare (ignore release))
+             (incf *cli-calls*)
+             (funcall next))
+           (symbol-function 'qlot/local-init/cache::release-cache-install-impl)
+           (lambda (release next)
+             (declare (ignore release))
+             (incf *local-calls*)
+             (funcall next)))
+     (flet ((check-calls (primary)
+              (assert (= *primary-calls* primary))
+              (assert (= *cli-calls* 1))
+              (assert (zerop *local-calls*))))
+       (let ((qlot/cache:*cache-enabled* t))
+         (qlot/install:with-release-cache (ql-dist:install *release*))
+         (check-calls 1)
+         (ql-dist:install *release*)
+         (check-calls 2)
+         (qlot/install:with-release-cache
+           (let ((qlot/cache:*cache-enabled* nil))
+             (ql-dist:install *release*)))
+         (check-calls 3))))")
+
+#+sbcl
+(deftest release-cache-method-load-order
+  (with-tmp-directory (tmp)
+    (let* ((home (merge-pathnames "quicklisp/" tmp))
+           (cache-directory (merge-pathnames "cache/" tmp))
+           (local-init (merge-pathnames "local-init/qlot-30-cache.lisp" home))
+           (load-cli '("(asdf:load-system :qlot/install)"
+                       "(qlot/install::load-release-cache-method)"))
+           (save-method (format nil "(defparameter *method* ~A)" *release-install-method-form*))
+           (check-method (format nil "(assert (eq *method* ~A))" *release-install-method-form*))
+           (check-dispatch (list *stub-release-install-form* *check-cli-release-cache-form*)))
+      (make-release-cache-quicklisp-home home)
+      (testing "Quicklisp setup before the CLI"
+        (check-release-cache-child
+         home cache-directory
+         (append (list save-method) load-cli
+                 (list "(dolist (class '(ql-dist:release ql-dist:dist))
+                          (assert (find-method #'ql-dist:uninstall '(:around)
+                                               (list (find-class class)))))")
+                 check-dispatch (list check-method))))
+      (testing "Quicklisp setup before the CLI with the Roswell feature"
+        (let ((*features* (adjoin :ros.init *features*)))
+          (check-release-cache-child home cache-directory load-cli)))
+      (delete-file local-init)
+      (testing "CLI before the cache local-init file"
+        (check-release-cache-child
+         home cache-directory
+         (append load-cli
+                 (list save-method
+                       (format nil "(load ~S)"
+                               (asdf:system-relative-pathname
+                                :qlot "local-init/qlot-30-cache.lisp")))
+                 check-dispatch (list check-method)))))))
+
+#+sbcl
+(deftest standalone-release-cache-method
+  (with-tmp-directory (tmp)
+    (let* ((home (merge-pathnames "quicklisp/" tmp))
+           (local-init (merge-pathnames "local-init/qlot-30-cache.lisp" home))
+           (cache-directory (merge-pathnames "cache/" tmp)))
+      (make-release-cache-quicklisp-home home)
+      (testing "Reloading local-init without qlot preserves the method"
+        (check-release-cache-child
+         home cache-directory
+         (list (format nil "(let ((method ~A)) (load ~S) (assert (eq method ~A)))"
+                       *release-install-method-form* local-init *release-install-method-form*)
+               "(assert (not (find-package :qlot/install)))")))
+      (dolist (no-cache '(nil t))
+        (testing (if no-cache "Standalone cache disabled" "Standalone cache enabled")
+          (check-release-cache-child
+           home cache-directory
+           (list "(assert (not (find-package :qlot/install)))"
+                 *stub-release-install-form*
+                 (format nil "
+(let ((local-calls 0))
+  (setf (symbol-function 'qlot/local-init/cache::release-cache-install-impl)
+        (lambda (release next)
+          (declare (ignore release))
+          (incf local-calls)
+          (funcall next)))
+  (ql-dist:install *release*)
+  (assert (= *primary-calls* 1))
+  (assert (= local-calls ~D)))"
+                         (if no-cache 0 1)))
+           :no-cache no-cache))))))
+
+#+sbcl
+(deftest disabled-release-cache-method
+  (with-tmp-directory (tmp)
+    (let ((home (merge-pathnames "quicklisp/" tmp))
+          (cache-directory (merge-pathnames "cache/" tmp))
+          (local-init (asdf:system-relative-pathname
+                       :qlot "local-init/qlot-30-cache.lisp")))
+      (make-release-cache-quicklisp-home home)
+      (delete-file (merge-pathnames "local-init/qlot-30-cache.lisp" home))
+      (check-release-cache-child
+       home cache-directory
+       (list *stub-release-install-form*
+             "(progn
+                (defvar *existing-wrapper-calls* 0)
+                (defmethod ql-dist:install :around ((release ql-dist:release))
+                  (incf *existing-wrapper-calls*)
+                  (call-next-method)))"
+             (format nil "(let ((method ~A))
+                            (load ~S)
+                            (ql-dist:install *release*)
+                            (let ((same-method (eq method ~A)))
+                              (assert (and same-method
+                                           (= *existing-wrapper-calls* 1)
+                                           (= *primary-calls* 1))
+                                      ()
+                                      \"same-method=~~A, existing-wrapper-calls=~~A, primary-calls=~~A\"
+                                      same-method *existing-wrapper-calls* *primary-calls*)))"
+                     *release-install-method-form* local-init *release-install-method-form*))
+       :no-cache t))))
