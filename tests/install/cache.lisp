@@ -113,6 +113,70 @@
         (ok (search "Updated" message))
         (ok (search "from cache" message))))))
 
+(defun seed-github-ref-cache (directory repos ref version)
+  (let ((source (make-source :github repos :ref ref))
+        (dist-path (merge-pathnames "seed/" directory)))
+    (setf (qlot/source/base:source-version source) version)
+    (ensure-directories-exist (merge-pathnames (format nil "software/quicklisp-~A/" ref)
+                                               dist-path))
+    (uiop:with-output-file (out (merge-pathnames "distinfo.txt" dist-path)
+                                :if-exists :supersede)
+      (format out "name: quicklisp~%version: ~A~%" version))
+    (dolist (file '("systems.txt" "releases.txt"))
+      (uiop:with-output-file (out (merge-pathnames file dist-path))
+        (write-line "#" out)))
+    (qlot/cache:save-to-cache source dist-path)))
+
+(defun call-without-http-fetches (function)
+  (flet ((reject-fetch (&rest args)
+           (error "Unexpected HTTP request to ~S" (first args))))
+    (let* ((entry-points '(qlot/http:fetch qlot/http:get))
+           (originals (mapcar #'symbol-function entry-points))
+           (fetch-schemes (uiop:intern* '#:*fetch-scheme-functions* '#:ql-http)))
+      (unwind-protect
+           (progv (list fetch-schemes)
+               (list (mapcar (lambda (entry) (cons (car entry) #'reject-fetch))
+                             (symbol-value fetch-schemes)))
+             (dolist (entry-point entry-points)
+               (setf (symbol-function entry-point) #'reject-fetch))
+             (funcall function))
+        (mapc (lambda (entry-point original)
+                (setf (symbol-function entry-point) original))
+              entry-points originals)))))
+
+(deftest install-github-ref-from-cache
+  (dolist (ref '("aB23456789012345678901234567890123456789" "aB23456"))
+    (with-tmp-directory (tmp)
+      (let ((qlot/cache:*cache-directory* (merge-pathnames "cache/" tmp))
+            (qlot/cache:*cache-enabled* t)
+            (repos "owner/quicklisp")
+            (version (concatenate 'string "github-" ref)))
+        (seed-github-ref-cache tmp repos ref version)
+        (dolist (locked '(nil t))
+          (testing (format nil "Install ref ~A ~:[without~;with~] a lock" ref locked)
+            (let* ((root (merge-pathnames (if locked "locked/" "unlocked/") tmp))
+                   (qlfile (ensure-directories-exist (merge-pathnames "qlfile" root)))
+                   (home (merge-pathnames ".qlot/" root)))
+              (uiop:with-output-file (out qlfile)
+                (format out "github ~A :ref ~A~%" repos ref))
+              (when locked
+                (uiop:with-output-file (out (merge-pathnames "qlfile.lock" root))
+                  (prin1 `("quicklisp" . (:class qlot/source/github:source-github
+                                         :initargs (:repos ,repos :ref ,ref :branch nil :tag nil)
+                                         :version ,version))
+                         out)))
+              (call-without-http-fetches
+               (lambda ()
+                 (handler-case
+                     (progn
+                       (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                                          :install-deps nil :concurrency 1)
+                       (qlot/utils/ql:with-quicklisp-home home
+                         (let ((dist (uiop:symbol-call :ql-dist :find-dist "quicklisp")))
+                           (ok (and dist (string= version (uiop:symbol-call :ql-dist :version dist)))))))
+                   (unbound-slot (condition)
+                     (ok nil (princ-to-string condition)))))))))))))
+
 #+sbcl
 (defun release-cache-child-registry ()
   `(:source-registry
