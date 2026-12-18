@@ -152,6 +152,13 @@ These sources download from standard Quicklisp/Ultralisp URLs, so the
 release hook handles caching. Only metadata needs source-level caching."
   (typep source 'source-ql))
 
+(defun source-metadata-only-cache-p (source)
+  "Return T if SOURCE caches only metadata at the source level.
+Release-level-cached sources (like ql/ultralisp) cache releases separately,
+and dist sources do not install releases during dist installation."
+  (or (source-uses-release-level-cache-p source)
+      (typep source 'source-dist)))
+
 (defmethod cache-key ((source source-ql))
   (when (slot-boundp source 'qlot/source/base::version)
     (list "ql" "quicklisp"
@@ -287,6 +294,21 @@ release hook handles caching. Only metadata needs source-level caching."
      (url-has-credentials-p (source-distribution source)))
     (t nil)))
 
+(defparameter +metadata-files+ '("distinfo.txt" "systems.txt" "releases.txt"))
+
+(defun valid-source-dir-name-p (name)
+  (and (stringp name)
+       (not (member name '("" "." "..") :test #'string=))
+       (not (find #\/ name))
+       (not (find #\\ name))))
+
+(defun cached-release-prefixes (metadata-cache)
+  (when (and metadata-cache (uiop:directory-exists-p metadata-cache))
+    (remove-duplicates
+     (remove-if-not #'valid-source-dir-name-p
+                    (mapcar #'car (parse-releases-txt metadata-cache)))
+     :test #'string=)))
+
 (defun cache-exists-p (source)
   (when (and *cache-enabled*
              (not (source-has-credentials-p source)))
@@ -294,16 +316,19 @@ release hook handles caching. Only metadata needs source-level caching."
           (sources (cache-sources-path source)))
       (and metadata
            (uiop:directory-exists-p metadata)
-           (uiop:file-exists-p (merge-pathnames "distinfo.txt" metadata))
-           (uiop:file-exists-p (merge-pathnames "systems.txt" metadata))
-           (uiop:file-exists-p (merge-pathnames "releases.txt" metadata))
-           ;; Sources directory required only for non-release-level-cache sources.
-           (or (source-uses-release-level-cache-p source)
+           (every (lambda (file) (uiop:file-exists-p (merge-pathnames file metadata)))
+                  +metadata-files+)
+           (or (source-metadata-only-cache-p source)
                (and sources
                     (uiop:directory-exists-p sources)
-                    ;; An empty sources directory (e.g. left by an interrupted
-                    ;; install) cannot be restored from.
-                    (uiop:subdirectories sources)))))))
+                    ;; A sibling ref can live inside the no-ref sources directory.
+                    (let ((prefixes (cached-release-prefixes metadata)))
+                      (if prefixes
+                          (every (lambda (prefix)
+                                   (uiop:directory-exists-p
+                                    (reduce-cache-path sources (list prefix))))
+                                 prefixes)
+                          (uiop:subdirectories sources)))))))))
 
 (defun move-directory (from to)
   (handler-case
@@ -496,6 +521,14 @@ embedded newlines."
          (release-lock ,lock-stream)
          (close ,lock-stream)))))
 
+(defun cached-source-directories (metadata-cache sources-cache)
+  (let ((prefixes (cached-release-prefixes metadata-cache)))
+    (if prefixes
+        (loop for prefix in prefixes
+              for dir = (reduce-cache-path sources-cache (list prefix))
+              when (uiop:directory-exists-p dir) collect dir)
+        (uiop:subdirectories sources-cache))))
+
 (defun restore-from-cache (source dist-path)
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
   (handler-case
@@ -504,18 +537,17 @@ embedded newlines."
               (sources-cache (cache-sources-path source)))
           (ensure-directories-exist dist-path)
           ;; copy metadata files
-          (dolist (file '("distinfo.txt" "systems.txt" "releases.txt"))
+          (dolist (file +metadata-files+)
             (let ((src (merge-pathnames file metadata-cache))
                   (dst (merge-pathnames file dist-path)))
               (uiop:delete-file-if-exists dst)
               (uiop:copy-file src dst)))
-          ;; link software dirs (skip for sources that use release-level caching)
-          (unless (source-uses-release-level-cache-p source)
+          (unless (source-metadata-only-cache-p source)
             (let ((software-dir (merge-pathnames "software/" dist-path))
                   (restored-count 0))
               (ensure-directories-exist software-dir)
               (when (and sources-cache (uiop:directory-exists-p sources-cache))
-                (dolist (project-dir (uiop:subdirectories sources-cache))
+                (dolist (project-dir (cached-source-directories metadata-cache sources-cache))
                   (let* ((dir-name (car (last (pathname-directory project-dir))))
                          (link-path (merge-pathnames
                                      (make-pathname :directory (list :relative dir-name))
@@ -530,8 +562,12 @@ embedded newlines."
       (warn "Cache for ~A is unusable, will reinstall: ~A"
             (source-project-name source) e)
       (ignore-errors
-        (uiop:delete-directory-tree (cache-metadata-path source) :validate t)
-        (uiop:delete-directory-tree (cache-sources-path source) :validate t))
+        (with-cache-lock (:exclusive)
+          (let* ((metadata-cache (cache-metadata-path source))
+                 (sources-cache (unless (source-metadata-only-cache-p source)
+                                  (cache-sources-path source)))
+                 (prefixes (cached-release-prefixes metadata-cache)))
+            (cleanup-incomplete-cache-entry metadata-cache sources-cache prefixes))))
       nil)))
 
 (defun save-to-cache (source dist-path)
@@ -546,15 +582,46 @@ embedded newlines."
     (file-error (e)
       (warn "Failed to cache ~A: ~A" (source-project-name source) e))))
 
+(defun owned-source-dir-names (metadata-cache dist-path)
+  "Collect release directories before removing the old releases.txt."
+  (let ((software (merge-pathnames "software/" dist-path)))
+    (remove-duplicates
+     (append (cached-release-prefixes metadata-cache)
+             (cached-release-prefixes dist-path)
+             (when (uiop:directory-exists-p software)
+               (loop for dir in (uiop:subdirectories software)
+                     for name = (car (last (pathname-directory dir)))
+                     when (and (valid-source-dir-name-p name) (not (symlink-p dir)))
+                       collect name)))
+     :test #'string=)))
+
+(defun delete-directory-if-empty (directory)
+  (unless (or (uiop:directory-files directory) (uiop:subdirectories directory))
+    (uiop:delete-empty-directory directory)))
+
+(defun cleanup-incomplete-cache-entry (metadata-cache sources-cache owned-source-dirs)
+  ;; A git cache directory can also hold entries for individual refs.
+  (when (and metadata-cache (uiop:directory-exists-p metadata-cache))
+    (dolist (file +metadata-files+)
+      (let ((path (merge-pathnames file metadata-cache)))
+        (when (or (symlink-p path) (uiop:file-exists-p path))
+          (delete-file path))))
+    (delete-directory-if-empty metadata-cache))
+  (when (and sources-cache (uiop:directory-exists-p sources-cache))
+    (dolist (name owned-source-dirs)
+      (let ((child (reduce-cache-path sources-cache (list name))))
+        (when (or (symlink-p child) (uiop:directory-exists-p child))
+          (remove-path child))))
+    (delete-directory-if-empty sources-cache)))
+
 (defun save-to-cache-impl (source dist-path)
   (let ((metadata-cache (cache-metadata-path source))
-        (sources-cache (cache-sources-path source))
-        (uses-release-cache (source-uses-release-level-cache-p source)))
+        (sources-cache (unless (source-metadata-only-cache-p source)
+                         (cache-sources-path source))))
     (with-cache-lock (:exclusive)
       (when (cache-exists-p source)
         ;; ensure local software points at cache if someone else wrote it
-        ;; (skip for sources that use release-level caching)
-        (unless uses-release-cache
+        (when sources-cache
           (let ((software-dir (merge-pathnames "software/" dist-path)))
             (dolist (project-dir (uiop:subdirectories software-dir))
               (let* ((dir-name (car (last (pathname-directory project-dir))))
@@ -564,13 +631,13 @@ embedded newlines."
                 (remove-path project-dir)
                 (create-symlink cache-target project-dir)))))
         (return-from save-to-cache-impl))
-      ;; An incomplete entry (see CACHE-EXISTS-P) would block publishing the new one.
-      (ignore-errors
-        (when metadata-cache (remove-path metadata-cache))
-        (when sources-cache (remove-path sources-cache)))
+      ;; Fail before moving local software if the old entry cannot be removed.
+      (cleanup-incomplete-cache-entry metadata-cache sources-cache
+                                      (when sources-cache
+                                        (owned-source-dir-names metadata-cache dist-path)))
       (let ((metadata-staging (staging-path metadata-cache))
-            (sources-staging (unless uses-release-cache
-                               (staging-path sources-cache))))
+            (sources-staging (when sources-cache (staging-path sources-cache)))
+            (staged-dir-names nil))
         (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
         (when sources-staging
           (ignore-errors (uiop:delete-directory-tree sources-staging :validate t)))
@@ -578,38 +645,39 @@ embedded newlines."
              (progn
                ;; metadata
                (ensure-directories-exist metadata-staging)
-               (dolist (file '("distinfo.txt" "systems.txt" "releases.txt"))
+               (dolist (file +metadata-files+)
                  (let ((src (merge-pathnames file dist-path))
                        (dst (merge-pathnames file metadata-staging)))
                    (uiop:delete-file-if-exists dst)
                    (uiop:copy-file src dst)))
-               ;; sources (skip for sources that use release-level caching)
-               (unless uses-release-cache
-                 (let* ((software-dir (merge-pathnames "software/" dist-path))
-                        (project-dirs (uiop:subdirectories software-dir)))
-                   (ensure-directories-exist sources-staging)
-                   (dolist (project-dir project-dirs)
-                     ;; Skip symlinks (already cached at release level)
-                     (unless (symlink-p project-dir)
-                       (let* ((dir-name (car (last (pathname-directory project-dir))))
-                              (staging-target (merge-pathnames
-                                               (make-pathname :directory (list :relative dir-name))
-                                               sources-staging)))
-                         (move-directory project-dir staging-target))))))
-               ;; atomically publish
-               (rename-file metadata-staging metadata-cache)
                (when sources-staging
-                 (rename-file sources-staging sources-cache)
-                 (make-directory-read-only sources-cache)
-                 ;; recreate symlinks in project pointing to cache
+                 (ensure-directories-exist sources-staging)
+                 (dolist (dir (uiop:subdirectories (merge-pathnames "software/" dist-path)))
+                   (unless (symlink-p dir)
+                     (let ((name (car (last (pathname-directory dir)))))
+                       (move-directory dir (reduce-cache-path sources-staging (list name)))
+                       (push name staged-dir-names)))))
+               ;; Publish whole directories unless they contain nested entries.
+               (when sources-staging
+                 (if (uiop:directory-exists-p sources-cache)
+                     (dolist (name staged-dir-names)
+                       (let ((target (reduce-cache-path sources-cache (list name))))
+                         (rename-file (reduce-cache-path sources-staging (list name)) target)
+                         (make-directory-read-only target)))
+                     (progn
+                       (rename-file sources-staging sources-cache)
+                       (make-directory-read-only sources-cache)))
                  (let ((software-dir (merge-pathnames "software/" dist-path)))
                    (ensure-directories-exist software-dir)
-                   (dolist (project-dir (uiop:subdirectories sources-cache))
-                     (let* ((dir-name (car (last (pathname-directory project-dir))))
-                            (link-path (merge-pathnames
-                                        (make-pathname :directory (list :relative dir-name))
-                                        software-dir)))
-                       (create-symlink project-dir link-path))))))
+                   (dolist (name staged-dir-names)
+                     (create-symlink (reduce-cache-path sources-cache (list name))
+                                     (reduce-cache-path software-dir (list name))))))
+               ;; Publish metadata last, after local software links are usable.
+               (if (uiop:directory-exists-p metadata-cache)
+                   (dolist (file +metadata-files+)
+                     (rename-file (merge-pathnames file metadata-staging)
+                                  (merge-pathnames file metadata-cache)))
+                   (rename-file metadata-staging metadata-cache)))
           (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
           (when sources-staging
             (ignore-errors (uiop:delete-directory-tree sources-staging :validate t))))))))

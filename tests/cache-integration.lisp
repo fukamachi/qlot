@@ -102,6 +102,22 @@
             (ok (< 0 symlink-count)
                 (format nil "Should use symlinks (found ~A)" symlink-count))))))))
 
+(defun make-directory-writable (path)
+  #+(and sbcl win32)
+  (declare (ignore path))
+  #+(and sbcl (not win32))
+  (progn
+    (sb-posix:chmod (uiop:native-namestring path) #o755)
+    (dolist (file (uiop:directory-files path))
+      (unless (symlink-p file)
+        (sb-posix:chmod (uiop:native-namestring file) #o644)))
+    (dolist (dir (uiop:subdirectories path))
+      (unless (symlink-p dir)
+        (make-directory-writable dir))))
+  #-sbcl
+  (unless (uiop:os-windows-p)
+    (uiop:run-program (list "chmod" "-R" "u+w" (uiop:native-namestring path)))))
+
 (deftest test-reinstall-with-empty-cached-sources
   "A cache entry whose sources directory is empty should be treated as a miss."
   (with-tmp-directory (cache-dir)
@@ -121,7 +137,7 @@
           (ok (cache-exists-p source) "Cache should be populated after first install")
           ;; Simulate a broken entry: metadata present, sources directory empty
           (let ((sources (qlot/cache::cache-sources-path source)))
-            (uiop:run-program (list "chmod" "-R" "u+w" (namestring sources)))
+            (make-directory-writable sources)
             (dolist (dir (uiop:subdirectories sources))
               (uiop:delete-directory-tree dir :validate t)))
           (ng (cache-exists-p source) "An empty sources directory should not count as cached")
@@ -130,6 +146,8 @@
           (ok (uiop:directory-exists-p
                (merge-pathnames "dists/assoc-utils/software/" qlhome))
               "assoc-utils should be reinstalled")
+          (ok (uiop:subdirectories (merge-pathnames "dists/assoc-utils/software/" qlhome))
+              "Reinstall should restore the release directory")
           (ok (cache-exists-p source) "The incomplete cache entry should be replaced"))))))
 
 (deftest test-cache-miss-after-clear
