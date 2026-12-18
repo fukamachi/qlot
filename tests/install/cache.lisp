@@ -330,7 +330,10 @@
          home cache-directory
          (list (format nil "(let ((method ~A)) (load ~S) (assert (eq method ~A)))"
                        *release-install-method-form* local-init *release-install-method-form*)
-               "(assert (not (find-package :qlot/install)))")))
+               "(assert (not (find-package :qlot/install)))"
+               "(let ((url (qlot/local-init/cache::canonicalize-dist-url
+                            \"qlot://localhost/quicklisp.txt\")))
+                  (assert (equal \"localhost/quicklisp\" url) (url)))")))
       (dolist (no-cache '(nil t))
         (testing (if no-cache "Standalone cache disabled" "Standalone cache enabled")
           (check-release-cache-child
