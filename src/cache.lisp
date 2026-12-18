@@ -719,6 +719,8 @@ e.g., https://dist.quicklisp.org/dist/quicklisp.txt -> dist.quicklisp.org/quickl
         (setf result (subseq result (length "https://"))))
       (when (uiop:string-prefix-p "http://" result)
         (setf result (subseq result (length "http://"))))
+      (when (uiop:string-prefix-p "qlot://" result)
+        (setf result (subseq result (length "qlot://"))))
       ;; Remove trailing .txt
       (when (uiop:string-suffix-p result ".txt")
         (setf result (subseq result 0 (- (length result) 4))))

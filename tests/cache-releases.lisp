@@ -41,7 +41,13 @@
     (let ((*cache-directory* (uiop:ensure-directory-pathname cache-dir)))
       (testing "Path generation"
         (let ((path (release-cache-path "dist.quicklisp.org/quicklisp" "alexandria" "abc123")))
-          (ok (uiop:string-suffix-p (namestring path) "releases/dist.quicklisp.org/quicklisp/alexandria/abc123/")))))))
+          (ok (uiop:string-suffix-p (namestring path) "releases/dist.quicklisp.org/quicklisp/alexandria/abc123/"))))
+      (testing "Distified Quicklisp release path"
+        (let* ((dist-url (canonicalize-dist-url "qlot://localhost/quicklisp.txt"))
+               (path (release-cache-path dist-url "alexandria" "abc123")))
+          (ok (equal (merge-pathnames #P"releases/localhost/quicklisp/alexandria/abc123/"
+                                      *cache-directory*)
+                     path)))))))
 
 (deftest test-release-cache-exists-p-empty
   (with-tmp-directory (cache-dir)
