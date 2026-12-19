@@ -554,44 +554,43 @@ embedded newlines."
 
 (defun restore-from-cache (source dist-path)
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
-  (handler-case
-      (with-cache-lock (:shared)
-        (let ((metadata-cache (cache-metadata-path source))
-              (sources-cache (cache-sources-path source)))
-          (ensure-directories-exist dist-path)
-          ;; copy metadata files
-          (dolist (file +metadata-files+)
-            (let ((src (merge-pathnames file metadata-cache))
-                  (dst (merge-pathnames file dist-path)))
-              (uiop:delete-file-if-exists dst)
-              (uiop:copy-file src dst)))
-          (unless (source-metadata-only-cache-p source)
-            (let ((software-dir (merge-pathnames "software/" dist-path))
-                  (restored-count 0))
-              (ensure-directories-exist software-dir)
-              (when (and sources-cache (uiop:directory-exists-p sources-cache))
-                (dolist (project-dir (cached-source-directories metadata-cache sources-cache))
-                  (let* ((dir-name (car (last (pathname-directory project-dir))))
-                         (link-path (merge-pathnames
-                                     (make-pathname :directory (list :relative dir-name))
-                                     software-dir)))
-                    (create-symlink project-dir link-path)
-                    (incf restored-count))))
-              ;; Only create markers if software was actually restored
-              (when (< 0 restored-count)
-                (create-install-markers dist-path))))
-          t))
-    ((or file-error type-error) (e)
-      (warn "Cache for ~A is unusable, will reinstall: ~A"
-            (source-project-name source) e)
-      (ignore-errors
-        (with-cache-lock (:exclusive)
-          (let* ((metadata-cache (cache-metadata-path source))
-                 (sources-cache (unless (source-metadata-only-cache-p source)
-                                  (cache-sources-path source)))
-                 (prefixes (cached-release-prefixes metadata-cache)))
-            (cleanup-incomplete-cache-entry metadata-cache sources-cache prefixes))))
-      nil)))
+  (let ((restored-paths nil))
+    (handler-case
+        (with-cache-lock (:shared)
+          (let ((metadata-cache (cache-metadata-path source))
+                (sources-cache (cache-sources-path source)))
+            (ensure-directories-exist dist-path)
+            ;; copy metadata files
+            (dolist (file +metadata-files+)
+              (let ((src (merge-pathnames file metadata-cache))
+                    (dst (merge-pathnames file dist-path)))
+                (uiop:delete-file-if-exists dst)
+                (uiop:copy-file src dst)))
+            (unless (source-metadata-only-cache-p source)
+              (let ((software-dir (merge-pathnames "software/" dist-path)))
+                (ensure-directories-exist software-dir)
+                (when (and sources-cache (uiop:directory-exists-p sources-cache))
+                  (dolist (project-dir (cached-source-directories metadata-cache sources-cache))
+                    (let* ((dir-name (car (last (pathname-directory project-dir))))
+                           (link-path (merge-pathnames
+                                       (make-pathname :directory (list :relative dir-name))
+                                       software-dir)))
+                      (create-symlink project-dir link-path)
+                      (push link-path restored-paths))))
+                (when restored-paths
+                  (create-install-markers dist-path))))
+            t))
+      ((or file-error type-error) (e)
+        (warn "Cache for ~A is unusable, will reinstall: ~A"
+              (source-project-name source) e)
+        (dolist (path restored-paths)
+          (when (symlink-p path)
+            (handler-case (remove-path path)
+              (file-error () nil))))
+        (ignore-errors
+          (with-cache-lock (:exclusive)
+            (cleanup-incomplete-cache-entry (cache-metadata-path source) nil nil)))
+        nil))))
 
 (defun save-to-cache (source dist-path)
   "Attempt to save SOURCE from DIST-PATH into cache; non-fatal on failure."
@@ -605,18 +604,13 @@ embedded newlines."
     (file-error (e)
       (warn "Failed to cache ~A: ~A" (source-project-name source) e))))
 
-(defun owned-source-dir-names (metadata-cache dist-path)
-  "Collect release directories before removing the old releases.txt."
+(defun owned-source-dir-names (dist-path)
   (let ((software (merge-pathnames "software/" dist-path)))
-    (remove-duplicates
-     (append (cached-release-prefixes metadata-cache)
-             (cached-release-prefixes dist-path)
-             (when (uiop:directory-exists-p software)
-               (loop for dir in (uiop:subdirectories software)
-                     for name = (car (last (pathname-directory dir)))
-                     when (and (valid-source-dir-name-p name) (not (symlink-p dir)))
-                       collect name)))
-     :test #'string=)))
+    (when (uiop:directory-exists-p software)
+      (loop for dir in (uiop:subdirectories software)
+            for name = (car (last (pathname-directory dir)))
+            when (and (valid-source-dir-name-p name) (not (symlink-p dir)))
+              collect name))))
 
 (defun delete-directory-if-empty (directory)
   (unless (or (uiop:directory-files directory) (uiop:subdirectories directory))
@@ -657,7 +651,7 @@ embedded newlines."
       ;; Fail before moving local software if the old entry cannot be removed.
       (cleanup-incomplete-cache-entry metadata-cache sources-cache
                                       (when sources-cache
-                                        (owned-source-dir-names metadata-cache dist-path)))
+                                        (owned-source-dir-names dist-path)))
       (let ((metadata-staging (staging-path metadata-cache))
             (sources-staging (when sources-cache (staging-path sources-cache)))
             (staged-dir-names nil))
