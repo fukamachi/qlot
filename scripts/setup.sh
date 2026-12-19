@@ -56,6 +56,7 @@ if [ ! -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ]; then
     fi
     tar xzf "$archive" -C "$QLOT_SOURCE_DIR/.qlot/tmp"
     mv "$QLOT_SOURCE_DIR/.qlot/tmp/cl-plus-ssl-$commit" "$QLOT_SOURCE_DIR/.qlot/local-projects/"
+    rm -f "$QLOT_SOURCE_DIR/.qlot/local-projects/system-index.txt"
   fi
 fi
 
