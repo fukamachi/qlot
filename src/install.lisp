@@ -28,12 +28,15 @@
                 #:without-linewrap)
   (:import-from #:qlot/secure-downloader
                 #:with-secure-installer)
+  (:import-from #:qlot/http)
+  (:import-from #:qlot/proxy)
   (:import-from #:qlot/progress
                 #:run-in-parallel
                 #:progress)
   (:import-from #:qlot/utils
                 #:with-package-functions
-                #:find-duplicated-entry)
+                #:find-duplicated-entry
+                #:https-of)
   (:import-from #:qlot/utils/ql
                 #:with-quicklisp-home)
   (:import-from #:qlot/utils/qlot
@@ -75,6 +78,7 @@
                 #:duplicate-project
                 #:qlfile-not-found)
   (:import-from #:bordeaux-threads)
+  (:import-from #:lparallel)
   #+sbcl
   (:import-from #:sb-posix)
   (:export #:install-qlfile
@@ -130,36 +134,31 @@ This makes Quicklisp recognize the release as installed."
                   (write-line (uiop:symbol-call '#:ql-setup '#:qenough system-file)
                               stream))))))))))
 
+(defun release-cache-arguments (release)
+  (with-package-functions #:ql-dist (dist canonical-distinfo-url name archive-md5)
+    (list (canonicalize-dist-url (canonical-distinfo-url (dist release)))
+          (name release)
+          (archive-md5 release))))
+
 (defun release-cache-install-around (release next-method-fn)
   "Handle caching logic for release installation via :around method."
-  (with-package-functions #:ql-dist (archive-url dist canonical-distinfo-url name
-                                     archive-md5 prefix relative-to)
-    (let ((archive-url (archive-url release)))
-      ;; Skip caching for qlot:// sources (already handled by dist-level cache)
-      (when (uiop:string-prefix-p "qlot://" archive-url)
-        (return-from release-cache-install-around (funcall next-method-fn)))
-
-      (let* ((dist (dist release))
-             (dist-url (canonicalize-dist-url (canonical-distinfo-url dist)))
-             (release-name (name release))
-             (archive-md5 (archive-md5 release))
-             (prefix (prefix release))
-             (software-dir (relative-to dist
-                                        (make-pathname :directory '(:relative "software")))))
-        ;; Check cache first
+  (with-package-functions #:ql-dist (archive-url dist prefix relative-to)
+    (when (uiop:string-prefix-p "qlot://" (archive-url release))
+      (return-from release-cache-install-around (funcall next-method-fn)))
+    (destructuring-bind (dist-url release-name archive-md5) (release-cache-arguments release)
+      (let ((prefix (prefix release))
+            (software-dir (relative-to (dist release)
+                                       (make-pathname :directory '(:relative "software")))))
         (cond
           ((release-cache-exists-p dist-url release-name archive-md5)
-           ;; Cache hit - try to restore, fall back to normal install on failure
            (handler-case
                (progn
                  (restore-release-from-cache dist-url release-name archive-md5 software-dir prefix)
                  (create-release-install-markers release)
                  release)
              (error ()
-               ;; Cache restoration failed, fall back to normal install
                (funcall next-method-fn))))
           (t
-           ;; Cache miss - install normally then try to cache
            (funcall next-method-fn)
            (handler-case
                (save-release-to-cache dist-url release-name archive-md5 software-dir prefix)
@@ -241,7 +240,81 @@ Should be called after Quicklisp is loaded."
      (t
       ,@body)))
 
-(defun install-dependencies (project-root qlhome)
+(defun archive-prefetch-job (release)
+  (with-package-functions #:ql-dist (installedp archive-url local-archive-file archive-size)
+    (unless (installedp release)
+      (let ((url (archive-url release)))
+        (when (or (uiop:string-prefix-p "http://" url)
+                  (uiop:string-prefix-p "https://" url))
+          (let ((target (local-archive-file release)))
+            (unless (or (probe-file target)
+                        (and *cache-enabled*
+                             (apply #'release-cache-exists-p (release-cache-arguments release))))
+              (list (https-of url) target (archive-size release)))))))))
+
+(defun prefetch-archive (job)
+  (destructuring-bind (url target expected-size) job
+    (handler-case
+        (#+sbcl sb-sys:without-interrupts #-sbcl progn
+          (uiop:with-temporary-file (:pathname temporary
+                                    :directory (uiop:pathname-directory-pathname target)
+                                    :type (pathname-type target)
+                                    :prefix "qlot-prefetch-")
+            (#+sbcl sb-sys:with-local-interrupts #-sbcl progn
+              (qlot/http:fetch url temporary))
+            (when (and (with-open-file (stream temporary :element-type '(unsigned-byte 8))
+                         (= (file-length stream) expected-size))
+                       (not (probe-file target)))
+              (rename-file temporary target))))
+      (error () nil))))
+
+#-(or ecl clasp win32)
+(defun prefetch-archives-in-parallel (jobs workers)
+  (let ((lock (bt2:make-lock))
+        (threads nil)
+        (cancelled nil)
+        (completed nil))
+    (flet ((prefetch (job)
+             (with-simple-restart (cancel-prefetch "Cancel this archive prefetch.")
+               (when (bt2:with-lock-held (lock)
+                       (unless cancelled
+                         (pushnew (bt2:current-thread) threads)
+                         t))
+                 (prefetch-archive job)))))
+      (#+sbcl sb-sys:without-interrupts #-sbcl progn
+        (let ((lparallel:*kernel*
+                (lparallel:make-kernel workers
+                                       :bindings (list* (cons 'qlot/proxy:*proxy* qlot/proxy:*proxy*)
+                                                        (cons '*debug* *debug*)
+                                                        bt2:*default-special-bindings*))))
+          (unwind-protect
+               (#+sbcl sb-sys:with-local-interrupts #-sbcl progn
+                 (lparallel:pmapc #'prefetch jobs)
+                 (setf completed t))
+            (unwind-protect
+                 (unless completed
+                   (bt2:with-lock-held (lock)
+                     (setf cancelled t))
+                   (dolist (thread threads)
+                     (bt2:interrupt-thread thread
+                                           (lambda ()
+                                             (let ((restart (find-restart 'cancel-prefetch)))
+                                               (when restart
+                                                 (invoke-restart restart)))))))
+              (lparallel:end-kernel :wait t))))))))
+
+(defun prefetch-dependency-archives (releases concurrency)
+  (let* ((jobs (remove-duplicates (remove nil (mapcar #'archive-prefetch-job releases))
+                                 :key #'second :test #'uiop:pathname-equal :from-end t))
+         (workers (min (length jobs) (max 1 (min 4 (or concurrency 4))))))
+    (declare (ignorable workers))
+    (cond
+      #-(or ecl clasp win32)
+      ((< 1 workers)
+       (prefetch-archives-in-parallel jobs workers))
+      (t (mapc #'prefetch-archive jobs)))))
+
+(defun install-dependencies (project-root qlhome &key concurrency)
   (with-quicklisp-home qlhome
     (let ((all-dependencies (with-package-functions #:ql-dist (find-system)
                               (mapcar #'find-system (project-dependencies-in-child-process project-root qlhome)))))
@@ -251,6 +324,7 @@ Should be called after Quicklisp is loaded."
                          :key #'name
                          :test 'equal)))
           (message "Ensuring ~D ~:*dependenc~[ies~;y~:;ies~] installed." (length releases))
+          (prefetch-dependency-archives releases concurrency)
           (with-release-cache
             (mapc #'ensure-installed releases)))))))
 
@@ -290,7 +364,7 @@ Should be called after Quicklisp is loaded."
 
         ;; Install project dependencies
         (when install-deps
-          (install-dependencies project-root quicklisp-home))))
+          (install-dependencies project-root quicklisp-home :concurrency concurrency))))
 
     (message "Successfully installed.")))
 
@@ -323,7 +397,7 @@ Should be called after Quicklisp is loaded."
 
         ;; Install project dependencies
         (when install-deps
-          (install-dependencies project-root quicklisp-home))))
+          (install-dependencies project-root quicklisp-home :concurrency concurrency))))
 
     (message "Successfully installed.")))
 
