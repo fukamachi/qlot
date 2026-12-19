@@ -254,19 +254,54 @@ Should be called after Quicklisp is loaded."
 
 (defun prefetch-archive (job)
   (destructuring-bind (url target expected-size) job
-    (unwind-protect
-         (handler-case
-             (uiop:with-temporary-file (:pathname temporary
-                                       :directory (uiop:pathname-directory-pathname target)
-                                       :type (pathname-type target)
-                                       :prefix "qlot-prefetch-")
-               (qlot/http:fetch url temporary)
-               (when (and (with-open-file (stream temporary :element-type '(unsigned-byte 8))
-                            (= (file-length stream) expected-size))
-                          (not (probe-file target)))
-                 (rename-file temporary target)))
-           (error () nil))
-      (return-from prefetch-archive (values)))))
+    (handler-case
+        (#+sbcl sb-sys:without-interrupts #-sbcl progn
+          (uiop:with-temporary-file (:pathname temporary
+                                    :directory (uiop:pathname-directory-pathname target)
+                                    :type (pathname-type target)
+                                    :prefix "qlot-prefetch-")
+            (#+sbcl sb-sys:with-local-interrupts #-sbcl progn
+              (qlot/http:fetch url temporary))
+            (when (and (with-open-file (stream temporary :element-type '(unsigned-byte 8))
+                         (= (file-length stream) expected-size))
+                       (not (probe-file target)))
+              (rename-file temporary target))))
+      (error () nil))))
+
+#-(or ecl clasp win32)
+(defun prefetch-archives-in-parallel (jobs workers)
+  (let ((lock (bt2:make-lock))
+        (threads nil)
+        (cancelled nil)
+        (completed nil))
+    (flet ((prefetch (job)
+             (with-simple-restart (cancel-prefetch "Cancel this archive prefetch.")
+               (when (bt2:with-lock-held (lock)
+                       (unless cancelled
+                         (pushnew (bt2:current-thread) threads)
+                         t))
+                 (prefetch-archive job)))))
+      (#+sbcl sb-sys:without-interrupts #-sbcl progn
+        (let ((lparallel:*kernel*
+                (lparallel:make-kernel workers
+                                       :bindings (list* (cons 'qlot/proxy:*proxy* qlot/proxy:*proxy*)
+                                                        (cons '*debug* *debug*)
+                                                        bt2:*default-special-bindings*))))
+          (unwind-protect
+               (#+sbcl sb-sys:with-local-interrupts #-sbcl progn
+                 (lparallel:pmapc #'prefetch jobs)
+                 (setf completed t))
+            (unwind-protect
+                 (unless completed
+                   (bt2:with-lock-held (lock)
+                     (setf cancelled t))
+                   (dolist (thread threads)
+                     (bt2:interrupt-thread thread
+                                           (lambda ()
+                                             (let ((restart (find-restart 'cancel-prefetch)))
+                                               (when restart
+                                                 (invoke-restart restart)))))))
+              (lparallel:end-kernel :wait t))))))))
 
 (defun prefetch-dependency-archives (releases concurrency)
   (let* ((jobs (remove-duplicates (remove nil (mapcar #'archive-prefetch-job releases))
@@ -276,14 +311,7 @@ Should be called after Quicklisp is loaded."
     (cond
       #-(or ecl clasp win32)
       ((< 1 workers)
-       (let ((lparallel:*kernel*
-               (lparallel:make-kernel workers
-                                      :bindings (list* (cons 'qlot/proxy:*proxy* qlot/proxy:*proxy*)
-                                                       (cons '*debug* *debug*)
-                                                       bt2:*default-special-bindings*))))
-         (unwind-protect
-              (lparallel:pmapc #'prefetch-archive jobs)
-           (lparallel:end-kernel :wait t))))
+       (prefetch-archives-in-parallel jobs workers))
       (t (mapc #'prefetch-archive jobs)))))
 
 (defun install-dependencies (project-root qlhome &key concurrency)

@@ -155,10 +155,11 @@
 
 (defun check-prefetch-failure (jobs)
   (with-tmp-directory (home)
-    (let ((names '("failed" "interrupted" "short" "complete"))
+    (let ((names '("failed" "short" "complete"))
           (condition (make-condition 'archive-fetch-error))
           (attempts nil)
           (lock (bt2:make-lock))
+          #+(and sbcl (not win32)) (complete-inode nil)
           (installed nil)
           (retried nil))
       (flet ((fetch (url target)
@@ -168,27 +169,32 @@
                    (setf retried (uiop:pathname-equal target final))
                    (error condition))
                  (write-archive target (if (equal name "short") 2 3))
+                 #+(and sbcl (not win32))
+                 (when (equal name "complete")
+                   (setf complete-inode (sb-posix:stat-ino (sb-posix:stat target))))
                  (bt2:with-lock-held (lock)
                    (push (list target (probe-file final)) attempts))
-                 (cond ((equal name "failed") (error condition))
-                       ((equal name "interrupted") (throw 'interrupted nil))))))
+                 (when (equal name "failed") (error condition)))))
         (let ((failure
-                (catch 'interrupted
-                  (handler-case
-                      (with-secure-installer ()
-                        (exercise-install
-                         home names #'fetch
-                         (lambda (name)
-                           (push name installed)
-                           (ok (equal (mapcar #'file-namestring
-                                             (uiop:directory-files (merge-pathnames "archives/" home)))
-                                      '("complete.tar.gz")))
-                           (uiop:symbol-call '#:ql-http '#:fetch
-                                             "http://example.org/failed.tar.gz"
-                                             (archive-path home name)))
-                         :jobs jobs))
-                    (archive-fetch-error (error) error)))))
-          (ok (= (length attempts) 4))
+                (handler-case
+                    (with-secure-installer ()
+                      (exercise-install
+                       home names #'fetch
+                       (lambda (name)
+                         (push name installed)
+                         (ok (equal (mapcar #'file-namestring
+                                           (uiop:directory-files (merge-pathnames "archives/" home)))
+                                    '("complete.tar.gz")))
+                         #+(and sbcl (not win32))
+                         (ok (= complete-inode
+                                (sb-posix:stat-ino (sb-posix:stat (archive-path home "complete"))))
+                             "The final archive is the downloaded file")
+                         (uiop:symbol-call '#:ql-http '#:fetch
+                                           "http://example.org/failed.tar.gz"
+                                           (archive-path home name)))
+                       :jobs jobs))
+                  (archive-fetch-error (error) error))))
+          (ok (= (length attempts) 3))
           (dolist (attempt attempts)
             (destructuring-bind (target final-existed) attempt
               (ng (probe-file target))
@@ -203,3 +209,40 @@
   (check-prefetch-failure 1)
   #-(or ecl clasp win32)
   (check-prefetch-failure 2))
+
+(defun check-prefetch-interrupt (jobs)
+  (with-tmp-directory (home)
+    (let ((caller (bt2:current-thread))
+          (lock (bt2:make-lock))
+          (blocked (bt2:make-semaphore))
+          (started 0)
+          (ended 0)
+          (installed nil))
+      (ok (eq :interrupted
+              (catch 'interrupted
+                (exercise-install
+                 home '("one" "two" "three" "four")
+                 (lambda (url target)
+                   (declare (ignore url))
+                   (write-archive target)
+                   (unwind-protect
+                        (let ((count (bt2:with-lock-held (lock) (incf started))))
+                          (cond ((= jobs 1) (throw 'interrupted :interrupted))
+                                ((= count jobs)
+                                 (bt2:interrupt-thread
+                                  caller (lambda () (throw 'interrupted :interrupted)))))
+                          (bt2:wait-on-semaphore blocked :timeout 1))
+                     (bt2:with-lock-held (lock) (incf ended))))
+                 (lambda (name) (push name installed))
+                 :jobs jobs)
+                :completed))
+          "The interrupt reaches the calling thread")
+      (ok (= started jobs) "Queued downloads do not start")
+      (ok (= ended started) "All started downloads finish unwinding")
+      (ng installed)
+      (ng (uiop:directory-files (merge-pathnames "archives/" home))))))
+
+(deftest prefetch-stops-on-interrupt
+  (check-prefetch-interrupt 1)
+  #-(or ecl clasp win32)
+  (check-prefetch-interrupt 2))
