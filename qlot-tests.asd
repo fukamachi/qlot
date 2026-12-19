@@ -18,6 +18,7 @@
                "qlot-tests/install/quicklisp"
                "qlot-tests/install/cache"
                "qlot-tests/install"
+               "qlot-tests/prefetch"
                "qlot-tests/cache"
                "qlot-tests/cache-releases"
                "qlot-tests/utils"
