@@ -1003,6 +1003,49 @@
         (ok (cache-exists-p source))
         (ok (uiop:file-exists-p (merge-pathnames "software/mylib-abc123/mylib.asd" dist-path)))))))
 
+#-win32
+(deftest test-save-to-cache-preserves-linked-release
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (dist-path (merge-pathnames "project/.qlot/dists/mylib/" root))
+           (source (prepare-git-dist dist-path))
+           (asd (merge-pathnames "software/mylib-abc123/mylib.asd" dist-path)))
+      (save-to-cache source dist-path)
+      (ok (qlot/cache:symlink-p (merge-pathnames "software/mylib-abc123/" dist-path)))
+      (delete-file (merge-pathnames "distinfo.txt" (cache-metadata-path source)))
+      (ng (cache-exists-p source))
+      (save-to-cache source dist-path)
+      (ok (equal ";; mylib"
+                 (with-open-file (in asd :if-does-not-exist nil)
+                   (when in (read-line in)))))
+      (ok (cache-exists-p source)))))
+
+#-win32
+(deftest test-failed-restore-preserves-shared-release
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (project-b (merge-pathnames "b/.qlot/dists/mylib/" root))
+           (project-a (merge-pathnames "a/.qlot/dists/mylib/" root))
+           (source (prepare-git-dist project-b))
+           (release-dir "software/mylib-abc123/")
+           (asd (merge-pathnames "mylib.asd" (merge-pathnames release-dir project-b)))
+           (blocker (merge-pathnames "installed" project-a)))
+      (save-to-cache source project-b)
+      (ok (cache-exists-p source))
+      (ok (qlot/cache:symlink-p (merge-pathnames release-dir project-b)))
+      (ensure-directories-exist blocker)
+      (with-open-file (out blocker :direction :output)
+        (write-line "blocks install marker directories" out))
+      (handler-bind ((warning #'muffle-warning))
+        (ng (restore-from-cache source project-a)))
+      (ok (equal ";; mylib"
+                 (with-open-file (in asd :if-does-not-exist nil)
+                   (when in (read-line in)))))
+      (ng (cache-exists-p source))
+      (ng (qlot/cache:symlink-p (merge-pathnames release-dir project-a))))))
+
 (deftest test-save-to-cache-preserves-nested-entries
   (with-tmp-directory (root)
     (with-tmp-directory (nested-path)
