@@ -9,12 +9,11 @@
 
 (defun setup-source-registry ()
   #+ros.init (setf roswell:*local-project-directories* nil)
-  (let* ((source-registry (ql-setup:qmerge "source-registry.conf"))
-         (local-source-registry-form
-           (and (uiop:file-exists-p source-registry)
-                (uiop:read-file-form source-registry))))
+  (let ((source-registry (ql-setup:qmerge "source-registry.conf")))
     (asdf:initialize-source-registry
-     (or local-source-registry-form
+     (if (uiop:file-exists-p source-registry)
+         ;; ASDF resolves :HERE relative to the configuration file.
+         source-registry
          (let* ((config-file (ql-setup:qmerge "qlot.conf"))
                 (qlot-source-directory
                   (and (uiop:file-exists-p config-file)
