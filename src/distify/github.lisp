@@ -118,7 +118,7 @@
                                                      :ref-kind "tag" :ref-name name)))
                  (when (listp tag-info)
                    (github-ref-not-found repos "tag" name))
-                 (gethash "sha" (gethash "object" tag-info))))
+                 (values (gethash "sha" (gethash "object" tag-info)))))
              (get-branch-ref (name)
                (let ((branch-info
                        (retrieve-from-github repos (format nil "/branches/~A" name)

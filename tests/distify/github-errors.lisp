@@ -149,13 +149,40 @@
               :tag "v1")
    "tag" "v1" *repository*))
 
+(deftest tag-ref
+  (with-tmp-directory (destination)
+    (let ((source (make-source :github *repository* :tag "v1")))
+      (with-http-stubs
+          ((lambda (url &rest args)
+             (declare (ignore url args))
+             (make-string-input-stream "{\"object\":{\"sha\":\"tag-sha\"}}")))
+        (distify-github source destination :distinfo-only t))
+      (ok (equal (source-github-ref source) "tag-sha"))
+      (ok (null (source-published-at source))))))
+
 (deftest unauthorized
   (let* ((token "test-secret-token")
-         (stub (failing-request 401 :body (format nil "{\"message\":\"~A\"}" token))))
-    (dolist (condition (list (api-error stub) (archive-error stub)))
-      (check-simple-error condition "GITHUB_TOKEN")
-      (when (typep condition 'qlot-simple-error)
-        (ok (null (search token (princ-to-string condition))))))))
+         (stub (failing-request 401 :body (format nil "{\"message\":\"~A\"}" token)))
+         (original-getenvp (symbol-function 'uiop:getenvp)))
+    (flet ((request (url &key basic-auth &allow-other-keys)
+             (ok (equal basic-auth (cons "x-access-token" token)))
+             (funcall stub url)))
+      (unwind-protect
+           (progn
+             (setf (symbol-function 'uiop:getenvp)
+                   (lambda (name)
+                     (if (string= name "GITHUB_TOKEN")
+                         token
+                         (funcall original-getenvp name))))
+             (dolist (condition
+                      (list (api-error #'request)
+                            (archive-error (lambda (url file &rest args)
+                                             (declare (ignore file))
+                                             (apply #'request url args)))))
+               (check-simple-error condition "GITHUB_TOKEN")
+               (when (typep condition 'qlot-simple-error)
+                 (ok (null (search token (princ-to-string condition)))))))
+        (setf (symbol-function 'uiop:getenvp) original-getenvp)))))
 
 (deftest archive-client-error
   (check-simple-error (archive-error (failing-request 404)) *repository* "test-ref"))
