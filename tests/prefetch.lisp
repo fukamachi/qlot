@@ -114,7 +114,8 @@
     (let ((minimum (min limit 2))
           (active 0)
           (peak 0)
-          (gate-open nil)
+          (gate-open (= limit 1))
+          (deadline (+ (get-internal-real-time) (* 30 internal-time-units-per-second)))
           (completed 0)
           (lock (bt2:make-lock))
           (ready (bt2:make-condition-variable))
@@ -125,10 +126,14 @@
                (bt2:with-lock-held (lock)
                  (incf active)
                  (setf peak (max active peak))
-                 (loop until (or gate-open (<= limit peak))
-                       while (bt2:condition-wait ready lock :timeout 2))
-                 (setf gate-open t)
-                 (bt2:condition-notify ready))
+                 (loop for remaining = (- deadline (get-internal-real-time))
+                       until (or gate-open (<= limit peak))
+                       while (plusp remaining)
+                       do (bt2:condition-wait ready lock
+                                              :timeout (/ remaining internal-time-units-per-second)))
+                 (unless gate-open
+                   (setf gate-open t)
+                   (bt2:condition-broadcast ready)))
                (unwind-protect
                     (write-archive target)
                  (bt2:with-lock-held (lock)
