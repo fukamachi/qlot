@@ -231,7 +231,7 @@
                                 ((= count jobs)
                                  (bt2:interrupt-thread
                                   caller (lambda () (throw 'interrupted :interrupted)))))
-                          (bt2:wait-on-semaphore blocked :timeout 1))
+                          (bt2:wait-on-semaphore blocked :timeout 30))
                      (bt2:with-lock-held (lock) (incf ended))))
                  (lambda (name) (push name installed))
                  :jobs jobs)
