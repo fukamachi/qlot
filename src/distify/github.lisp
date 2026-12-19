@@ -37,60 +37,112 @@
     (when github-token
       (cons "x-access-token" github-token))))
 
-(defun retrieve-from-github (repos &optional action)
-  (let ((cred (github-credentials)))
-    (handler-case
-        (handler-bind (((or dex:http-request-forbidden dex:http-request-too-many-requests)
-                         (lambda (e)
-                           (let ((headers (dex:response-headers e)))
-                             (when (nth-value 1 (gethash "x-ratelimit-remaining" headers))
-                               (error 'github-ratelimit-error
-                                      :repos repos
-                                      :retry-after (or (gethash "retry-after" headers)
-                                                       (gethash "x-ratelimit-reset" headers))
-                                      :token-used (not (null cred))
-                                      :http-error e))))))
-          (yason:parse
-           (apply #'qlot/http:get
-                  (format nil "https://api.github.com/repos/~A~@[~A~]" repos action)
-                  :want-stream t
-                  (when cred
-                    `(:basic-auth ,cred)))))
-      (dex:http-request-not-found ()
-        (error 'qlot-simple-error
-               :format-control "'~A' is not found in GitHub."
-               :format-arguments (list repos))))))
+(defun github-token-error ()
+  (error 'qlot-simple-error
+         :format-control "GitHub authentication failed. Check your GITHUB_TOKEN."))
 
-(defun retrieve-default-branch (repos)
-  (gethash "default_branch" (retrieve-from-github repos)))
+(defun github-ref-not-found (repos kind name)
+  (error 'qlot-simple-error
+         :format-control "GitHub ~A '~A' was not found in '~A', or the repository is missing or not accessible."
+         :format-arguments (list kind name repos)))
+
+(defun github-retry-after (retry-after exhausted-p headers)
+  (or (and retry-after (parse-integer retry-after :junk-allowed t))
+      (when exhausted-p
+        (let* ((reset (gethash "x-ratelimit-reset" headers))
+               (reset-time (and reset (parse-integer reset :junk-allowed t))))
+          (when reset-time
+            (max 0 (- reset-time (local-time:timestamp-to-unix (local-time:now)))))))
+      60))
+
+(defun github-secondary-rate-limit-p (body)
+  (let ((message "secondary rate limit"))
+    (typecase body
+      (stream (search message (uiop:slurp-stream-string body) :test #'char-equal))
+      (string (search message body :test #'char-equal))
+      ((vector (unsigned-byte 8))
+       (search message body
+               :test (lambda (character octet)
+                       (and (< octet 128)
+                            (char-equal character (code-char octet)))))))))
+
+(defun handle-github-api-error (condition repos action cred ref-kind ref-name)
+  (let* ((status (dex:response-status condition))
+         (headers (dex:response-headers condition))
+         (retry-after (gethash "retry-after" headers))
+         (exhausted-p (equal (gethash "x-ratelimit-remaining" headers) "0")))
+    (cond
+      ((or (= status 429)
+           (and (= status 403)
+                (or exhausted-p retry-after
+                    (github-secondary-rate-limit-p (dex:response-body condition)))))
+       (error 'github-ratelimit-error
+              :repos repos
+              :retry-after (github-retry-after retry-after exhausted-p headers)
+              :token-used (not (null cred))
+              :http-error condition))
+      ((= status 403)
+       (error 'qlot-simple-error
+              :format-control "GitHub denied access to '~A'."
+              :format-arguments (list repos)))
+      ((= status 401)
+       (github-token-error))
+      ((= status 404)
+       (when ref-kind
+         (github-ref-not-found repos ref-kind ref-name))
+       (error 'qlot-simple-error
+              :format-control "GitHub repository '~A' is missing or not accessible."
+              :format-arguments (list repos)))
+      ((and (= status 409) (string= action "/commits/HEAD"))
+       (error 'qlot-simple-error
+              :format-control "GitHub repository '~A' has no commits."
+              :format-arguments (list repos))))))
+
+(defun retrieve-from-github (repos action &key ref-kind ref-name)
+  (let ((cred (github-credentials)))
+    (handler-bind ((dex:http-request-failed
+                     (lambda (condition)
+                       (handle-github-api-error condition repos action cred ref-kind ref-name))))
+      (yason:parse
+       (apply #'qlot/http:get
+              (format nil "https://api.github.com/repos/~A~A" repos action)
+              :want-stream t
+              (when cred
+                `(:basic-auth ,cred)))))))
 
 (defun retrieve-source-git-ref-from-github (source)
-  (labels ((get-tag-ref (name)
-             (reduce #'gethash
-                     '("sha" "object")
-                     :initial-value
-                     (retrieve-from-github (source-github-repos source)
-                                           (format nil "/git/refs/tags/~A" name))
-                     :from-end t))
-           (get-branch-ref (name)
-             (let ((branch-info
-                     (retrieve-from-github (source-github-repos source)
-                                           (format nil "/branches/~A" name))))
-               (values
-                (reduce #'gethash '("sha" "commit")
-                        :initial-value branch-info
-                        :from-end t)
-                (reduce #'gethash '("date" "committer" "commit" "commit")
-                        :initial-value branch-info
-                        :from-end t)))))
-    (cond
-      ((source-github-ref source))
-      ((source-github-branch source)
-       (get-branch-ref (source-github-branch source)))
-      ((source-github-tag source)
-       (get-tag-ref (source-github-tag source)))
-      (t
-       (get-branch-ref (retrieve-default-branch (source-github-repos source)))))))
+  (let ((repos (source-github-repos source)))
+    (labels ((get-tag-ref (name)
+               (let ((tag-info (retrieve-from-github repos
+                                                     (format nil "/git/refs/tags/~A" name)
+                                                     :ref-kind "tag" :ref-name name)))
+                 (when (listp tag-info)
+                   (github-ref-not-found repos "tag" name))
+                 (values (gethash "sha" (gethash "object" tag-info)))))
+             (get-branch-ref (name)
+               (let ((branch-info
+                       (retrieve-from-github repos (format nil "/branches/~A" name)
+                                                   :ref-kind "branch" :ref-name name)))
+                 (values
+                  (reduce #'gethash '("sha" "commit")
+                          :initial-value branch-info
+                          :from-end t)
+                  (reduce #'gethash '("date" "committer" "commit" "commit")
+                          :initial-value branch-info
+                          :from-end t)))))
+      (cond
+        ((source-github-ref source))
+        ((source-github-branch source)
+         (get-branch-ref (source-github-branch source)))
+        ((source-github-tag source)
+         (get-tag-ref (source-github-tag source)))
+        (t
+         (let ((head (retrieve-from-github repos "/commits/HEAD")))
+           (values
+            (gethash "sha" head)
+            (reduce #'gethash '("date" "committer" "commit")
+                    :initial-value head
+                    :from-end t))))))))
 
 (defun load-source-github-version (source)
   (unless (ignore-errors (source-github-ref source))
@@ -156,9 +208,21 @@
         (unless (uiop:file-exists-p archive-file)
           (progress "Downloading ~S." (source-github-url source))
           (let ((cred (github-credentials)))
-            (apply #'qlot/http:fetch (source-github-url source) archive-file
-                   (when cred
-                     `(:basic-auth ,cred))))
+            (handler-bind ((dex:http-request-failed
+                             (lambda (condition)
+                               (let ((status (dex:response-status condition)))
+                                 (cond
+                                   ((= status 401)
+                                    (github-token-error))
+                                   ((<= 400 status 499)
+                                    (error 'qlot-simple-error
+                                           :format-control "Could not download the GitHub archive for '~A' at ref '~A' (HTTP ~D)."
+                                           :format-arguments (list (source-github-repos source)
+                                                                   (source-github-ref source)
+                                                                   status))))))))
+              (apply #'qlot/http:fetch (source-github-url source) archive-file
+                     (when cred
+                       `(:basic-auth ,cred)))))
           (progress "Downloaded ~S." (source-github-url source)))
 
         (unless (and (uiop:file-exists-p "systems.txt")
