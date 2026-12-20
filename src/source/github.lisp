@@ -61,6 +61,14 @@
                      :tag tag
                      :project-name project-name))))
 
+(defmethod prepare-source ((source source-github))
+  (when (and (source-github-ref source)
+             (not (slot-boundp source 'qlot/source/base::version)))
+    (setf (source-version source)
+          (concatenate 'string
+                       (source-version-prefix source)
+                       (source-github-ref source)))))
+
 (defmethod defrost-source :after ((source source-github))
   (when (slot-boundp source 'qlot/source/base::version)
     (setf (source-github-ref source)

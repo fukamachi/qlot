@@ -242,8 +242,10 @@ $ git commit -m 'Start using Qlot.'
 
 ### Adding a new dependency
 
+To use a library from Quicklisp, add it to `:depends-on` in your `.asd` file and run `qlot install`. It needs no line in `qlfile`. Use `qlot add` for a library from another source, or to choose its version:
+
 ```
-$ qlot add <library name>              # Add a new library from Quicklisp explicitly
+$ qlot add <library name>              # Add a line for a Quicklisp library to qlfile
 $ qlot add <library name> --upstream   # Add an upstream version of a Quicklisp library
 $ qlot add <username/repository>       # Add a new library from a GitHub repository
 ```
