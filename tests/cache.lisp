@@ -4,6 +4,7 @@
   (:import-from #:qlot/cache
                 #:*cache-directory*
                 #:*cache-enabled*
+                #:initialize-cache
                 #:cache-key
                 #:cache-exists-p
                 #:restore-from-cache
@@ -1100,3 +1101,66 @@
                  (ok warned)
                  (ok (uiop:file-exists-p asd)))
             (sb-posix:chmod (uiop:native-namestring metadata) #o755)))))))
+
+(defun write-test-file (root name content)
+  (let ((file (merge-pathnames name root)))
+    (ensure-directories-exist file)
+    (with-open-file (stream file :direction :output :if-exists :supersede)
+      (write-string content stream))
+    file))
+
+(defun test-file-content (root name)
+  (let ((file (merge-pathnames name root)))
+    (and (uiop:file-exists-p file)
+         (uiop:read-file-string file))))
+
+(defun initialize-cache-at (root)
+  "Initialize the cache at ROOT the way --cache does, and return *CACHE-ENABLED*."
+  (let ((original (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+        (no-cache (uiop:getenv "QLOT_NO_CACHE"))
+        (*cache-directory* *cache-directory*)
+        (*cache-enabled* t))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (uiop:native-namestring root)
+                 (uiop:getenv "QLOT_NO_CACHE") "")
+           (handler-bind ((warning #'muffle-warning))
+             (initialize-cache))
+           *cache-enabled*)
+      (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original "")
+            (uiop:getenv "QLOT_NO_CACHE") (or no-cache "")))))
+
+(deftest test-initialize-cache-keeps-foreign-directory
+  (dolist (version (list (format nil "1.8.8~%") (format nil "2~%") "release-2"))
+    (with-tmp-directory (tmp)
+      (let* ((root (uiop:ensure-directory-pathname tmp))
+             (files `(("VERSION" . ,version)
+                      ("notes.txt" . "notes")
+                      ("write-test" . "mine")
+                      ("sources/main.c" . "c")
+                      ("metadata/index.staging/a.txt" . "a"))))
+        (loop for (name . content) in files
+              do (write-test-file root name content))
+        (ng (initialize-cache-at root)
+            (format nil "the cache is disabled for VERSION ~S" version))
+        (loop for (name . content) in files
+              do (ok (equal content (test-file-content root name))
+                     (format nil "~A is kept for VERSION ~S" name version)))))))
+
+(deftest test-initialize-cache-clears-old-format-cache
+  (with-tmp-directory (tmp)
+    (let ((root (uiop:ensure-directory-pathname tmp))
+          (entries '("metadata/ql/a/distinfo.txt"
+                     "sources/ql/a/a.asd"
+                     "releases/dist/a/md5/a/a.asd")))
+      (write-test-file root "VERSION" "0")
+      (write-test-file root "notes.txt" "notes")
+      (dolist (entry entries)
+        (write-test-file root entry "x"))
+      (ok (initialize-cache-at root))
+      (dolist (entry entries)
+        (ng (test-file-content root entry)))
+      (ok (equal "notes" (test-file-content root "notes.txt")))
+      (ok (equal "1" (test-file-content root "VERSION")))
+      (ok (initialize-cache-at root) "a second run uses the cleared cache"))))
+
