@@ -324,6 +324,8 @@ case_uninstall_linked_home_with_slash() {
 # Real installation
 
 case_real() {
+  version=$(sed -n 's/^ *:version "\([^"]*\)".*/\1/p' "$ROOT/qlot.asd")
+  [ -n "$version" ] || fail "no version is found in qlot.asd"
   mkdir "$dir/qlot"
   tar cf "$dir/checkout.tar" --exclude .git --exclude .qlot --exclude .bundle-libs --exclude .claude -C "$ROOT" .
   tar xf "$dir/checkout.tar" -C "$dir/qlot"
@@ -336,7 +338,12 @@ case_real() {
       fail "the $time installation failed"
     }
     [ ! -L "$home/.qlot/qlot" ] || fail "$home/.qlot/qlot is a link"
-    run 1000 PATH="$STUBS:$PATH" "$home/.qlot/bin/qlot" --version
+    check_gone "$home/.qlot/qlot/from-first"
+    # `qlot --version` exits with non-zero even when it works. Only what it prints counts.
+    run 1000 PATH="$STUBS:$PATH" "$home/.qlot/bin/qlot" --version || :
+    grep -Fq -- "$version" "$dir/out" || fail "qlot --version does not print $version"
+    # The next installation must replace the directory
+    touch "$home/.qlot/qlot/from-first"
   done
 }
 
