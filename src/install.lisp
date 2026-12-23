@@ -165,7 +165,7 @@ This makes Quicklisp recognize the release as installed."
            (funcall next-method-fn)
            (handler-case
                (save-release-to-cache dist-url release-name archive-md5 software-dir prefix)
-             (error (e)
+             ((or error storage-condition) (e)
                (warn "Failed to cache release ~A: ~A" release-name e)))
            release))))))
 
