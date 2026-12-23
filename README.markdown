@@ -22,13 +22,7 @@ Qlot 2.0.0 (in development)
 
 `~/.local/bin` needs to be in your `PATH`.
 
-On Windows, in an MSYS2 shell, call `bin/qlot` by its path instead of linking it:
-
-```shell
-$ git clone --branch next https://github.com/fukamachi/qlot ~/.local/share/qlot-next
-$ ~/.local/share/qlot-next/scripts/setup.sh
-$ ~/.local/share/qlot-next/bin/qlot --version
-```
+Windows is not covered yet.
 
 To update it, run `git -C ~/.local/share/qlot-next pull` and then `scripts/setup.sh` there again.
 
