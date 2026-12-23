@@ -566,20 +566,21 @@ OPTIONS:
                     argv))
 
       (ensure-package-loaded '(:qlot/add :qlot/install))
-      (let ((qlfile *default-qlfile*)
-            (qlfile.bak (merge-pathnames (format nil "qlfile-~A.bak" (generate-random-string))
-                                         (uiop:temporary-directory))))
-        (unless (uiop:file-exists-p qlfile)
-          (message "Creating ~A" qlfile)
-          (with-open-file (out qlfile :if-does-not-exist :create)
-            (declare (ignorable out))))
-        (uiop:copy-file qlfile qlfile.bak)
+      (let* ((qlfile *default-qlfile*)
+             (qlfile.bak (and (uiop:file-exists-p qlfile)
+                              (merge-pathnames (format nil "qlfile-~A.bak" (generate-random-string))
+                                               (uiop:temporary-directory)))))
+        (if qlfile.bak
+            (uiop:copy-file qlfile qlfile.bak)
+            (message "Creating ~A" qlfile))
         (uiop:symbol-call '#:qlot/add '#:add-project argv qlfile)
         (unless no-install
           (handler-bind ((error
                            (lambda (e)
                              (declare (ignore e))
-                             (uiop:copy-file qlfile.bak qlfile))))
+                             (if qlfile.bak
+                                 (uiop:copy-file qlfile.bak qlfile)
+                                 (uiop:delete-file-if-exists qlfile)))))
             (uiop:symbol-call '#:qlot/install '#:install-project *default-pathname-defaults*
                               :install-deps nil)))))))
 
