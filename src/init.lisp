@@ -42,12 +42,15 @@
             (qlfile-exists (uiop:file-exists-p qlfile)))
        ;; Create 'qlfile'
        (unless qlfile-exists
-         (message "Creating ~A" qlfile)
-         (with-open-file (out qlfile
-                              :if-does-not-exist :create
-                              :direction :output)))
-       (when dist
-         (add-project `("dist" ,(dist-url dist)) qlfile))
+         (message "Creating ~A" qlfile))
+       ;; ADD-PROJECT creates it only after fetching, so a failure leaves none.
+       (cond
+         (dist
+          (add-project `("dist" ,(dist-url dist)) qlfile))
+         ((not qlfile-exists)
+          (with-open-file (out qlfile
+                               :if-does-not-exist :create
+                               :direction :output))))
        ;; Add .qlot/ to .gitignore (if .git/ directory exists)
        (let ((git-dir (merge-pathnames #P".git/" object)))
          (when (uiop:directory-exists-p git-dir)

@@ -7,6 +7,8 @@
                 #:source-local-path
                 #:source-local-registry-directive
                 #:freeze-source)
+  (:import-from #:qlot/utils/file
+                #:replace-file-content)
   (:import-from #:qlot/logger
                 #:message
                 #:warn-message)
@@ -39,9 +41,11 @@
                                 `(:tree ,(source-local-registry-directive source))))))))
 
 (defun dump-qlfile-lock (file sources)
-  (uiop:with-output-file (out file :if-exists :supersede)
-    (let ((*print-pretty* nil)
-          (*print-case* :downcase))
-      (loop for source in sources
-            for (project-name . contents) = (freeze-source source)
-            do (format out "~&(~S .~% (~{~S ~S~^~%  ~}))~%" project-name contents)))))
+  (replace-file-content
+   file
+   (with-output-to-string (out)
+     (let ((*print-pretty* nil)
+           (*print-case* :downcase))
+       (loop for source in sources
+             for (project-name . contents) = (freeze-source source)
+             do (format out "~&(~S .~% (~{~S ~S~^~%  ~}))~%" project-name contents))))))
