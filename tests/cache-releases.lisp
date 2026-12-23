@@ -91,3 +91,62 @@
     (let ((*cache-directory* (uiop:ensure-directory-pathname cache-dir)))
       (testing "Returns correct releases directory"
         (ok (uiop:string-suffix-p (namestring (releases-directory)) "releases/"))))))
+
+#+(and sbcl (not win32))
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (require :sb-posix))
+
+#+(and sbcl (not win32))
+(defun interrupt-release-save (package)
+  "Save a release with PACKAGE's functions, interrupting the copy to another file system."
+  (when (zerop (sb-posix:geteuid))
+    (return-from interrupt-release-save))
+  (with-tmp-directory (cache-dir)
+    (with-tmp-directory (software)
+      (flet ((in (name) (find-symbol (string name) package)))
+        (let* ((directory-var (in '#:*cache-directory*))
+               (enabled-var (in '#:*cache-enabled*))
+               (copy (in '#:copy-directory))
+               (original (fdefinition copy))
+               (root (uiop:ensure-directory-pathname software))
+               (asd (merge-pathnames "lib-1/lib.asd" root))
+               (interrupted nil))
+          (progv (list directory-var enabled-var)
+              (list (uiop:ensure-directory-pathname cache-dir) t)
+            (ensure-directories-exist asd)
+            (with-open-file (out asd :direction :output)
+              (write-line "; lib" out))
+            (unwind-protect
+                 (progn
+                   ;; rename(2) fails, as it does across file systems.
+                   (sb-posix:chmod (uiop:native-namestring root) #o555)
+                   (setf (fdefinition copy)
+                         (lambda (from to &key exclude)
+                           (declare (ignore from exclude))
+                           (ensure-directories-exist (merge-pathnames "partial" to))
+                           (error 'sb-sys:interactive-interrupt)))
+                   (handler-case
+                       (funcall (in '#:save-release-to-cache)
+                                "example.org/dist" "lib" "abc" root "lib-1")
+                     (sb-sys:interactive-interrupt ()
+                       (setf interrupted t))))
+              (setf (fdefinition copy) original)
+              (sb-posix:chmod (uiop:native-namestring root) #o755))
+            (ok interrupted)
+            (ng (funcall (in '#:release-cache-exists-p) "example.org/dist" "lib" "abc"))
+            (ok (uiop:file-exists-p asd))
+            ;; The next install saves the whole release.
+            (funcall (in '#:save-release-to-cache)
+                     "example.org/dist" "lib" "abc" root "lib-1")
+            (ok (funcall (in '#:release-cache-exists-p) "example.org/dist" "lib" "abc"))
+            (ok (uiop:file-exists-p asd))))))))
+
+#+(and sbcl (not win32))
+(deftest test-interrupted-release-save
+  (testing "src/cache.lisp"
+    (interrupt-release-save :qlot/cache))
+  (testing "local-init"
+    ;; An installed Qlot may have loaded its own copy already.
+    (handler-bind ((warning #'muffle-warning))
+      (load (asdf:system-relative-pathname :qlot "local-init/qlot-30-cache.lisp")))
+    (interrupt-release-save :qlot/local-init/cache)))

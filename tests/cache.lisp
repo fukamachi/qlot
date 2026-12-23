@@ -1204,3 +1204,118 @@
       (ok (equal "1" (test-file-content root "VERSION")))
       (ok (initialize-cache-at root) "a second run uses the cleared cache"))))
 
+
+#+(and sbcl (not win32))
+(defmacro with-stubbed-function ((name lambda) &body body)
+  (let ((original (gensym "ORIGINAL")))
+    `(let ((,original (fdefinition ',name)))
+       (unwind-protect
+            (progn
+              (setf (fdefinition ',name) ,lambda)
+              ,@body)
+         (setf (fdefinition ',name) ,original)))))
+
+#+(and sbcl (not win32))
+(defun syscall-failure (&rest args)
+  (declare (ignore args))
+  (sb-posix:chmod "/nonexistent/qlot" 0))
+
+#+(and sbcl (not win32))
+(defun file-mode (file)
+  (logand (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring file))) #o777))
+
+(defmacro with-git-dist ((source dist-path) &body body)
+  (let ((root (gensym "ROOT"))
+        (dist (gensym "DIST")))
+    `(with-tmp-directory (,root)
+       (with-tmp-directory (,dist)
+         (let* ((*cache-directory* (uiop:ensure-directory-pathname ,root))
+                (*cache-enabled* t)
+                (,dist-path (uiop:ensure-directory-pathname ,dist))
+                (,source (prepare-git-dist ,dist-path)))
+           ,@body)))))
+
+(defun save-and-collect-warnings (source dist-path)
+  (let ((warnings '()))
+    (handler-bind ((warning (lambda (condition)
+                              (push condition warnings)
+                              (muffle-warning condition))))
+      (save-to-cache source dist-path))
+    warnings))
+
+(defun project-has-library-p (dist-path)
+  (let ((directory (merge-pathnames "software/mylib-abc123/" dist-path)))
+    (and (not (qlot/cache:symlink-p directory))
+         (uiop:file-exists-p (merge-pathnames "mylib.asd" directory)))))
+
+#+(and sbcl (not win32))
+(deftest test-failed-save-keeps-libraries
+  (testing "failing to protect the cached files"
+    (with-git-dist (source dist-path)
+      (with-stubbed-function (qlot/cache:make-directory-read-only #'syscall-failure)
+        (ok (save-and-collect-warnings source dist-path)))
+      (ok (project-has-library-p dist-path))
+      (ng (cache-exists-p source))
+      (save-to-cache source dist-path)
+      (ok (cache-exists-p source) "a later save succeeds")))
+  (testing "failing after the project got links to the cache"
+    (with-git-dist (source dist-path)
+      (let ((metadata (cache-metadata-path source)))
+        ;; A directory where a metadata file goes makes the last step fail.
+        (ensure-directories-exist (merge-pathnames "nested/" metadata))
+        (ensure-directories-exist (merge-pathnames "releases.txt/x" metadata))
+        (ok (save-and-collect-warnings source dist-path))
+        (ok (project-has-library-p dist-path))))))
+
+#+(and sbcl (not win32))
+(deftest test-save-errors-are-warnings
+  (testing "system call error from the lock"
+    (with-git-dist (source dist-path)
+      (with-stubbed-function (qlot/cache::acquire-lock #'syscall-failure)
+        (with-stubbed-function (qlot/cache::release-lock (constantly nil))
+          (ok (save-and-collect-warnings source dist-path))))
+      (ok (project-has-library-p dist-path))))
+  (testing "stream and storage errors"
+    (dolist (type '(stream-error storage-condition))
+      (with-git-dist (source dist-path)
+        (with-stubbed-function (qlot/cache:make-directory-read-only
+                                (lambda (path)
+                                  (declare (ignore path))
+                                  (error type)))
+          (ok (save-and-collect-warnings source dist-path)))
+        (ok (project-has-library-p dist-path)))))
+  (testing "keyboard interrupt"
+    (with-git-dist (source dist-path)
+      (with-stubbed-function (qlot/cache:make-directory-read-only
+                              (lambda (path)
+                                (declare (ignore path))
+                                (error 'sb-sys:interactive-interrupt)))
+        (ok (signals (save-to-cache source dist-path) 'sb-sys:interactive-interrupt)))
+      (ok (project-has-library-p dist-path)))))
+
+#+(and sbcl (not win32))
+(deftest test-cached-executable-stays-executable
+  (dolist (cross-device '(nil t))
+    (unless (and cross-device (zerop (sb-posix:geteuid)))
+      (testing (if cross-device "copied to another file system" "renamed")
+        (with-git-dist (source dist-path)
+          (let* ((software (merge-pathnames "software/" dist-path))
+                 (script (write-test-file software "mylib-abc123/bin/run" "#!/bin/sh"))
+                 (cached (merge-pathnames "mylib-abc123/" (cache-sources-path source))))
+            (sb-posix:chmod (uiop:native-namestring script) #o755)
+            (unwind-protect
+                 (progn
+                   (when cross-device
+                     (sb-posix:chmod (uiop:native-namestring software) #o555))
+                   (handler-bind ((warning #'muffle-warning))
+                     (if cross-device
+                         ;; The original can't be removed from a read-only
+                         ;; directory, so only the copy is checked.
+                         (qlot/cache::copy-directory-tree
+                          (merge-pathnames "mylib-abc123/" software) cached)
+                         (save-to-cache source dist-path)))
+                   (when cross-device
+                     (qlot/cache:make-directory-read-only cached)))
+              (sb-posix:chmod (uiop:native-namestring software) #o755))
+            (ok (= #o555 (file-mode (merge-pathnames "bin/run" cached))))
+            (ok (= #o444 (file-mode (merge-pathnames "mylib.asd" cached))))))))))

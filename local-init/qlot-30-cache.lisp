@@ -10,7 +10,8 @@
 ;;;
 ;;; Duplicated from src/cache.lisp:
 ;;;   reduce-cache-path, split-path, strip-trailing-slash, symlink-p,
-;;;   remove-path, copy-directory-tree, create-symlink, move-directory,
+;;;   remove-path, copy-directory-tree, copy-execute-bits, create-symlink,
+;;;   staging-path, stage-directory, move-directory, publish-release,
 ;;;   make-directory-read-only, cache-lock-file, acquire-lock, release-lock,
 ;;;   with-cache-lock, releases-directory, canonicalize-dist-url,
 ;;;   release-cache-key, release-cache-path, release-cache-exists-p,
@@ -91,6 +92,13 @@
   (when (and path (string/= "" path))
     (remove-if (lambda (segment) (string= segment ""))
                (uiop:split-string path :separator "/"))))
+
+(defun staging-path (pathname)
+  (let* ((target (uiop:ensure-directory-pathname pathname))
+         (directory (pathname-directory target))
+         (staging-name (concatenate 'string (car (last directory)) ".staging")))
+    (make-pathname :directory (append (butlast directory) (list staging-name))
+                   :defaults target)))
 
 (defun strip-trailing-slash (path)
   "Remove trailing slash from a path string."
@@ -175,7 +183,25 @@
 
 (defun copy-directory-tree (from to)
   (ensure-directories-exist to)
-  (copy-directory from to))
+  (copy-directory from to)
+  (copy-execute-bits from to))
+
+(defun copy-execute-bits (from to)
+  "Give the files copied from FROM to TO the execute bits, which copying drops."
+  #-(and sbcl (not win32))
+  (declare (ignore from to))
+  #+(and sbcl (not win32))
+  (progn
+    (dolist (file (uiop:directory-files from))
+      (let ((bits (logand (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring file)))
+                          #o111)))
+        (unless (zerop bits)
+          (let ((copy (uiop:native-namestring
+                       (merge-pathnames (file-namestring file) to))))
+            (sb-posix:chmod copy (logior bits (logand (sb-posix:stat-mode (sb-posix:stat copy))
+                                                      #o7777)))))))
+    (dolist (subdir (uiop:subdirectories from))
+      (copy-execute-bits subdir (merge-pathnames (enough-namestring subdir from) to)))))
 
 (defun create-symlink (target link)
   "Create a symbolic link at LINK pointing to TARGET."
@@ -197,23 +223,31 @@
       ;; Fallback to copy when symlink creation fails
       (copy-directory-tree target link))))
 
-(defun move-directory (from to)
+(defun stage-directory (from to)
+  "Rename FROM to TO, or copy it if it can't be renamed, keeping FROM."
   (handler-case
       (progn
         (ensure-directories-exist to)
-        (rename-file from to)
-        to)
+        (rename-file from to))
     (file-error ()
-      (copy-directory-tree from to)
-      (uiop:delete-directory-tree from :validate t)
-      to)))
+      (copy-directory-tree from to))))
+
+(defun move-directory (from to)
+  (stage-directory from to)
+  (when (uiop:directory-exists-p from)
+    (uiop:delete-directory-tree from :validate t))
+  to)
 
 (defun make-directory-read-only (path)
   #+(and sbcl win32) (declare (ignore path))
   #+(and sbcl (not win32))
   (progn
     (dolist (file (uiop:directory-files path))
-      (sb-posix:chmod (namestring file) #o444))
+      (sb-posix:chmod (namestring file)
+                      (if (logtest (sb-posix:stat-mode (sb-posix:stat (namestring file)))
+                                   #o111)
+                          #o555
+                          #o444)))
     (dolist (subdir (uiop:subdirectories path))
       (make-directory-read-only subdir))
     (sb-posix:chmod (namestring path) #o755))
@@ -345,6 +379,26 @@ Returns T on success."
       (create-symlink cached-prefix-dir link-path)
       t)))
 
+(defun publish-release (source staging target)
+  "Put SOURCE at TARGET by way of STAGING, so that TARGET is never partial.
+On failure, SOURCE stays where it was."
+  (let ((staging-root (uiop:pathname-parent-directory-pathname staging))
+        (published nil))
+    (when (uiop:directory-exists-p staging-root)
+      (uiop:delete-directory-tree staging-root :validate t))
+    (unwind-protect
+         (progn
+           (stage-directory source staging)
+           (make-directory-read-only staging)
+           (ensure-directories-exist (uiop:pathname-parent-directory-pathname target))
+           (rename-file staging target)
+           (setf published t))
+      ;; SOURCE is gone if it was renamed rather than copied.
+      (unless (or published (uiop:directory-exists-p source))
+        (move-directory staging source))
+      (when (uiop:directory-exists-p staging-root)
+        (uiop:delete-directory-tree staging-root :validate t)))))
+
 (defun save-release-to-cache (dist-canonical-url release-name archive-md5 source-dir prefix)
   "Move installed release to cache and create symlink back."
   (with-cache-lock (:exclusive)
@@ -355,9 +409,10 @@ Returns T on success."
                                                source-dir)))
       ;; Check if already cached (maybe by concurrent process)
       (unless (release-cache-exists-p dist-canonical-url release-name archive-md5)
-        (ensure-directories-exist cache-path)
-        (move-directory source-prefix-dir cached-prefix-dir)
-        (make-directory-read-only cached-prefix-dir))
+        (publish-release source-prefix-dir
+                         (merge-pathnames (make-pathname :directory (list :relative prefix))
+                                          (staging-path cache-path))
+                         cached-prefix-dir))
       ;; Create symlink back (whether we just cached or it already existed)
       (remove-path source-prefix-dir)
       (create-symlink cached-prefix-dir source-prefix-dir))))
@@ -446,7 +501,7 @@ This makes Quicklisp recognize the release as installed."
            (when (md5-function)
              (handler-case
                  (save-release-to-cache dist-url release-name archive-md5 software-dir prefix)
-               (error (e)
+               ((or error storage-condition) (e)
                  (warn "Failed to cache release ~A: ~A" release-name e))))
            release))))))
 
