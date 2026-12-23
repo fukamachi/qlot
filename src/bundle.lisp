@@ -9,7 +9,10 @@
   (:import-from #:qlot/utils/ql
                 #:with-quicklisp-home)
   (:import-from #:qlot/utils/asdf
-                #:with-source-registry)
+                #:with-source-registry
+                #:feature-conditional-dependency-p)
+  (:import-from #:qlot/secure-downloader
+                #:with-secure-installer)
   (:import-from #:qlot/parser
                 #:parse-qlfile)
   (:import-from #:qlot/source
@@ -88,6 +91,25 @@ would otherwise fail because the qlot server isn't running during bundle."
      (let ((*use-qlot-unpack-release* t))
        ,@body)))
 
+(defun only-feature-conditional-p (name systems)
+  "Return T if some of SYSTEMS require NAME, and every one of those declares it only
+under a (:feature ...) form in its .asd. Their releases are installed if needed."
+  (let ((askers (remove-if-not (lambda (system)
+                                 (member name (uiop:symbol-call '#:ql-dist '#:required-systems system)
+                                         :test #'string=))
+                               systems)))
+    (and askers
+         (every (lambda (system)
+                  ;; An .asd that can't be installed or read doesn't tell
+                  (ignore-errors
+                    (with-secure-installer ()
+                      (uiop:symbol-call '#:ql-dist '#:ensure-installed system))
+                    (feature-conditional-dependency-p
+                     (uiop:symbol-call '#:ql-dist '#:installed-asdf-system-file system)
+                     (uiop:symbol-call '#:ql-dist '#:name system)
+                     name)))
+                askers))))
+
 (defvar *default-bundle-directory-name* ".bundle-libs")
 
 (defun local-project-paths (project-root)
@@ -150,7 +172,8 @@ Non-existent paths are skipped."
           (message "Bundling ~D ~:*dependenc~[ies~;y~:;ies~]..."
                    (length dep-releases))
           (with-package-functions #:ql-dist (name)
-            (let ((dependency-names (mapcar #'name dependencies)))
+            (let ((dependency-names (mapcar #'name dependencies))
+                  (omitted '()))
               (with-package-functions #:ql (bundle-systems)
                 (with-source-registry (`(:source-registry :ignore-inherited-configuration
                                          (:tree ,project-root)
@@ -162,8 +185,14 @@ Non-existent paths are skipped."
                                      (lambda (e)
                                        (when (eq (class-name (class-of e))
                                                  (uiop:intern* '#:system-not-found '#:ql-bundle))
-                                         (when (asdf:find-system (uiop:symbol-call '#:ql-bundle '#:system-not-found-system e) nil)
-                                           (invoke-restart (find-restart (uiop:intern* '#:omit '#:ql-bundle) e)))))))
+                                         (let ((name (uiop:symbol-call '#:ql-bundle '#:system-not-found-system e)))
+                                           (when (or (asdf:find-system name nil)
+                                                     (member name omitted :test #'string=)
+                                                     (when (only-feature-conditional-p name dependencies)
+                                                       (message "Omitting '~A': no dist has it, and it is only required under a feature condition."
+                                                                name)
+                                                       (push name omitted)))
+                                             (invoke-restart (find-restart (uiop:intern* '#:omit '#:ql-bundle) e))))))))
                       (bundle-systems dependency-names
                                       :to bundle-directory
                                       :overwrite t)))))))
