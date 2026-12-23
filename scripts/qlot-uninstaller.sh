@@ -10,6 +10,18 @@ check_in_path() {
   esac
 }
 
+# A path with a trailing slash means what a link points to, not the link
+strip_trailing_slashes() {
+  path=$1
+  while :; do
+    case "$path" in
+      ?*/) path=${path%/} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "$path"
+}
+
 if [ "$(id -u)" -eq 0 ]; then
   QLOT_BASE=${QLOT_BASE:-/usr/local}
   QLOT_HOME=${QLOT_HOME:-"$QLOT_BASE/lib/qlot"}
@@ -31,6 +43,7 @@ else
     fi
   fi
 fi
+QLOT_HOME=$(strip_trailing_slashes "$QLOT_HOME")
 
 ansi() {
   [ $# -gt 0 ] || return
@@ -38,8 +51,13 @@ ansi() {
 }
 [ -t 1 ] || ansi() { :; }
 
-rm -f "$QLOT_BIN_DIR"/qlot
-rm -f "$QLOT_HOME/bin/qlot"  # backward compatibility
+# "$QLOT_HOME/bin/qlot" is for backward compatibility
+for bin in "$QLOT_BIN_DIR/qlot" "$QLOT_HOME/bin/qlot"; do
+  # If QLOT_HOME is a symlink, a real file may belong to the directory it points to
+  if [ ! -L "$QLOT_HOME" ] || [ -L "$bin" ]; then
+    rm -f "$bin"
+  fi
+done
 
 # If QLOT_HOME is a symlink, just remove the link
 # Otherwise, recursively delete the directory

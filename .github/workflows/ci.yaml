@@ -139,6 +139,31 @@ jobs:
             ros -e "(or (compile-file #P\"$file\") (uiop:quit -1))"
           done
 
+  test-installer:
+    name: Installer on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macOS-latest]
+      fail-fast: false
+
+    steps:
+      - uses: actions/checkout@v4
+      # Not Roswell: `ros` has no Lisp in the throwaway HOME of the tests
+      - name: Install SBCL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sbcl libssl-dev
+      - name: Install SBCL (macOS)
+        if: runner.os == 'macOS'
+        run: brew install sbcl openssl
+      - name: Test the installer and the uninstaller
+        run: sh tests/installer.sh
+      - name: Test a real installation
+        run: sh tests/installer.sh real
+
   shellcheck:
     name: ShellCheck
     runs-on: ubuntu-latest
@@ -146,4 +171,4 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run ShellCheck
         run: |
-          docker run --rm -v "$PWD:/mnt" koalaman/shellcheck:stable scripts/* bin/qlot
+          docker run --rm -v "$PWD:/mnt" koalaman/shellcheck:stable scripts/* bin/qlot tests/installer.sh
