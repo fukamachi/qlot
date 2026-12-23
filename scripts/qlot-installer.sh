@@ -13,13 +13,23 @@ check_in_path() {
   esac
 }
 
+# A path with a trailing slash means what a link points to, not the link
+strip_trailing_slashes() {
+  path=$1
+  while :; do
+    case "$path" in
+      ?*/) path=${path%/} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "$path"
+}
+
 if [ "$(id -u)" -eq 0 ]; then
   QLOT_BASE=${QLOT_BASE:-/usr/local}
   QLOT_HOME=${QLOT_HOME:-"$QLOT_BASE/lib/qlot"}
   QLOT_BIN_DIR=${QLOT_BIN_DIR:-"$QLOT_BASE/bin"}
-  QLOT_TMP_DIR=/tmp/qlot
   QLOT_SOURCE_DIR="$QLOT_HOME"
-  QLOT_LOGS_DIR=/tmp/qlot/logs
 else
   if [ -n "${XDG_DATA_HOME:-}" ]; then
     QLOT_HOME="$XDG_DATA_HOME/qlot"
@@ -39,6 +49,7 @@ else
   QLOT_SOURCE_DIR=${QLOT_SOURCE_DIR:-"$QLOT_HOME/qlot"}
   QLOT_LOGS_DIR="$QLOT_HOME/logs"
 fi
+QLOT_SOURCE_DIR=$(strip_trailing_slashes "$QLOT_SOURCE_DIR")
 
 ansi() {
   [ $# -gt 0 ] || return
@@ -87,8 +98,15 @@ success 'Welcome to Qlot automatic installer!'
 echo ''
 echo "Installation path: $QLOT_HOME"
 
-mkdir -p "$QLOT_HOME"
-mkdir -p "$QLOT_TMP_DIR"
+if [ "$(id -u)" -eq 0 ]; then
+  # QLOT_HOME is QLOT_SOURCE_DIR here, and may be a broken link or a file to replace
+  mkdir -p "$(dirname -- "$QLOT_SOURCE_DIR")"
+  QLOT_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/qlot-installer.XXXXXX")
+  QLOT_LOGS_DIR="$QLOT_TMP_DIR/logs"
+else
+  mkdir -p "$QLOT_HOME"
+  mkdir -p "$QLOT_TMP_DIR"
+fi
 
 #
 # Download
@@ -100,14 +118,27 @@ else
   wget -q "$QLOT_ARCHIVE" -O "$QLOT_TMP_DIR/qlot.tar.gz"
 fi
 
-tar zxf "$QLOT_TMP_DIR/qlot.tar.gz" -C "$QLOT_TMP_DIR"
-
-if [ -d "$QLOT_SOURCE_DIR/" ]; then
-  rm -rf "${QLOT_SOURCE_DIR:?}/"
-fi
-mv "$(find "$QLOT_TMP_DIR" -maxdepth 1 -mindepth 1 -type d -name "qlot*")" "$QLOT_SOURCE_DIR"
+extract_dir=$(mktemp -d "$QLOT_TMP_DIR/extract.XXXXXX")
+tar zxf "$QLOT_TMP_DIR/qlot.tar.gz" -C "$extract_dir"
+new_source_dir=$(find "$extract_dir" -maxdepth 1 -mindepth 1 -type d -name "qlot*")
 
 echo "done"
+
+if [ ! -d "$new_source_dir" ]; then
+  errmsg "No directory of Qlot is found in the archive."
+  exit 1
+fi
+
+if [ -L "$QLOT_SOURCE_DIR" ]; then
+  notice "Replacing '$QLOT_SOURCE_DIR', a link to '$(readlink "$QLOT_SOURCE_DIR")'."
+  rm -f "$QLOT_SOURCE_DIR"
+elif [ -d "$QLOT_SOURCE_DIR" ]; then
+  rm -rf "${QLOT_SOURCE_DIR:?}"
+elif [ -e "$QLOT_SOURCE_DIR" ]; then
+  notice "Replacing '$QLOT_SOURCE_DIR', a file."
+  rm -f "$QLOT_SOURCE_DIR"
+fi
+mv "$new_source_dir" "$QLOT_SOURCE_DIR"
 
 #
 # Setup
