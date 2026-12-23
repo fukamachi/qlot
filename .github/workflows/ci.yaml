@@ -141,6 +141,94 @@ jobs:
             ros -e "(or (compile-file #P\"$file\") (uiop:quit -1))"
           done
 
+  # The commands of "Trying Qlot 2.0" in README.markdown, with the checkout under
+  # test standing in for the branch `next` on GitHub.
+  test-next-unix:
+    name: qlot-next on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macOS-latest]
+      fail-fast: false
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SBCL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sbcl libssl-dev
+      - name: Install SBCL (macOS)
+        if: runner.os == 'macOS'
+        run: brew install sbcl openssl
+      - name: Serve this checkout as the branch next
+        run: |
+          git update-ref refs/heads/next HEAD
+          git config --global url."$PWD".insteadOf https://github.com/fukamachi/qlot
+      - name: Put another release of Qlot in the ASDF source registry
+        run: |
+          # Where scripts/install.sh registers a release
+          mkdir -p ~/.local/share/common-lisp/systems
+          echo '(defsystem "qlot" :version "0.0.1")' > ~/.local/share/common-lisp/systems/qlot.asd
+      - name: Install qlot-next
+        run: |
+          git clone --branch next https://github.com/fukamachi/qlot ~/.local/share/qlot-next
+          ~/.local/share/qlot-next/scripts/setup.sh
+          mkdir -p ~/.local/bin
+          ln -s ~/.local/share/qlot-next/bin/qlot ~/.local/bin/qlot-next
+      - name: Run qlot-next in a new project
+        run: |
+          PATH="$HOME/.local/bin:$PATH"
+          mkdir "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
+          # --version exits non-zero, so check the output
+          output=$(qlot-next --version) || true
+          echo "$output"
+          echo "$output" | grep -Fx 'Qlot 2.0.0 (in development)'
+
+  test-next-windows:
+    name: qlot-next on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-roswell
+      - name: Prepare git
+        run: git config --global core.autocrlf input
+        shell: bash
+      - uses: actions/checkout@v4
+      - name: Install Roswell
+        env:
+          LISP: sbcl-bin/2.3.9
+        run: |
+          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+      - name: Serve this checkout as the branch next
+        run: |
+          git config --global --add safe.directory '*'
+          git update-ref refs/heads/next HEAD
+          git config --global url."$(pwd)".insteadOf https://github.com/fukamachi/qlot
+      - name: Install qlot-next
+        run: |
+          git clone --branch next https://github.com/fukamachi/qlot ~/.local/share/qlot-next
+          ~/.local/share/qlot-next/scripts/setup.sh
+      - name: Run qlot-next in a new project
+        run: |
+          mkdir ../qlot-next-project
+          cd ../qlot-next-project
+          # --version exits non-zero, so check the output
+          output=$(~/.local/share/qlot-next/bin/qlot --version) || true
+          echo "$output"
+          echo "$output" | tr -d '\r' | grep -Fx 'Qlot 2.0.0 (in development)'
+
   test-installer:
     name: Installer on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

@@ -5,6 +5,35 @@
 
 **Qlot** (pronounced `kyü-'lät`, like culotte) is a project-local library installer using Quicklisp facility. This aims to be like [Bundler](http://bundler.io) of Ruby or [Carton](http://search.cpan.org/~miyagawa/Carton/lib/Carton.pm) of Perl.
 
+## Trying Qlot 2.0
+
+This is the `next` branch, where Qlot 2.0 is developed. You can try it beside a released Qlot: it lives in its own directory and is run as `qlot-next`, and nothing the released Qlot installed is touched.
+
+On Linux and macOS:
+
+```shell
+$ git clone --branch next https://github.com/fukamachi/qlot ~/.local/share/qlot-next
+$ ~/.local/share/qlot-next/scripts/setup.sh
+$ mkdir -p ~/.local/bin
+$ ln -s ~/.local/share/qlot-next/bin/qlot ~/.local/bin/qlot-next
+$ qlot-next --version
+Qlot 2.0.0 (in development)
+```
+
+`~/.local/bin` needs to be in your `PATH`.
+
+On Windows, in an MSYS2 shell, call `bin/qlot` by its path instead of linking it:
+
+```shell
+$ git clone --branch next https://github.com/fukamachi/qlot ~/.local/share/qlot-next
+$ ~/.local/share/qlot-next/scripts/setup.sh
+$ ~/.local/share/qlot-next/bin/qlot --version
+```
+
+To update it, run `git -C ~/.local/share/qlot-next pull` and then `scripts/setup.sh` there again.
+
+Note that `qlot` called inside `qlot-next exec` is the released one.
+
 ## Table of Contents
 
 * [Usage](#usage)
