@@ -91,9 +91,23 @@ if [ ! -f "$QLOT_SETUP_FILE" ]; then
   exit 1
 fi
 
+# Absolute, as Qlot changes the current directory to the project root.
+lisp_source_dir=$(CDPATH='' cd -- "$QLOT_SOURCE_DIR" && pwd)
+# Under MSYS2, Lisp doesn't understand the shell's paths inside a form.
+if command -v cygpath >/dev/null 2>&1; then
+  lisp_source_dir=$(cygpath -m "$lisp_source_dir")
+  lisp_setup_file=$(cygpath -m "$QLOT_SETUP_FILE")
+else
+  lisp_setup_file=$QLOT_SETUP_FILE
+fi
+
+# The central registry takes precedence over the source registry, which may hold
+# the qlot.asd of another Qlot. Set it first: loading the setup file looks for qlot.
 # shellcheck disable=SC2086
 exec $lisp_cmd $lisp_init_options \
-  "$eval_option" "(let (*load-verbose*) (load \"$QLOT_SETUP_FILE\"))" \
-  "$eval_option" "(let (*load-verbose*) (asdf:load-asd #P\"$QLOT_SOURCE_DIR/qlot.asd\"))" \
+  "$eval_option" "(require :asdf)" \
+  "$eval_option" "(push #P\"$lisp_source_dir/\" asdf:*central-registry*)" \
+  "$eval_option" "(let (*load-verbose*) (load \"$lisp_setup_file\"))" \
+  "$eval_option" "(let (*load-verbose*) (asdf:load-asd #P\"$lisp_source_dir/qlot.asd\"))" \
   "$eval_option" '(let ((*standard-output* (make-broadcast-stream)) (*trace-output* (make-broadcast-stream))) (asdf:load-system :qlot/cli))' \
   "$eval_option" '(qlot/cli:main)' -- "$@"
