@@ -2,6 +2,8 @@
   (:use #:cl)
   (:import-from #:qlot/parser
                 #:parse-qlfile-line)
+  (:import-from #:qlot/sectioned
+                #:sectioned-qlfile-p)
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
@@ -13,13 +15,23 @@
                 #:message)
   (:import-from #:qlot/errors
                 #:qlfile-parse-failed
+                #:qlot-simple-error
                 #:missing-projects)
   (:export #:add-project
            #:remove-project))
 (in-package #:qlot/add)
 
+(defun check-editable (qlfile)
+  "Signal an error if QLFILE is written in sections, which can't be edited yet."
+  (when (and (uiop:file-exists-p qlfile)
+             (sectioned-qlfile-p qlfile))
+    (error 'qlot-simple-error
+           :format-control "'~A' is written in sections, which this command can't edit yet. Edit the file by hand and run `qlot install`."
+           :format-arguments (list qlfile))))
+
 (defun add-project (new-definition qlfile)
   (check-type new-definition cons)
+  (check-editable qlfile)
   (let* ((new-line (format nil "~{~A~^ ~}" new-definition))
          (new-source (handler-bind ((error
                                       (lambda (e)
@@ -59,6 +71,7 @@
 (defun remove-project (targets qlfile)
   (check-type targets cons)
   (assert (every #'stringp targets))
+  (check-editable qlfile)
   (let* ((lines (uiop:read-file-lines qlfile))
          (removed-projects '())
          (content

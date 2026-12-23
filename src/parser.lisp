@@ -7,6 +7,9 @@
                 #:source-defrost-args
                 #:defrost-source
                 #:source=)
+  (:import-from #:qlot/sectioned
+                #:sectioned-qlfile-p
+                #:read-sectioned-qlfile)
   (:import-from #:qlot/source/ql-dist
                 #:resolve-ql-dist-sources)
   (:import-from #:qlot/logger
@@ -59,6 +62,12 @@
                      args)))))
 
 (defun parse-qlfile (file)
+  "Return the sources of FILE, written in lines or in sections."
+  (if (sectioned-qlfile-p file)
+      (read-sectioned-qlfile file)
+      (parse-qlfile-lines file)))
+
+(defun parse-qlfile-lines (file)
   (with-open-file (in file)
     (loop for lineno from 1
           for line = (read-line in nil nil)
