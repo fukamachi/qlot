@@ -3,7 +3,10 @@
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
   (:import-from #:qlot/errors
-                #:qlfile-lock-not-found)
+                #:qlfile-lock-not-found
+                #:qlfile-parse-failed)
+  (:import-from #:qlot/parser
+                #:parse-qlfile-lock)
   (:import-from #:qlot/check
                 #:check-project))
 (in-package #:qlot-tests/cli)
@@ -115,3 +118,37 @@
       (testing "qlot-install advisory is emitted to stderr"
         (ok (search "qlot install" (or stderr ""))
             "stderr should contain 'qlot install' advisory")))))
+
+(defun lock-error-message (content)
+  "The message of the error signaled when a qlfile.lock holding CONTENT is read."
+  (with-tmp-directory (tmp)
+    (let ((lock (merge-pathnames "qlfile.lock" tmp)))
+      (with-open-file (out lock :direction :output)
+        (write-string content out))
+      (handler-case (progn (parse-qlfile-lock lock) nil)
+        (qlfile-parse-failed (e)
+          (princ-to-string e))))))
+
+(deftest unreadable-lock-names-the-file-and-the-reason
+  (let ((message (lock-error-message "(\"datafly\" . (:class")))
+    (ok (search "qlfile.lock'" message))
+    (ok (search "end of file" message :test #'char-equal))
+    (ng (search "at line" message))
+    (ng (search "NIL" message))))
+
+(deftest unusable-lock-entry-names-the-file-and-the-reason
+  (testing "an unknown source class keeps the entry's line number"
+    (let ((message (lock-error-message
+                    "(\"a\" .
+ (:class qlot/source/git:source-git
+  :initargs (:remote-url \"https://example.com/a.git\")))
+(\"b\" .
+ (:class no-such-class
+  :initargs ()))")))
+      (ok (search "qlfile.lock' at line 4:" message))
+      (ok (search "NO-SUCH-CLASS" message))
+      (ng (search "NIL" message))))
+  (testing "an entry that is not a list"
+    (let ((message (lock-error-message "\"datafly\"")))
+      (ok (search "qlfile.lock'" message))
+      (ok (search "datafly" message)))))
