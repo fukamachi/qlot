@@ -82,21 +82,20 @@
   (when (uiop:getenvp "QLOT_NO_CACHE")
     (setf *cache-enabled* nil))
   (when *cache-enabled*
-    (ensure-cache-writable)
-    (check-cache-version)
+    (ensure-cache-writable))
+  (when *cache-enabled*
+    (check-cache-version))
+  (when *cache-enabled*
     (cleanup-orphaned-staging)))
 
 (defun ensure-cache-writable ()
   (handler-case
-      (let ((test-file (merge-pathnames "write-test" *cache-directory*)))
-        (uiop:ensure-directory-pathname *cache-directory*)
-        (ensure-directories-exist test-file)
-        (with-open-file (stream test-file
-                                :direction :output
-                                :if-does-not-exist :create
-                                :if-exists :supersede)
-          (write-line "ok" stream))
-        (uiop:delete-file-if-exists test-file)
+      (progn
+        (ensure-directories-exist *cache-directory*)
+        ;; A unique name, not to overwrite a file which is already there.
+        (uiop:with-temporary-file (:pathname test-file
+                                   :directory *cache-directory*)
+          test-file)
         t)
     (error (condition)
       (warn "Cache directory ~A is not writable: ~A. Disabling cache."
@@ -104,33 +103,43 @@
       (setf *cache-enabled* nil)
       nil)))
 
-(defun check-cache-version ()
+(defun write-cache-version ()
   (let ((version-file (cache-version-file)))
+    (ensure-directories-exist version-file)
+    (with-open-file (stream version-file
+                            :direction :output
+                            :if-exists :supersede
+                            :if-does-not-exist :create)
+      (write *cache-format-version* :stream stream :base 10 :radix nil))))
+
+(defun check-cache-version ()
+  (let* ((version-file (cache-version-file))
+         (content (if (uiop:file-exists-p version-file)
+                      (uiop:read-file-string version-file)
+                      ""))
+         (version (string-trim '(#\Space #\Tab #\Return #\Newline) content)))
     (cond
-      ((not (uiop:file-exists-p version-file))
-       (ensure-directories-exist version-file)
-       (with-open-file (stream version-file
-                               :direction :output
-                               :if-exists :supersede
-                               :if-does-not-exist :create)
-         (write *cache-format-version* :stream stream)))
+      ((string= version "")
+       (write-cache-version))
+      ((string= version (princ-to-string *cache-format-version*)))
+      ;; Qlot writes only digits, without a newline.
+      ((every #'digit-char-p content)
+       (warn "Cache version mismatch (~A vs ~A). Clearing cache."
+             content *cache-format-version*)
+       (clear-cache)
+       (write-cache-version))
       (t
-       (let ((stored (with-open-file (stream version-file)
-                       (read stream nil nil))))
-         (unless (eql stored *cache-format-version*)
-           (warn "Cache version mismatch (~A vs ~A). Clearing cache."
-                 stored *cache-format-version*)
-           (clear-cache)
-           (ensure-directories-exist version-file)
-           (with-open-file (stream version-file
-                                   :direction :output
-                                   :if-exists :supersede
-                                   :if-does-not-exist :create)
-             (write *cache-format-version* :stream stream))))))))
+       (warn "~A was not written by Qlot. Disabling cache."
+             (uiop:native-namestring version-file))
+       (setf *cache-enabled* nil)))))
 
 (defun clear-cache ()
-  (when (uiop:directory-exists-p *cache-directory*)
-    (uiop:delete-directory-tree *cache-directory* :validate t)))
+  "Delete what Qlot caches. Other files in the cache directory are kept."
+  (dolist (directory (list (metadata-directory)
+                           (sources-directory)
+                           (releases-directory)))
+    (when (uiop:directory-exists-p directory)
+      (uiop:delete-directory-tree directory :validate t))))
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
