@@ -729,6 +729,9 @@ OPTIONS:
          (uiop:quit -1)))
 
       (ensure-package-loaded :qlot/bundle)
+      (when (or (uiop:getenv "QLOT_NO_CACHE")
+                (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+        (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
       (uiop:symbol-call '#:qlot/bundle '#:bundle-project
                         *default-pathname-defaults*
                         :output output

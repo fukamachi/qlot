@@ -16,6 +16,7 @@
                 #:message
                 #:debug-log)
   (:import-from #:qlot/errors
+                #:archive-md5-mismatch
                 #:qlot-directory-not-found
                 #:qlot-directory-invalid)
   (:export #:*qlot-directory*
@@ -130,6 +131,12 @@
               (block nil
                 (handler-bind ((error
                                  (lambda (e)
+                                   (let ((cause e))
+                                     ;; ASDF wraps an error of the .asd file itself
+                                     (loop while (typep cause 'asdf:load-system-definition-error)
+                                           do (setf cause (asdf/find-system:error-condition cause)))
+                                     (when (typep cause 'archive-md5-mismatch)
+                                       (error cause)))
                                    (uiop:print-condition-backtrace e :stream errout)
                                    (return))))
                   (let ((*standard-output* (make-broadcast-stream))
