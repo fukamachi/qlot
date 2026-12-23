@@ -14,6 +14,7 @@
            #:with-traversal-context
            #:*registry*
            #:read-asd-file
+           #:feature-conditional-dependency-p
            #:directory-lisp-files
            #:lisp-file-system-name
            #:lisp-file-dependencies
@@ -191,6 +192,34 @@
                                    (ensure-installed system)
                                    (asdf:load-system missing :verbose nil)))))
                            (go retry)))))))))))
+
+(defun feature-conditional-dependency-p (file system-name dependency-name)
+  "Return T if the system SYSTEM-NAME in the .asd FILE declares DEPENDENCY-NAME,
+and only under (:feature ...) forms. FILE is read, not loaded."
+  (labels ((name-of (dep)
+             (if (consp dep)
+                 (name-of (if (eq (first dep) :feature) (third dep) (second dep)))
+                 (string-downcase dep))))
+    (let ((entries '()))
+      (uiop:with-input-file (in file)
+        (let ((*load-pathname* file)
+              (*load-truename* file))
+          (uiop:with-safe-io-syntax (:package :asdf-user)
+            (let ((*read-eval* t))
+              (loop with eof = '#:eof
+                    for form = (read-preserving-whitespace in nil eof)
+                    until (eq form eof)
+                    when (and (consp form)
+                              (eq (first form) 'asdf:defsystem)
+                              (string= (asdf::coerce-name (second form)) system-name))
+                    do (dolist (key '(:defsystem-depends-on :depends-on :weakly-depends-on))
+                         (dolist (dep (getf (cddr form) key))
+                           (when (string= (name-of dep) dependency-name)
+                             (push dep entries)))))))))
+      (and entries
+           (every (lambda (dep)
+                    (and (consp dep) (eq (first dep) :feature)))
+                  entries)))))
 
 (defun system-class-name (system-name)
   (gethash system-name *system-class-name*))

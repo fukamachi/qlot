@@ -27,6 +27,7 @@
                "qlot-tests/utils/asdf"
                "qlot-tests/shell"
                "qlot-tests/bundle"
+               "qlot-tests/bundle-conditional"
                "qlot-tests/cli")
   :perform (test-op (op c) (symbol-call :rove :run c)))
 
