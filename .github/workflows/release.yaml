@@ -19,8 +19,7 @@ jobs:
         run: |
           curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
       - name: Install Ultralisp
-        # Pinned for ultralisp/ultralisp#350. Remove the pin when it is repaired.
-        run: ros -e '(ql-dist:install-dist "http://dist.ultralisp.org/ultralisp/20261216160000/distinfo.txt" :prompt nil)'
+        run: ros -e '(ql-dist:install-dist "http://dist.ultralisp.org/" :prompt nil)'
       - name: Install Rove
         run: ros install rove
       - name: Run tests

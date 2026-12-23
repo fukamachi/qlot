@@ -39,5 +39,3 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # Pinned for ultralisp/ultralisp#350. Remove the pin when it is repaired.
-          build-args: ULTRALISP_VERSION=20261216160000
