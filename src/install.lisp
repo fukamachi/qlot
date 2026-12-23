@@ -14,6 +14,10 @@
                 #:source-project-name
                 #:source-version
                 #:source-install-url)
+  (:import-from #:qlot/install/version-bounds
+                #:warn-unmet-version-bounds)
+  (:import-from #:qlot/source/local
+                #:source-local-absolute-path)
   (:import-from #:qlot/parser
                 #:read-qlfile-for-install)
   (:import-from #:qlot/server
@@ -314,7 +318,7 @@ Should be called after Quicklisp is loaded."
        (prefetch-archives-in-parallel jobs workers))
       (t (mapc #'prefetch-archive jobs)))))
 
-(defun install-dependencies (project-root qlhome &key concurrency)
+(defun install-dependencies (project-root qlhome &key concurrency local-directories)
   (with-quicklisp-home qlhome
     (let ((all-dependencies (with-package-functions #:ql-dist (find-system)
                               (mapcar #'find-system (project-dependencies-in-child-process project-root qlhome)))))
@@ -326,7 +330,10 @@ Should be called after Quicklisp is loaded."
           (message "Ensuring ~D ~:*dependenc~[ies~;y~:;ies~] installed." (length releases))
           (prefetch-dependency-archives releases concurrency)
           (with-release-cache
-            (mapc #'ensure-installed releases)))))))
+            (mapc #'ensure-installed releases))
+          (warn-unmet-version-bounds project-root
+                                     (mapcar #'name all-dependencies)
+                                     local-directories))))))
 
 (defun install-qlfile (qlfile &key quicklisp-home
                                    (install-deps t)
@@ -359,12 +366,14 @@ Should be called after Quicklisp is loaded."
 
     (without-linewrap ()
       (with-secure-installer ()
-        (apply-qlfile-to-qlhome qlfile quicklisp-home
-                                :concurrency concurrency)
-
-        ;; Install project dependencies
-        (when install-deps
-          (install-dependencies project-root quicklisp-home :concurrency concurrency))))
+        (let ((local-directories
+                (apply-qlfile-to-qlhome qlfile quicklisp-home
+                                        :concurrency concurrency)))
+          ;; Install project dependencies
+          (when install-deps
+            (install-dependencies project-root quicklisp-home
+                                  :concurrency concurrency
+                                  :local-directories local-directories)))))
 
     (message "Successfully installed.")))
 
@@ -390,14 +399,16 @@ Should be called after Quicklisp is loaded."
 
     (without-linewrap ()
       (with-secure-installer ()
-        (apply-qlfile-to-qlhome qlfile quicklisp-home
-                                :ignore-lock t
-                                :projects projects
-                                :concurrency concurrency)
-
-        ;; Install project dependencies
-        (when install-deps
-          (install-dependencies project-root quicklisp-home :concurrency concurrency))))
+        (let ((local-directories
+                (apply-qlfile-to-qlhome qlfile quicklisp-home
+                                        :ignore-lock t
+                                        :projects projects
+                                        :concurrency concurrency)))
+          ;; Install project dependencies
+          (when install-deps
+            (install-dependencies project-root quicklisp-home
+                                  :concurrency concurrency
+                                  :local-directories local-directories)))))
 
     (message "Successfully installed.")))
 
@@ -733,7 +744,11 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                      :defaults qlfile)
                       sources)
 
-    (values)))
+    ;; Directories of the local sources
+    (loop with project-root = (uiop:pathname-directory-pathname qlfile)
+          for source in sources
+          when (typep source 'source-local)
+          collect (source-local-absolute-path source project-root))))
 
 (defun install-project (object &key (install-deps t) cache-directory concurrency)
   (when cache-directory

@@ -10,6 +10,9 @@
            #:directory-system-files
            #:system-class-name
            #:system-pathname
+           #:system-version
+           #:system-version-bounds
+           #:sbcl-contrib-p
            #:with-directory
            #:with-traversal-context
            #:*registry*
@@ -93,13 +96,31 @@
 (defvar *load-asd-file*)
 (defvar *system-class-name*)
 (defvar *system-pathname*)
+(defvar *system-version*)
+(defvar *system-version-bounds*)
 
 (defmacro with-traversal-context (&body body)
   `(let ((*registry* (make-hash-table :test 'equal))
          (*package-system* (make-hash-table :test 'equal))
          (*system-class-name* (make-hash-table :test 'equal))
-         (*system-pathname* (make-hash-table :test 'equal)))
+         (*system-pathname* (make-hash-table :test 'equal))
+         (*system-version* (make-hash-table :test 'equal))
+         (*system-version-bounds* (make-hash-table :test 'equal)))
      ,@body))
+
+(defun version-bound (dep)
+  "Return (name . version) if DEP is a lower bound in effect, written with literal strings."
+  (when (consp dep)
+    (case (first dep)
+      (:feature
+       (when (ignore-errors (uiop:featurep (second dep)))
+         (version-bound (third dep))))
+      (:version
+       (destructuring-bind (name version &rest rest) (rest dep)
+         (declare (ignore rest))
+         (when (and (typep name '(or symbol string))
+                    (stringp version))
+           (cons (asdf::coerce-name name) version)))))))
 
 (defun read-asd-form (form)
   (labels ((dep-list-name (dep)
@@ -142,7 +163,12 @@
            (setf (gethash system-name *system-class-name*)
                  (getf system-form :class))
            (setf (gethash system-name *system-pathname*)
-                 (getf system-form :pathname)))))
+                 (getf system-form :pathname))
+           (setf (gethash system-name *system-version*)
+                 (getf system-form :version))
+           (setf (gethash system-name *system-version-bounds*)
+                 (remove nil (mapcar #'version-bound
+                                     (append defsystem-depends-on depends-on)))))))
       ((eq (first form) 'asdf:register-system-packages)
        (destructuring-bind (system-name package-names)
            (rest form)
@@ -197,6 +223,12 @@
 
 (defun system-pathname (system-name)
   (gethash system-name *system-pathname*))
+
+(defun system-version (system-name)
+  (gethash system-name *system-version*))
+
+(defun system-version-bounds (system-name)
+  (gethash system-name *system-version-bounds*))
 
 (defmacro with-directory ((system-file system-name dependencies &key eval-form ignore-directories)
                           directory &body body)
