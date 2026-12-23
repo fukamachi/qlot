@@ -1,0 +1,393 @@
+(defpackage #:qlot/sectioned
+  (:use #:cl)
+  (:import-from #:qlot/source
+                #:make-source
+                #:source-project-name
+                #:source-identifier)
+  (:import-from #:qlot/errors
+                #:qlfile-parse-failed
+                #:qlot-simple-error)
+  (:import-from #:qlot/utils
+                #:split-with
+                #:starts-with)
+  (:import-from #:qlot/utils/ql
+                #:quicklisp-distinfo-url)
+  (:export #:sectioned-qlfile-p
+           #:read-sectioned-qlfile))
+(defpackage #:qlot/sectioned/symbols
+  (:documentation "Where symbols written in a qlfile are read.")
+  (:use))
+(in-package #:qlot/sectioned)
+
+;;; A qlfile written as sections:
+;;;
+;;;   (:qlot-version "2.0")
+;;;   (:overrides ("name" :github "owner/repo") ...)
+;;;   (:dev-dependencies ("name") ...)
+;;;   (:dists (:quicklisp) (:dist "name" "url") (:asdf "tag"))
+
+(defparameter *format-version* "2.0")
+
+(defparameter *section-names* '(:overrides :dev-dependencies :dists))
+(defparameter *source-keys* '(:github :git :path :http :ql :ultralisp :ql-dist))
+
+(defparameter *whitespaces* '(#\Space #\Tab #\Newline #\Return #\Page #\Linefeed))
+
+(defun whitespacep (char)
+  (member char *whitespaces*))
+
+(defun block-comment-end (content start)
+  "Return the position after the '#| ... |#' comment at START, or NIL if there's none."
+  (when (and (< (1+ start) (length content))
+             (string= "#|" content :start2 start :end2 (+ start 2)))
+    (loop with depth = 0
+          for i from start below (1- (length content))
+          do (cond
+               ((string= "#|" content :start2 i :end2 (+ i 2))
+                (incf depth)
+                (incf i))
+               ((string= "|#" content :start2 i :end2 (+ i 2))
+                (decf depth)
+                (incf i)
+                (when (= depth 0)
+                  (return (1+ i))))))))
+
+(defun skip-blank (content pos &key (line-comments '(#\;)))
+  "Return the position of the first character at or after POS outside blanks and comments."
+  (loop
+    (when (<= (length content) pos)
+      (return pos))
+    (let ((char (char content pos))
+          (comment-end (block-comment-end content pos)))
+      (cond
+        ((whitespacep char) (incf pos))
+        (comment-end (setf pos comment-end))
+        ((member char line-comments)
+         (setf pos (or (position #\Newline content :start pos)
+                       (length content))))
+        (t (return pos))))))
+
+(defun sectioned-qlfile-p (file)
+  "Whether the first character of FILE outside blank lines and comments is '('."
+  ;; Latin-1 never fails to decode, and all the characters looked at are ASCII.
+  (let* ((content (uiop:read-file-string file :external-format :iso-8859-1))
+         (bom (map 'string #'code-char '(#xEF #xBB #xBF)))
+         (start (if (starts-with bom content) (length bom) 0))
+         (pos (skip-blank content start :line-comments '(#\; #\#))))
+    (and (< pos (length content))
+         (char= (char content pos) #\())))
+
+;;
+;; Refusals
+
+(defstruct (reader (:constructor %make-reader))
+  file
+  content
+  stream)
+
+(defun line-number (reader pos)
+  (1+ (count #\Newline (reader-content reader)
+             :end (min pos (length (reader-content reader))))))
+
+(defun line-at (reader lineno)
+  (with-input-from-string (in (reader-content reader))
+    (let ((line (loop repeat lineno
+                      for line = (read-line in nil "")
+                      finally (return line))))
+      (string-right-trim '(#\Return) (or line "")))))
+
+(defun refuse (reader lineno control &rest args)
+  (error 'qlfile-parse-failed
+         :file (reader-file reader)
+         :lineno lineno
+         :line (line-at reader lineno)
+         :error (make-condition 'qlot-simple-error
+                                :format-control control
+                                :format-arguments args)))
+
+(defun refuse-at (reader pos control &rest args)
+  (apply #'refuse reader (line-number reader pos) control args))
+
+;;
+;; Entries
+
+(defun allowed-options (source-key)
+  (case source-key
+    ((:github :git) '(:ref :tag :branch))
+    (:http '(:md5))
+    (:ql-dist '(:version))))
+
+(defun text-p (value)
+  "Whether VALUE is a non-empty string on one line."
+  (and (stringp value)
+       (string/= value "")
+       (not (find #\Newline value))))
+
+(defun valid-value-p (key value)
+  (or (text-p value)
+      (case key
+        (:ql (member value '(:latest :upstream)))
+        ((:ultralisp :version) (eq value :latest)))))
+
+(defun proper-list-p* (value)
+  (and (listp value)
+       (null (cdr (last value)))))
+
+(defun entry-source (reader pos entry)
+  "Return the source of a library ENTRY written at POS."
+  (unless (and (proper-list-p* entry)
+               (text-p (first entry)))
+    (refuse-at reader pos "An entry starts with the library name."))
+  (destructuring-bind (name &rest plist) entry
+    (let* ((pairs (loop for (key . rest) on plist by #'cddr
+                        collect (cons key (if rest (first rest) :missing))))
+           (source-pair (find-if (lambda (pair) (member (car pair) *source-keys*)) pairs))
+           (source-key (car source-pair))
+           (options (allowed-options source-key)))
+      (loop for (key) in pairs
+            unless (member key (append *source-keys* '(:ref :tag :branch :md5 :version)))
+            do (refuse-at reader pos "Unknown key ~A; a newer Qlot may be needed."
+                          (let ((*package* (find-package '#:qlot/sectioned/symbols)))
+                            (write-to-string key :case :downcase))))
+      (unless (and (every (lambda (pair)
+                            (and (or (eq pair source-pair)
+                                     (member (car pair) options))
+                                 (valid-value-p (car pair) (cdr pair))))
+                          pairs)
+                   (= (length pairs)
+                      (length (remove-duplicates (mapcar #'car pairs)))))
+        (refuse-at reader pos "Invalid keys or values in the entry."))
+      (flet ((value (key)
+               (cdr (assoc key pairs))))
+        (handler-case
+            (case source-key
+              ((nil) (make-source :ql name))
+              (:ql (make-source :ql name (value :ql)))
+              (:ultralisp (make-source :ultralisp name (value :ultralisp)))
+              ((:github :git)
+               (apply #'make-source source-key name (value source-key)
+                      (loop for (key . value) in pairs
+                            unless (eq key source-key)
+                            append (list key value))))
+              (:path (make-source :local name (value :path)))
+              (:http (apply #'make-source :http name (value :http)
+                            (and (value :md5) (list (value :md5)))))
+              (:ql-dist (apply #'make-source :ql-dist (value :ql-dist) name
+                               (and (value :version) (list (value :version))))))
+          (error (e)
+            (refuse-at reader pos "~A" e)))))))
+
+(defun dist-source (reader pos entry)
+  "Return the source of an ENTRY in :dists written at POS."
+  (unless (and (consp entry)
+               (proper-list-p* entry)
+               (member (first entry) '(:quicklisp :dist :asdf)))
+    (refuse-at reader pos
+               "Unknown entry in :dists (it takes :quicklisp, :dist and :asdf); a newer Qlot may be needed."))
+  (destructuring-bind (type &rest args) entry
+    (flet ((version-p (value)
+             (or (eq value :latest)
+                 (text-p value)))
+           (url-p (value)
+             (and (text-p value)
+                  (or (starts-with "http://" value)
+                      (starts-with "https://" value)))))
+      (ecase type
+        (:quicklisp
+         (unless (and (<= (length args) 1) (every #'version-p args))
+           (refuse-at reader pos "Invalid Quicklisp version."))
+         (make-source :ql :all (if args (first args) :latest)))
+        (:dist
+         (unless (if (url-p (first args))
+                     (and (<= (length args) 2) (every #'version-p (rest args)))
+                     (and (<= 2 (length args) 3)
+                          (text-p (first args))
+                          (text-p (second args))
+                          (every #'version-p (cddr args))))
+           (refuse-at reader pos "Invalid dist."))
+         (apply #'make-source :dist args))
+        (:asdf
+         (unless (and (= (length args) 1) (text-p (first args)))
+           (refuse-at reader pos "Invalid ASDF tag."))
+         (make-source :asdf (first args)))))))
+
+;;
+;; Reading
+
+(defun refuse-unclosed (reader pos)
+  (refuse-at reader pos "A list, string or comment starting here is not closed."))
+
+(defun read-datum (reader pos &optional (start pos))
+  "Read a datum at POS. Return it and the position after it.
+START is where the list holding it opens."
+  (let ((stream (reader-stream reader)))
+    (file-position stream pos)
+    (handler-case
+        (let ((datum (with-standard-io-syntax
+                       (let ((*read-eval* nil)
+                             (*package* (find-package '#:qlot/sectioned/symbols)))
+                         (read-preserving-whitespace stream)))))
+          (values datum (file-position stream)))
+      (end-of-file ()
+        (refuse-unclosed reader start))
+      (error (e)
+        (let ((lineno (line-number reader (file-position stream))))
+          (refuse reader lineno "~A~:[~;~%Comments start with ';', not '#'.~]"
+                  e (find #\# (line-at reader lineno))))))))
+
+(defun check-header (reader pos form)
+  (unless (and (consp form)
+               (eq (first form) :qlot-version))
+    (refuse-at reader pos "The header (:qlot-version ~S) is missing." *format-version*))
+  (let* ((version (and (proper-list-p* form)
+                       (= (length form) 2)
+                       (stringp (second form))
+                       (second form)))
+         (numbers (and version
+                       (ignore-errors
+                         (mapcar #'parse-integer (split-with #\. version))))))
+    (unless (equal version *format-version*)
+      (if (and numbers
+               (destructuring-bind (major &optional (minor 0) &rest more) numbers
+                 (or (< 2 major)
+                     (and (= 2 major)
+                          (or (< 0 minor)
+                              (some #'plusp more))))))
+          (refuse-at reader pos
+                     "This qlfile is of version ~A, but this Qlot reads version ~A. Upgrade Qlot."
+                     version *format-version*)
+          (refuse-at reader pos "Invalid header; this Qlot reads (:qlot-version ~S)."
+                     *format-version*)))))
+
+(defun refuse-not-a-list (reader pos)
+  "Refuse the text at POS where only a list can stand."
+  (let ((content (reader-content reader)))
+    (cond
+      ;; SKIP-BLANK passes over a closed '#| ... |#'
+      ((starts-with "#|" content :start pos)
+       (refuse-unclosed reader pos))
+      ((char= (char content pos) #\#)
+       (refuse-at reader pos "'#' can't stand here. Comments start with ';'."))
+      (t
+       (refuse-at reader pos
+                  "This isn't a list. A line of the old syntax can't stand in a qlfile written as sections.")))))
+
+(defun read-section (reader name start pos)
+  "Read the entries of the section NAME from POS. Return (name position entry) lists and the position after it.
+START is where the section opens."
+  (let ((content (reader-content reader))
+        (entries '()))
+    (loop
+      (setf pos (skip-blank content pos))
+      (when (<= (length content) pos)
+        (refuse-unclosed reader start))
+      (case (char content pos)
+        (#\) (return (values (nreverse entries) (1+ pos))))
+        (#\(
+         (multiple-value-bind (entry end)
+             (read-datum reader pos)
+           (when (and (consp entry)
+                      (member (first entry) (cons :qlot-version *section-names*)))
+             (refuse-at reader pos "The ~(~S~) section is not closed." name))
+           (push (list name pos entry) entries)
+           (setf pos end)))
+        (otherwise
+         (refuse-not-a-list reader pos))))))
+
+(defun read-sections (reader)
+  "Return the (section position entry) lists of the file."
+  (let ((content (reader-content reader))
+        (pos 0)
+        (header nil)
+        (entries '()))
+    (loop
+      (setf pos (skip-blank content pos))
+      (when (<= (length content) pos)
+        (return entries))
+      (case (char content pos)
+        (#\(
+         (if (not header)
+             (multiple-value-bind (form end)
+                 (read-datum reader pos)
+               (check-header reader pos form)
+               (setf header t
+                     pos end))
+             (let ((head-pos (skip-blank content (1+ pos))))
+               (multiple-value-bind (head head-end)
+                   (if (and (< head-pos (length content))
+                            (char= (char content head-pos) #\)))
+                       (values nil head-pos)
+                       (read-datum reader head-pos pos))
+                 (cond
+                   ((member head *section-names*)
+                    (multiple-value-bind (section-entries end)
+                        (read-section reader head pos head-end)
+                      (setf entries (append entries section-entries)
+                            pos end)))
+                   ((eq head :qlot-version)
+                    (refuse-at reader pos "The header is written twice."))
+                   ((stringp head)
+                    (refuse-at reader pos "This entry is outside of any section."))
+                   ((member head '(:quicklisp :dist :asdf))
+                    (refuse-at reader pos "This entry is outside of :dists."))
+                   (t
+                    (refuse-at reader pos
+                               "Unknown section (the sections are :overrides, :dev-dependencies and :dists); a newer Qlot may be needed.")))))))
+        (#\)
+         (refuse-at reader pos "There's an extra ')'."))
+        (otherwise
+         (refuse-not-a-list reader pos))))))
+
+(defun check-duplicates (reader items)
+  "Refuse a source listed twice. ITEMS are (section position source) lists."
+  (loop with seen = '()
+        for item in items
+        do (destructuring-bind (section pos source) item
+             (let ((same (find-if
+                          (lambda (other)
+                            (destructuring-bind (other-section other-pos other-source) other
+                              (declare (ignore other-pos))
+                              (or (string= (source-identifier source)
+                                           (source-identifier other-source))
+                                  (and (not (eq section :dists))
+                                       (not (eq other-section :dists))
+                                       (not (eq section other-section))
+                                       (string= (source-project-name source)
+                                                (source-project-name other-source))))))
+                          seen)))
+               (when same
+                 (refuse-at reader pos "'~A' is already listed at line ~A."
+                            (source-identifier source)
+                            (line-number reader (second same))))
+               (push item seen)))))
+
+(defun quicklisp-source-p (source)
+  ;; A dist given only by its URL has no name yet.
+  (or (equal (source-project-name source) "quicklisp")
+      (equal (source-identifier source) (quicklisp-distinfo-url))))
+
+(defun read-sectioned-qlfile (file)
+  "Return the sources of FILE: the dists (Quicklisp first), the development dependencies, then the overrides.
+The later source wins on install."
+  (let ((content (string-left-trim (list (code-char #xFEFF))
+                                   (uiop:read-file-string file :external-format :utf-8))))
+    (with-input-from-string (stream content)
+      (let* ((reader (%make-reader :file file
+                                   :content content
+                                   :stream stream))
+             (items (loop for (section pos entry) in (read-sections reader)
+                          collect (list section pos
+                                        (if (eq section :dists)
+                                            (dist-source reader pos entry)
+                                            (entry-source reader pos entry))))))
+        (check-duplicates reader items)
+        (flet ((sources-of (section)
+                 (loop for (item-section nil source) in items
+                       when (eq item-section section)
+                       collect source)))
+          (append (stable-sort (sources-of :dists)
+                               (lambda (a b)
+                                 (and (quicklisp-source-p a)
+                                      (not (quicklisp-source-p b)))))
+                  (sources-of :dev-dependencies)
+                  (sources-of :overrides)))))))
