@@ -85,11 +85,51 @@
     (ok (url-has-credentials-p "https://user:token@github.com/foo/bar"))
     (ok (url-has-credentials-p "https://user:pass@gitlab.com/foo/bar.git"))
     (ok (url-has-credentials-p "https://oauth2:token@github.com/foo/bar")))
+  (testing "HTTP(S) userinfo without a colon"
+    (ok (url-has-credentials-p "https://TOKEN@github.com/foo/bar"))
+    (ok (url-has-credentials-p "http://TOKEN@example.com/dist.txt"))
+    (ok (url-has-credentials-p "HTTPS://TOKEN@github.com/foo/bar"))
+    (ok (url-has-credentials-p "https://TOKEN@example.com:8443")))
+  (testing "@ outside the authority"
+    (ng (url-has-credentials-p "https://github.com/foo/bar@v1"))
+    (ng (url-has-credentials-p "https://example.com/dist.txt?e=a@b.com"))
+    (ng (url-has-credentials-p "https://example.com#a@b")))
   (testing "URLs without credentials"
     (ng (url-has-credentials-p "https://github.com/foo/bar"))
     (ng (url-has-credentials-p "git@github.com:foo/bar.git"))
     (ng (url-has-credentials-p "ssh://git@github.com/foo/bar"))
     (ng (url-has-credentials-p nil))))
+
+(deftest test-source-with-token-url-is-not-cached
+  (with-tmp-directory (tmp)
+    (let ((*cache-directory* (merge-pathnames "cache/" tmp))
+          (*cache-enabled* t))
+      (flet ((cached-after-save-p (source dist-name)
+               (let ((dist-path (merge-pathnames (format nil "~A/" dist-name) tmp)))
+                 (dolist (file '("distinfo.txt" "systems.txt" "releases.txt"))
+                   (with-open-file (out (ensure-directories-exist
+                                         (merge-pathnames file dist-path))
+                                        :direction :output)
+                     (write-line "#" out)))
+                 (ensure-directories-exist (merge-pathnames "software/lib/" dist-path))
+                 (setf (source-version source) "1")
+                 (handler-bind ((warning #'muffle-warning))
+                   (save-to-cache source dist-path))
+                 (cache-exists-p source))))
+        (ng (cached-after-save-p
+             (make-source :git "lib" "https://TOKEN@example.com/user/lib.git" :ref "abc")
+             "git"))
+        (ng (cached-after-save-p
+             (make-source :dist "lib" "https://TOKEN@example.com/dist.txt")
+             "dist"))
+        (ng (uiop:directory-exists-p *cache-directory*)
+            "Nothing is written to the cache")
+        (ok (cached-after-save-p
+             (make-source :git "lib" "ssh://git@example.com/user/lib.git" :ref "abc")
+             "ssh"))
+        (ok (cached-after-save-p
+             (make-source :git "lib" "git@example.org:user/lib.git" :ref "abc")
+             "scp"))))))
 
 (deftest test-staging-path
   (let ((path #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622/"))
