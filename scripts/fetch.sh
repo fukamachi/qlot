@@ -32,8 +32,18 @@ else
   exit 1
 fi
 
+# Absolute, and in Lisp's form of the path under MSYS2
+lisp_source_dir=$(CDPATH='' cd -- "$QLOT_SOURCE_DIR" && pwd)
+if command -v cygpath >/dev/null 2>&1; then
+  lisp_source_dir=$(cygpath -m "$lisp_source_dir")
+fi
+
+# The central registry takes precedence over the source registry, which may hold
+# the qlot.asd of another Qlot.
 exec $lisp --noinform --no-sysinit --no-userinit --non-interactive \
+  --eval '(require :asdf)' \
+  --eval "(push #P\"$lisp_source_dir/\" asdf:*central-registry*)" \
   --load "$setup_file" \
-  --eval "(asdf:load-asd #P\"$QLOT_SOURCE_DIR/qlot.asd\")" \
+  --eval "(asdf:load-asd #P\"$lisp_source_dir/qlot.asd\")" \
   --eval '(let ((*standard-output* (make-broadcast-stream)) (*trace-output* (make-broadcast-stream))) (handler-bind (#+sbcl (sb-kernel:redefinition-warning (function muffle-warning))) (asdf:load-system :qlot/fetch)))' \
   --eval '(qlot/fetch::main)' -- "$@"

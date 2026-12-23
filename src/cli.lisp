@@ -132,7 +132,7 @@ Run 'qlot COMMAND --help' for more information on a subcommand.
           "qlot"))
 
 (defun print-version ()
-  (format t "~&Qlot ~A~%"
+  (format t "~&Qlot ~A (in development)~%"
           (asdf:component-version (asdf:find-system :qlot))))
 
 (defun append-load-setup-to-sbcl-argv (argv)

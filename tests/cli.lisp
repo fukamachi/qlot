@@ -115,3 +115,53 @@
       (testing "qlot-install advisory is emitted to stderr"
         (ok (search "qlot install" (or stderr ""))
             "stderr should contain 'qlot install' advisory")))))
+
+(defun run-linked-qlot (tmp)
+  "Run this checkout's bin/qlot with --version through a symbolic link named
+   qlot-next, while the source registry holds an older qlot.asd, as an installed
+   release does. Returns (values stdout stderr)."
+  (let* ((source-dir (asdf:system-source-directory :qlot))
+         (release-dir (merge-pathnames "release/" tmp))
+         (link (merge-pathnames "qlot-next" tmp))
+         (setup-file (merge-pathnames "setup.lisp" tmp))
+         (dependency-dirs (remove (namestring source-dir)
+                                  (known-system-source-directories)
+                                  :test #'equal)))
+    (ensure-directories-exist release-dir)
+    (with-open-file (out (merge-pathnames "qlot.asd" release-dir) :direction :output)
+      (write-line "(format t \"Loaded the released qlot.asd~%\")" out)
+      (write-line "(defsystem \"qlot\" :version \"0.0.1\")" out)
+      (write-line "(defsystem \"qlot/cli\")" out))
+    (with-open-file (out setup-file :direction :output)
+      (format out "(require :asdf)~%~S~%"
+              `(asdf:initialize-source-registry
+                '(:source-registry
+                  ,@(loop for dir in (cons (namestring release-dir) dependency-dirs)
+                          collect `(:directory ,dir))
+                  :ignore-inherited-configuration)))
+      ;; As local-init/qlot-10-https.lisp does while .qlot/setup.lisp is loaded
+      (format out "(asdf:find-system :qlot nil)~%"))
+    (uiop:run-program (list "ln" "-s"
+                            (namestring (merge-pathnames "bin/qlot" source-dir))
+                            (namestring link)))
+    (uiop:run-program (append (list "env"
+                                    (format nil "QLOT_SETUP_FILE=~A" (namestring setup-file)))
+                              ;; The fasls of a Roswell process need Roswell.
+                              (and (find-package "ROSWELL") (list "LISP=ros"))
+                              (list (namestring link) "--version"))
+                      :output :string
+                      :error-output :string
+                      ;; --version exits non-zero
+                      :ignore-error-status t)))
+
+(deftest linked-qlot-loads-the-sources-beside-its-target
+  ;; MSYS2 copies the file instead of linking it
+  (if (uiop:os-windows-p)
+      (skip "No symbolic links on Windows")
+      (with-tmp-directory (tmp)
+        (multiple-value-bind (stdout stderr)
+            (run-linked-qlot tmp)
+          (ok (search "Qlot 2.0.0 (in development)" stdout)
+              (format nil "stdout: ~S stderr: ~A" stdout stderr))
+          (ng (search "Loaded the released qlot.asd" stdout)
+              "the other qlot.asd is not even read")))))

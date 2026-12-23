@@ -21,13 +21,24 @@ fi
 
 export QLOT_FETCH=curl
 
+# Under MSYS2, Lisp doesn't understand the shell's paths inside a form.
+if command -v cygpath >/dev/null 2>&1; then
+  lisp_source_dir=$(cygpath -m "$QLOT_SOURCE_DIR")
+else
+  lisp_source_dir=$QLOT_SOURCE_DIR
+fi
+# The central registry takes precedence over the source registry, which may hold
+# the qlot.asd of another Qlot.
+register="(push #P\"$lisp_source_dir/\" asdf:*central-registry*)"
+
 if [ ! -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ]; then
   if [ ! -f "$QLOT_SOURCE_DIR/.qlot/setup.lisp" ]; then
     $lisp --noinform --no-sysinit --no-userinit --non-interactive \
       --eval '(require :asdf)' \
-      --eval "(asdf:load-asd #P\"$QLOT_SOURCE_DIR/qlot.asd\")" \
+      --eval "$register" \
+      --eval "(asdf:load-asd #P\"$lisp_source_dir/qlot.asd\")" \
       --eval '(asdf:load-system :qlot/install/quicklisp)' \
-      --eval "(qlot/install/quicklisp:install-quicklisp \"$QLOT_SOURCE_DIR/.qlot/\")"
+      --eval "(qlot/install/quicklisp:install-quicklisp \"$lisp_source_dir/.qlot/\")"
     if [ ! -d "$QLOT_SOURCE_DIR/.qlot/dists/quicklisp" ]; then
       $lisp --noinform --no-sysinit --no-userinit --non-interactive \
         --load "$QLOT_SOURCE_DIR/.qlot/setup.lisp" \
@@ -62,12 +73,16 @@ fi
 
 if [ -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ]; then
   $lisp --noinform --no-sysinit --no-userinit --non-interactive \
+    --eval '(require :asdf)' \
+    --eval "$register" \
     --load "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" \
-    --eval "(asdf:load-asd #P\"$QLOT_SOURCE_DIR/qlot.asd\")" \
+    --eval "(asdf:load-asd #P\"$lisp_source_dir/qlot.asd\")" \
     --eval '(let ((*standard-output* (make-broadcast-stream)) (*trace-output* (make-broadcast-stream))) (mapc (function asdf:load-system) (list :qlot :qlot/subcommands :qlot/cli :qlot/fetch)))'
 else
   $lisp --noinform --no-sysinit --no-userinit --non-interactive \
+    --eval '(require :asdf)' \
+    --eval "$register" \
     --load "$QLOT_SOURCE_DIR/.qlot/setup.lisp" \
-    --eval "(asdf:load-asd #P\"$QLOT_SOURCE_DIR/qlot.asd\")" \
+    --eval "(asdf:load-asd #P\"$lisp_source_dir/qlot.asd\")" \
     --eval '(ql:quickload (list :qlot :qlot/subcommands :qlot/cli :qlot/fetch))'
 fi
