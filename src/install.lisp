@@ -74,10 +74,12 @@
                 #:*enable-color*)
   (:import-from #:qlot/errors
                 #:qlot-simple-error
+                #:archive-md5-mismatch
                 #:missing-projects
                 #:duplicate-project
                 #:qlfile-not-found)
   (:import-from #:bordeaux-threads)
+  (:import-from #:ironclad)
   (:import-from #:lparallel)
   #+sbcl
   (:import-from #:sb-posix)
@@ -89,6 +91,7 @@
            #:register-dist-with-quicklisp
            #:invalidate-broken-dist
            #:format-cache-status
+           #:load-release-cache-method
            #:with-release-cache))
 (in-package #:qlot/install)
 
@@ -173,8 +176,15 @@ This makes Quicklisp recognize the release as installed."
   "When T, the CLI release cache hook and uninstall methods are installed.")
 
 (defun enable-cli-release-cache ()
-  (unless (uiop:find-symbol* '#:*release-cache-install-hook* '#:qlot/local-init/cache nil)
-    (load (asdf:system-relative-pathname :qlot #P"local-init/qlot-30-cache.lisp")))
+  ;; An earlier Qlot's local-init file may have been loaded, which doesn't check archives.
+  (unless (uiop:find-symbol* '#:setup-archive-check-method '#:qlot/local-init/cache nil)
+    (handler-bind (#+sbcl (sb-kernel:redefinition-warning #'muffle-warning))
+      (load (asdf:system-relative-pathname :qlot #P"local-init/qlot-30-cache.lisp"))))
+  (uiop:symbol-call '#:qlot/local-init/cache '#:setup-archive-check-method)
+  (setf (symbol-value (uiop:find-symbol* '#:*archive-error-class* '#:qlot/local-init/cache))
+        'archive-md5-mismatch
+        (symbol-value (uiop:find-symbol* '#:*cache-directory-variable* '#:qlot/local-init/cache))
+        '*cache-directory*)
   (uiop:symbol-call '#:qlot/local-init/cache '#:setup-release-cache-method)
   (setf (symbol-value (uiop:find-symbol* '#:*release-cache-install-hook* '#:qlot/local-init/cache))
         (lambda (release next-method)
@@ -183,7 +193,8 @@ This makes Quicklisp recognize the release as installed."
               (funcall next-method)))))
 
 (defun load-release-cache-method ()
-  "Set up release-level caching and the corresponding uninstall methods.
+  "Set up the archive check, release-level caching and the corresponding uninstall methods.
+Caching itself is left to WITH-RELEASE-CACHE, so this is also for when the cache is disabled.
 Should be called after Quicklisp is loaded."
   (unless *release-cache-method-loaded*
     (let ((uninstall-sym (uiop:intern* '#:uninstall '#:ql-dist))
@@ -241,7 +252,7 @@ Should be called after Quicklisp is loaded."
       ,@body)))
 
 (defun archive-prefetch-job (release)
-  (with-package-functions #:ql-dist (installedp archive-url local-archive-file archive-size)
+  (with-package-functions #:ql-dist (installedp archive-url local-archive-file archive-size archive-md5)
     (unless (installedp release)
       (let ((url (archive-url release)))
         (when (or (uiop:string-prefix-p "http://" url)
@@ -250,10 +261,10 @@ Should be called after Quicklisp is loaded."
             (unless (or (probe-file target)
                         (and *cache-enabled*
                              (apply #'release-cache-exists-p (release-cache-arguments release))))
-              (list (https-of url) target (archive-size release)))))))))
+              (list (https-of url) target (archive-size release) (archive-md5 release)))))))))
 
 (defun prefetch-archive (job)
-  (destructuring-bind (url target expected-size) job
+  (destructuring-bind (url target expected-size expected-md5) job
     (handler-case
         (#+sbcl sb-sys:without-interrupts #-sbcl progn
           (uiop:with-temporary-file (:pathname temporary
@@ -264,6 +275,9 @@ Should be called after Quicklisp is loaded."
               (qlot/http:fetch url temporary))
             (when (and (with-open-file (stream temporary :element-type '(unsigned-byte 8))
                          (= (file-length stream) expected-size))
+                       (string-equal (ironclad:byte-array-to-hex-string
+                                      (ironclad:digest-file :md5 temporary))
+                                     expected-md5)
                        (not (probe-file target)))
               (rename-file temporary target))))
       (error () nil))))
@@ -354,8 +368,7 @@ Should be called after Quicklisp is loaded."
     (unless (find-package '#:ql)
       (load (merge-pathnames #P"setup.lisp" quicklisp-home)))
 
-    (when *cache-enabled*
-      (load-release-cache-method))
+    (load-release-cache-method)
 
     (without-linewrap ()
       (with-secure-installer ()
@@ -385,8 +398,7 @@ Should be called after Quicklisp is loaded."
     (unless (find-package '#:ql)
       (load (merge-pathnames #P"setup.lisp" quicklisp-home)))
 
-    (when *cache-enabled*
-      (load-release-cache-method))
+    (load-release-cache-method)
 
     (without-linewrap ()
       (with-secure-installer ()

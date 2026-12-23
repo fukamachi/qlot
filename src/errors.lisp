@@ -2,6 +2,7 @@
   (:use #:cl)
   (:export #:qlot-error
            #:qlot-simple-error
+           #:archive-md5-mismatch
            #:unknown-source
            #:invalid-definition
            #:invalid-project-name
@@ -26,6 +27,9 @@
 (define-condition qlot-error (error) ())
 
 (define-condition qlot-simple-error (qlot-error simple-error) ())
+
+;; Signaled by local-init/qlot-30-cache.lisp
+(define-condition archive-md5-mismatch (qlot-simple-error) ())
 
 (define-condition qlot-syntax-error (qlot-error) ())
 

@@ -378,6 +378,10 @@ rm -rf ~/.cache/qlot/
 
 After clearing the cache, run `qlot install` in your projects to reinstall dependencies.
 
+If you use `--cache` or `QLOT_CACHE_DIRECTORY`, delete that directory instead.
+
+Qlot stops with an error when the MD5 of a downloaded archive is not the one listed in its dist, and removes the archive. Earlier versions of Qlot compared only the size, and what they installed or cached is not checked again. To clear it, delete both the cache directory and the `.qlot/` directory of your project, then run `qlot install`.
+
 ## `qlfile` syntax
 
 "qlfile" is a collection of Quicklisp dist declarations. Each line of that represents a dist.

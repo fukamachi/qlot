@@ -22,6 +22,8 @@
                 #:ensure-package-loaded)
   (:import-from #:qlot/logger
                 #:message)
+  (:import-from #:qlot/install
+                #:load-release-cache-method)
   (:export #:bundle-project
            #:local-project-paths
            #:create-local-project-symlinks))
@@ -123,6 +125,7 @@ Non-existent paths are skipped."
   (let ((quicklisp-home (local-quicklisp-home project-root)))
     (unless (find-package '#:ql)
       (load (merge-pathnames #P"setup.lisp" quicklisp-home)))
+    (load-release-cache-method)
 
     (with-quicklisp-home quicklisp-home
       (let* ((bundle-directory (uiop:ensure-directory-pathname

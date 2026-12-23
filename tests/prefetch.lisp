@@ -22,6 +22,9 @@
       (loop for (name . original) in originals
             do (setf (symbol-function name) original)))))
 
+;; The MD5 of what WRITE-ARCHIVE writes by default
+(defparameter *archive-md5* "b95f67f61ebb03619622d798f45fc2d3")
+
 (defun write-archive (path &optional (size 3))
   (ensure-directories-exist path)
   (with-open-file (stream path :direction :output :if-exists :supersede
@@ -55,7 +58,7 @@
         (dist-stub '#:name #'identity)
         (dist-stub '#:dist #'identity)
         (dist-stub '#:canonical-distinfo-url (constantly "https://example.org/dist.txt"))
-        (dist-stub '#:archive-md5 (constantly "archive-md5"))
+        (dist-stub '#:archive-md5 (constantly *archive-md5*))
         (dist-stub '#:archive-size (constantly 3))
         (dist-stub '#:archive-url
                    (lambda (name)
@@ -70,7 +73,7 @@
         (cons 'qlot/cache:release-cache-exists-p
               (lambda (url name md5)
                 (and (equal url (qlot/cache:canonicalize-dist-url "https://example.org/dist.txt"))
-                     (equal md5 "archive-md5")
+                     (equal md5 *archive-md5*)
                      (equal name "cached"))))
         (cons 'qlot/http:fetch fetch))
        (lambda ()

@@ -19,6 +19,7 @@
                "qlot-tests/install/cache"
                "qlot-tests/install"
                "qlot-tests/prefetch"
+               "qlot-tests/archive-md5"
                "qlot-tests/cache"
                "qlot-tests/cache-releases"
                "qlot-tests/utils"
