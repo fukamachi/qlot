@@ -181,11 +181,6 @@
                     (merge-pathnames (enough-namestring subdir dir) destination)
                     :exclude exclude)))
 
-(defun copy-directory-tree (from to)
-  (ensure-directories-exist to)
-  (copy-directory from to)
-  (copy-execute-bits from to))
-
 (defun copy-execute-bits (from to)
   "Give the files copied from FROM to TO the execute bits, which copying drops."
   #-(and sbcl (not win32))
@@ -202,6 +197,11 @@
                                                       #o7777)))))))
     (dolist (subdir (uiop:subdirectories from))
       (copy-execute-bits subdir (merge-pathnames (enough-namestring subdir from) to)))))
+
+(defun copy-directory-tree (from to)
+  (ensure-directories-exist to)
+  (copy-directory from to)
+  (copy-execute-bits from to))
 
 (defun create-symlink (target link)
   "Create a symbolic link at LINK pointing to TARGET."

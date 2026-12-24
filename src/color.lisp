@@ -15,10 +15,14 @@
 
 (defun color-text (color-name control &rest arguments)
   (check-type color-name keyword)
-  (if *enable-color*
-      (format nil "~C[~Am~A~C[0m"
-              #\Esc
-              (color-code color-name)
-              (apply #'format nil control arguments)
-              #\Esc)
-      (apply #'format nil control arguments)))
+  ;; Without arguments, CONTROL is finished text which may contain "~".
+  (let ((text (if arguments
+                  (apply #'format nil control arguments)
+                  control)))
+    (if *enable-color*
+        (format nil "~C[~Am~A~C[0m"
+                #\Esc
+                (color-code color-name)
+                text
+                #\Esc)
+        text)))

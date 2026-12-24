@@ -291,7 +291,7 @@ OPTIONS:
       (otherwise
        (error-message "qlot: '~A' is an unknown argument" option)
        (unless (starts-with "--" option)
-         (message (color-text :yellow "Did you mean:~%    qlot add ~A" option)))
+         (message "~A" (color-text :yellow "Did you mean:~%    qlot add ~A" option)))
        (uiop:quit -1)))
     (ensure-package-loaded :qlot/install)
     (when cache
@@ -592,6 +592,9 @@ OPTIONS:
                              (if qlfile.bak
                                  (uiop:copy-file qlfile.bak qlfile)
                                  (uiop:delete-file-if-exists qlfile)))))
+            (when (or (uiop:getenv "QLOT_NO_CACHE")
+                      (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+              (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
             (uiop:symbol-call '#:qlot/install '#:install-project *default-pathname-defaults*
                               :install-deps nil)))))))
 
@@ -650,6 +653,9 @@ OPTIONS:
                                  (lambda (e)
                                    (declare (ignore e))
                                    (uiop:copy-file qlfile.bak qlfile))))
+                  (when (or (uiop:getenv "QLOT_NO_CACHE")
+                            (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+                    (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
                   (uiop:symbol-call '#:qlot/install '#:install-project
                                     *default-pathname-defaults*
                                     :install-deps nil))))))))))
@@ -869,7 +875,7 @@ OPTIONS:
           (uiop:quit -1))
         ((or qlot/errors:missing-projects
              qlot/errors:unnecessary-projects) (e)
-          (message (color-text :red (princ-to-string e)))
+          (message "~A" (color-text :red (princ-to-string e)))
           (message (color-text :yellow "Make it up-to-date with `qlot install`."))
           (uiop:quit 1))
         (qlot/errors:outdated-projects ()

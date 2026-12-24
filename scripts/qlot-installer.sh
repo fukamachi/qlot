@@ -148,8 +148,9 @@ cd "$QLOT_SOURCE_DIR"
 mkdir -p "$QLOT_LOGS_DIR"
 install_log_path="$QLOT_LOGS_DIR/install-$(date '+%s').log"
 echo "Setting it up. This may take a while..."
-scripts/setup.sh > "$install_log_path" 2>&1
-setup_success=$?
+# Keep `set -e` from ending the script before the failure is reported
+setup_success=0
+scripts/setup.sh > "$install_log_path" 2>&1 || setup_success=$?
 
 if [ "$setup_success" -ne 0 ]; then
   errmsg "Setup process is failed. See '$install_log_path' for the detailed logs."
@@ -157,8 +158,8 @@ if [ "$setup_success" -ne 0 ]; then
   exit "$setup_success"
 fi
 
-QLOT_BIN_DIR="$QLOT_BIN_DIR" scripts/install.sh >> "$install_log_path" 2>&1
-install_success=$?
+install_success=0
+QLOT_BIN_DIR="$QLOT_BIN_DIR" scripts/install.sh >> "$install_log_path" 2>&1 || install_success=$?
 
 if [ "$install_success" -ne 0 ]; then
   errmsg "Install process is failed. See '$install_log_path' for the detailed logs."
