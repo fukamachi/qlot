@@ -290,7 +290,7 @@ OPTIONS:
       (otherwise
        (error-message "qlot: '~A' is an unknown argument" option)
        (unless (starts-with "--" option)
-         (message (color-text :yellow "Did you mean:~%    qlot add ~A" option)))
+         (message "~A" (color-text :yellow "Did you mean:~%    qlot add ~A" option)))
        (uiop:quit -1)))
     (ensure-package-loaded :qlot/install)
     (when cache
@@ -838,7 +838,7 @@ OPTIONS:
           (uiop:quit -1))
         ((or qlot/errors:missing-projects
              qlot/errors:unnecessary-projects) (e)
-          (message (color-text :red (princ-to-string e)))
+          (message "~A" (color-text :red (princ-to-string e)))
           (message (color-text :yellow "Make it up-to-date with `qlot install`."))
           (uiop:quit 1))
         (qlot/errors:outdated-projects ()
