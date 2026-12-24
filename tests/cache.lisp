@@ -1501,3 +1501,36 @@ keeps an earlier definition from hiding a call ahead of its defun."
              (ok (notany (lambda (message)
                            (search "COPY-EXECUTE-BITS" message))
                          (undefined-function-warnings file package))))))
+
+#-win32
+(deftest test-install-cache-directory-argument-wins
+  (with-tmp-directory (root)
+    (let* ((given (merge-pathnames "given/" root))
+           (other (merge-pathnames "other/" root))
+           (original (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+           (qlfile (merge-pathnames "project/qlfile" root))
+           (quicklisp (let ((*cache-directory* given)
+                            (*cache-enabled* t))
+                        (cache-empty-quicklisp-dist root))))
+      (write-test-lines qlfile "dist quicklisp http://example.invalid/quicklisp.txt")
+      (qlot/utils/qlot:dump-qlfile-lock (merge-pathnames "project/qlfile.lock" root)
+                                        (list quicklisp))
+      (unwind-protect
+           (let ((*cache-directory* *cache-directory*)
+                 (*cache-enabled* t))
+             (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (uiop:native-namestring other))
+             (call-with-offline-downloads
+              nil
+              (lambda ()
+                (ok (handler-case
+                        (progn
+                          (qlot/install:install-project qlfile :cache-directory given
+                                                               :install-deps nil :concurrency 1)
+                          t)
+                      (error (e)
+                        (princ e)
+                        nil))
+                    "installs from the given cache")))
+             (ok (equal given *cache-directory*))
+             (ng (uiop:directory-exists-p other)))
+        (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original ""))))))

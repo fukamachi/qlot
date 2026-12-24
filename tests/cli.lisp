@@ -468,6 +468,65 @@
       (ok (equal (caches-written-by command :cache-directory t)
                  '(:installed t :default nil :custom t))))))
 
+(defun default-cache-checked-by (command &key unwritable)
+  "Run `qlot COMMAND' with no cache variable set and a default cache directory in an
+   old format, and return what the command did to that cache."
+  (with-tmp-directory (tmp)
+    (install-empty-quicklisp-dist tmp)
+    (let ((foo (make-git-project tmp "foo"))
+          (cache (merge-pathnames "default-cache/" tmp))
+          (original-no-cache (uiop:getenv "QLOT_NO_CACHE"))
+          (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY")))
+      (with-open-file (out (merge-pathnames "qlfile" tmp) :direction :output)
+        (format out "dist quicklisp ~A~%" *offline-quicklisp*)
+        (unless (equal command "add")
+          (format out "git foo ~A~%git bar ~A~%" foo (make-git-project tmp "bar"))))
+      (with-open-file (out (ensure-directories-exist (merge-pathnames "VERSION" cache))
+                           :direction :output)
+        (write-string "0" out))
+      (ensure-directories-exist (merge-pathnames "metadata/old/" cache))
+      (when unwritable
+        (uiop:run-program (list "chmod" "a-w" (uiop:native-namestring cache))))
+      (unwind-protect
+           (let ((*cache-directory* cache)
+                 (*cache-enabled* t)
+                 (*default-pathname-defaults* tmp)
+                 (qlot/logger:*logger-message-stream* (make-broadcast-stream))
+                 (warnings '()))
+             (set-env "QLOT_NO_CACHE" nil)
+             (set-env "QLOT_CACHE_DIRECTORY" nil)
+             (handler-bind ((warning (lambda (w)
+                                       (push (princ-to-string w) warnings)
+                                       (muffle-warning w))))
+               (apply #'qlot-command
+                      command
+                      (cond
+                        ((equal command "add") (list "git" "foo" foo))
+                        ((equal command "remove") (list "bar"))
+                        ((equal command "update") (list "foo"))
+                        (t '()))))
+             (list :installed (not (null (uiop:directory-exists-p
+                                          (merge-pathnames ".qlot/dists/foo/" tmp))))
+                   :version (uiop:read-file-string (merge-pathnames "VERSION" cache))
+                   :old (not (null (uiop:directory-exists-p
+                                    (merge-pathnames "metadata/old/" cache))))
+                   :not-writable (not (null (find "is not writable" warnings
+                                                  :test #'search)))))
+        (when unwritable
+          (uiop:run-program (list "chmod" "u+w" (uiop:native-namestring cache))))
+        (set-env "QLOT_NO_CACHE" original-no-cache)
+        (set-env "QLOT_CACHE_DIRECTORY" original-directory)))))
+
+#-win32
+(deftest installing-commands-check-the-default-cache
+  (dolist (command '("install" "update" "add" "remove"))
+    (testing (format nil "qlot ~A, an old format" command)
+      (ok (equal (default-cache-checked-by command)
+                 '(:installed t :version "1" :old nil :not-writable nil))))
+    (testing (format nil "qlot ~A, not writable" command)
+      (ok (equal (default-cache-checked-by command :unwritable t)
+                 '(:installed t :version "0" :old t :not-writable t))))))
+
 (defun run-cli (directory &rest argv)
   "Run `qlot ARGV...' in DIRECTORY without ending this process. Return the exit
    status (NIL when it returns) and everything it printed."

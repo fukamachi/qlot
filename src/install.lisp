@@ -742,11 +742,9 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
 
 (defun install-project (object &key (install-deps t) cache-directory concurrency)
   (when cache-directory
-    (setf *cache-directory*
-          (uiop:ensure-absolute-pathname
-           (uiop:ensure-directory-pathname cache-directory)
-           *default-pathname-defaults*))
-    (initialize-cache))
+    (initialize-cache (uiop:ensure-absolute-pathname
+                       (uiop:ensure-directory-pathname cache-directory)
+                       *default-pathname-defaults*)))
   (handler-bind ((qlfile-not-found
                    (lambda (e)
                      (invoke-restart (find-restart 'create-qlfile e)))))
@@ -772,11 +770,9 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                    cache-directory
                                    concurrency)
   (when cache-directory
-    (setf *cache-directory*
-          (uiop:ensure-absolute-pathname
-           (uiop:ensure-directory-pathname cache-directory)
-           *default-pathname-defaults*))
-    (initialize-cache))
+    (initialize-cache (uiop:ensure-absolute-pathname
+                       (uiop:ensure-directory-pathname cache-directory)
+                       *default-pathname-defaults*)))
   (etypecase object
     ((or symbol string)
      (update-project (asdf:find-system object)

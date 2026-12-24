@@ -300,9 +300,7 @@ OPTIONS:
              (uiop:ensure-absolute-pathname
               (uiop:ensure-directory-pathname cache)
               *default-pathname-defaults*))))
-    (when (or (uiop:getenv "QLOT_NO_CACHE")
-              (uiop:getenv "QLOT_CACHE_DIRECTORY"))
-      (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
+    (uiop:symbol-call '#:qlot/cache '#:initialize-cache)
     (uiop:symbol-call '#:qlot/install '#:install-project
                       *default-pathname-defaults*
                       :install-deps install-deps
@@ -367,9 +365,7 @@ OPTIONS:
              (uiop:ensure-absolute-pathname
               (uiop:ensure-directory-pathname cache)
               *default-pathname-defaults*))))
-    (when (or (uiop:getenv "QLOT_NO_CACHE")
-              (uiop:getenv "QLOT_CACHE_DIRECTORY"))
-      (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
+    (uiop:symbol-call '#:qlot/cache '#:initialize-cache)
     (uiop:symbol-call '#:qlot/install '#:update-project
                       *default-pathname-defaults*
                       :projects projects
@@ -514,9 +510,7 @@ QLFILE is restored if the installation fails."
                                     (uiop:copy-file qlfile.bak qlfile)
                                     (uiop:delete-file-if-exists qlfile))
                                 (setf keep-backup nil))))
-               (when (or (uiop:getenv "QLOT_NO_CACHE")
-                         (uiop:getenv "QLOT_CACHE_DIRECTORY"))
-                 (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
+               (uiop:symbol-call '#:qlot/cache '#:initialize-cache)
                (uiop:symbol-call '#:qlot/install '#:install-project *default-pathname-defaults*
                                  :install-deps nil))
              (setf keep-backup nil)))

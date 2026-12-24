@@ -78,10 +78,11 @@
 (defun sources-directory ()
   (merge-pathnames "sources/" *cache-directory*))
 
-(defun initialize-cache ()
-  (let ((env-dir (uiop:getenvp "QLOT_CACHE_DIRECTORY")))
-    (when env-dir
-      (setf *cache-directory* (uiop:ensure-directory-pathname env-dir))))
+(defun initialize-cache (&optional directory)
+  "Set up the cache in DIRECTORY, else in QLOT_CACHE_DIRECTORY, else in *CACHE-DIRECTORY*."
+  (let ((directory (or directory (uiop:getenvp "QLOT_CACHE_DIRECTORY"))))
+    (when directory
+      (setf *cache-directory* (uiop:ensure-directory-pathname directory))))
   (when (uiop:getenvp "QLOT_NO_CACHE")
     (setf *cache-enabled* nil))
   (when *cache-enabled*
