@@ -471,7 +471,7 @@ Return the new bytes of it and whether the command failed."
   ;; The last entry of a section, and the only one
   (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\")) ; about b" "#| end |#")
                  '("b")
-                 (sectioned "(:overrides" "  (\"a\") ; keep" "  )" "#| end |#"))
+                 (sectioned "(:overrides" "  (\"a\")) ; keep" "#| end |#"))
   (check-removed (sectioned "(:overrides (\"a\")) ; about a" "(:dists (:quicklisp))")
                  '("a")
                  (sectioned "(:overrides)" "(:dists (:quicklisp))"))
@@ -513,7 +513,7 @@ Return the new bytes of it and whether the command failed."
       (check-removed content '("quicklisp" "d" "e" "asdf")
                      (sectioned "(:overrides" "  (\"a\"))" "(:dists" "  )"))
       (check-removed content '("e" "a")
-                     (sectioned "(:overrides" "  )"
+                     (sectioned "(:overrides)"
                                 "(:dists" "  (:quicklisp) ; q"
                                 "  (:dist \"d\" \"https://example.com/x.txt\")"
                                 "  (:asdf \"3.3.5\")" "  )")))))
@@ -525,3 +525,40 @@ Return the new bytes of it and whether the command failed."
           (apply #'remove-from content names)
         (ok failed names)
         (ok (equalp bytes (utf-8 content)) names)))))
+
+(deftest add-then-remove
+  (dolist (content (list (sectioned "(:overrides" "  (\"a\"))")
+                         (sectioned "(:overrides" "  (\"a\") )")
+                         (sectioned "(:overrides" "  (\"a\")) ; end")
+                         (sectioned "(:overrides" "  (\"a\") #| one" "    two |#)")
+                         (sectioned "(:overrides" "  (\"a\") ; keep" "  )")
+                         (sectioned "(:overrides (\"a\")) (:dists (:quicklisp))")
+                         (sectioned "(:overrides(\"a\"))")
+                         (sectioned "(:overrides)")
+                         (sectioned "(:overrides) ; none")))
+    (dolist (variant (list #'identity #'crlf #'with-bom (lambda (c) (with-bom (crlf c)))))
+      (let* ((before (funcall variant content))
+             (added (map 'string #'code-char (add-to before "alexandria"))))
+        ;; ADDED holds the bytes of the UTF-8 file, one char each.
+        (when (char= (char added 0) (code-char #xEF))
+          (setf added (format nil "~C~A" (code-char #xFEFF) (subseq added 3))))
+        (ok (equalp (remove-from added "alexandria") (utf-8 before))
+            (format nil "~S" before))))))
+
+(deftest remove-last-entry-after-comment
+  (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\"))")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\")) ; keep"))
+  (check-removed (sectioned "(:overrides" "  (\"a\")" "  ;; about b" "  (\"b\"))")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\"))" "  ;; about b"))
+  (check-removed (sectioned "(:overrides" "  (\"a\") #| c |# ; d" "  #| e |#" "  (\"b\"))")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\") #| c |#) ; d" "  #| e |#"))
+  (check-removed (sectioned "(:overrides ; mine" "  (\"a\"))")
+                 '("a")
+                 (sectioned "(:overrides) ; mine"))
+  ;; Several of the last ones
+  (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\")" "  (\"c\"))")
+                 '("b" "c")
+                 (sectioned "(:overrides" "  (\"a\")) ; keep")))

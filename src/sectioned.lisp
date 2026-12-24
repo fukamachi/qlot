@@ -512,7 +512,7 @@ The comments inside of it are kept, above TEXT."
     (if place
         (destructuring-bind (head-end close) (rest place)
           (let* ((last-item (find-if (lambda (item)
-                                       (< head-end (second item) close))
+                                       (<= head-end (second item) close))
                                      items
                                      :from-end t))
                  (pos (insertion-point content (if last-item
@@ -564,9 +564,53 @@ The comments inside of it are kept, above TEXT."
               " "
               "")))
 
-(defun delete-entry (content start end previous-on-line-p)
+(defun after-block-comments (content pos)
+  "Return the end of the '#| ... |#' comments following POS on its line, or POS if there's none."
+  (let ((next pos))
+    (loop
+      (let ((comment-end (block-comment-end content next)))
+        (cond
+          (comment-end (setf pos comment-end
+                             next comment-end))
+          ((and (< next (length content))
+                (member (char content next) '(#\Space #\Tab)))
+           (incf next))
+          (t (return pos)))))))
+
+(defun take-parens-back (content start end anchor pos parens indented)
+  "Delete the last entry of a section, between START and END, putting PARENS closing it back at ANCHOR,
+behind what's before the entry. POS is where the text following them starts."
+  (if (and indented
+           (every #'whitespacep (subseq content anchor start)))
+      ;; Just the reverse of adding it
+      (cut content anchor end)
+      (let ((from start)
+            (to pos))
+        ;; Unless something else follows, the rest of the line goes too.
+        (when (or (<= (length content) pos)
+                  (member (char content pos) '(#\; #\Newline)))
+          (setf from (if indented
+                         (1- (line-start content start))
+                         (1+ (position-if-not (lambda (char) (member char '(#\Space #\Tab)))
+                                              content
+                                              :end start :from-end t)))
+                to (or (position #\Newline content :start pos)
+                       (length content)))
+          ;; Keep CRLF together.
+          (when (char= (char content (1- from)) #\Return)
+            (decf from))
+          (when (char= (char content (1- to)) #\Return)
+            (decf to)))
+        (concatenate 'string
+                     (subseq content 0 anchor)
+                     parens
+                     (subseq content anchor from)
+                     (subseq content to)))))
+
+(defun delete-entry (content start end anchor previous-on-line-p)
   "Delete the entry between START and END, with the comments on its lines
-unless another entry is on them."
+unless another entry is on them.
+ANCHOR is the end of the entry before it, or of the section's name."
   (let ((pos end)
         (parens '()))
     ;; Look for the end of the line, over comments and closing parens.
@@ -582,17 +626,19 @@ unless another entry is on them."
           (t (return)))))
     (let ((newline (position #\Newline content :start pos))
           (indented (= (skip-blank content (line-start content start) :line-comments '())
-                       start))
-          (first-column (or (position-if-not (lambda (char) (member char '(#\Space #\Tab)))
-                                             content
-                                             :start (line-start content start))
-                            start)))
+                       start)))
       (flet ((blank-start ()
                (1+ (or (position-if-not (lambda (char) (member char '(#\Space #\Tab)))
                                         content
                                         :end start :from-end t)
                        -1))))
         (cond
+          ((and parens (not previous-on-line-p))
+           (take-parens-back content start end
+                             (after-block-comments content anchor)
+                             pos
+                             (format nil "~{~A~}" parens)
+                             indented))
           ;; Something else is on the line: only the entry goes.
           ((or previous-on-line-p
                (and (< pos (length content))
@@ -612,37 +658,39 @@ unless another entry is on them."
                         (< line-end (length content))
                         (char= (char content (1- line-end)) #\Return))
                (decf line-end))
-             (cond
-               (parens
-                (splice content (if indented first-column (blank-start)) line-end
-                        (format nil "~{~A~}" parens)))
-               (indented
-                (splice content (line-start content start)
-                        (if newline (1+ newline) (length content))
-                        ""))
-               (t
-                (cut content (blank-start) line-end))))))))))
+             (if indented
+                 (splice content (line-start content start)
+                         (if newline (1+ newline) (length content))
+                         "")
+                 (cut content (blank-start) line-end)))))))))
 
 (defun remove-entries (file names)
   "Return the text of FILE without the entries of NAMES, and the names of those removed."
   (let* ((original (read-file-content file))
          (content (strip-bom original))
-         (items (nth-value 1 (read-items file content)))
          (new-content content)
          (removed '()))
-    ;; From the last one, so that the positions before stay right.
-    (loop for (item . previous) on (reverse items)
-          do (destructuring-bind (section pos source end) item
-               (declare (ignore section end))
-               ;; A dist given only by its URL gets its name from there.
-               (prepare-source source)
-               (when (member (source-project-name source) names :test #'equal)
-                 (push (source-project-name source) removed)
-                 (setf new-content
-                       (delete-entry new-content pos (fourth item)
-                                     (and previous
-                                          (< (line-start content pos)
-                                             (fourth (first previous)))))))))
+    (multiple-value-bind (reader items)
+        (read-items file content)
+      ;; From the last one, so that the positions before stay right.
+      (loop for (item . previous) on (reverse items)
+            do (destructuring-bind (section pos source end) item
+                 (declare (ignore section end))
+                 ;; A dist given only by its URL gets its name from there.
+                 (prepare-source source)
+                 (when (member (source-project-name source) names :test #'equal)
+                   (push (source-project-name source) removed)
+                   (let ((head-end (loop for (nil head-end close) in (reader-sections reader)
+                                         when (<= head-end pos close)
+                                         return head-end)))
+                     (setf new-content
+                           (delete-entry new-content pos (fourth item)
+                                         (max head-end (if previous
+                                                           (fourth (first previous))
+                                                           0))
+                                         (and previous
+                                              (< (line-start content pos)
+                                                 (fourth (first previous)))))))))))
     ;; Never write what can't be read back.
     (read-items file new-content)
     (values (concatenate 'string
