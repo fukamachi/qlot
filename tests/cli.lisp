@@ -201,9 +201,7 @@
                               (and (find-package "ROSWELL") (list "LISP=ros"))
                               (list (namestring link) "--version"))
                       :output :string
-                      :error-output :string
-                      ;; --version exits non-zero
-                      :ignore-error-status t)))
+                      :error-output :string)))
 
 (deftest linked-qlot-loads-the-sources-beside-its-target
   ;; MSYS2 copies the file instead of linking it
@@ -469,3 +467,153 @@
     (testing (format nil "qlot ~A with QLOT_CACHE_DIRECTORY" command)
       (ok (equal (caches-written-by command :cache-directory t)
                  '(:installed t :default nil :custom t))))))
+
+(defun run-cli (directory &rest argv)
+  "Run `qlot ARGV...' in DIRECTORY without ending this process. Return the exit
+   status (NIL when it returns) and everything it printed."
+  (let ((quit (fdefinition 'uiop:quit))
+        (output (make-string-output-stream))
+        status)
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'uiop:quit)
+                 (lambda (&optional (code 0) finish-output)
+                   (declare (ignore finish-output))
+                   (throw 'quit code)))
+           (let ((*default-pathname-defaults* directory)
+                 (*standard-output* output)
+                 (*error-output* output)
+                 (qlot/logger:*logger-message-stream* output))
+             (setf status
+                   (catch 'quit
+                     (apply #'qlot-command argv)
+                     nil))))
+      (setf (fdefinition 'uiop:quit) quit))
+    (values status (get-output-stream-string output))))
+
+(deftest add-accepts-every-source-type-of-a-qlfile
+  (loop for (args entry) in '((("dist" "foo" "http://example.invalid/foo.txt")
+                               "(:dist \"foo\" \"https://example.invalid/foo.txt\")")
+                              (("git" "foo" "http://example.invalid/foo.git")
+                               "(\"foo\" :git \"http://example.invalid/foo.git\")")
+                              (("github" "foo" "bar/foo") "(\"foo\" :github \"bar/foo\")")
+                              (("http" "foo" "http://example.invalid/foo.tar.gz")
+                               "(\"foo\" :http \"http://example.invalid/foo.tar.gz\")")
+                              (("local" "foo" "./foo") "(\"foo\" :path \"./foo\")")
+                              (("ql" "clack") "(\"clack\")")
+                              (("ql-dist" "quicklisp" "clack") "(\"clack\" :ql-dist \"quicklisp\")")
+                              (("ultralisp" "foo") "(\"foo\" :ultralisp")
+                              (("asdf" "3.3.6") "(:asdf \"3.3.6\")")
+                              ;; A qlfile ignores the case of the source type
+                              (("QL-DIST" "quicklisp" "clack") "(\"clack\" :ql-dist \"quicklisp\")")
+                              ;; Without a source type
+                              (("clack") "(\"clack\")"))
+        do (testing (format nil "qlot add ~{~A~^ ~}" args)
+             (with-tmp-directory (tmp)
+               ;; Keep the project root here
+               (ensure-directories-exist (merge-pathnames ".git/" tmp))
+               (apply #'run-cli tmp "add" "--no-install" args)
+               (ok (search entry (uiop:read-file-string (merge-pathnames "qlfile" tmp))))))))
+
+(deftest version-and-help-succeed
+  (with-tmp-directory (tmp)
+    (ensure-directories-exist (merge-pathnames ".git/" tmp))
+    (loop for (argv expected) in '((("--version") 0)
+                                   (("--help") 0)
+                                   (("--no-color" "--version") 0)
+                                   (("--version" "--quiet") 0)
+                                   (() -1)
+                                   (("--no-color") -1)
+                                   (("unknown") -1)
+                                   (("--unknown") -1)
+                                   (("--version" "--unknown") -1)
+                                   (("--help" "unknown") -1))
+          do (testing (format nil "qlot ~{~A~^ ~}" argv)
+               (ok (eql (apply #'run-cli tmp argv) expected))))))
+
+(defun qlfile-backups (directory)
+  (uiop:directory-files directory "qlfile-*.bak"))
+
+(defun run-add-or-remove (command &key args qlfile)
+  "Run `qlot COMMAND ARGS...' on a qlfile holding the lines QLFILE (NIL: none),
+   with a temporary directory of its own. Return the exit status, the qlfile
+   lines afterwards, and the backups left behind."
+  (with-tmp-directory (tmp)
+    (install-empty-quicklisp-dist tmp)
+    (let ((file (merge-pathnames "qlfile" tmp))
+          (backup-directory (merge-pathnames "backups/" tmp))
+          (original-temporary-directory uiop:*temporary-directory*))
+      (ensure-directories-exist backup-directory)
+      (when qlfile
+        (with-open-file (out file :direction :output)
+          (format out "~{~A~%~}" qlfile)))
+      (unwind-protect
+           (progn
+             (setf uiop:*temporary-directory* backup-directory)
+             (let ((status (apply #'run-cli tmp command args)))
+               (list status
+                     (and (uiop:file-exists-p file)
+                          (uiop:read-file-lines file))
+                     (qlfile-backups backup-directory))))
+        (setf uiop:*temporary-directory* original-temporary-directory)))))
+
+(deftest add-and-remove-leave-no-backup
+  (with-tmp-directory (repositories)
+    (let* ((foo (make-git-project repositories "foo"))
+           (foo-entry (format nil "  (\"foo\" :git ~S)" foo))
+           (missing (uiop:native-namestring (merge-pathnames "missing/" repositories)))
+           (broken-entry (format nil "  (\"broken\" :git ~S)" missing))
+           (head (list "(:qlot-version \"2.0\")"
+                       "(:dists"
+                       (format nil "  (:dist \"quicklisp\" ~S))" (princ-to-string *offline-quicklisp*))))
+           (empty head)
+           (with-foo (append head (list "(:overrides" (format nil "~A)" foo-entry))))
+           (with-broken (append head (list "(:overrides" foo-entry (format nil "~A)" broken-entry)))))
+      (flet ((foo-listed-p (result)
+               (some (lambda (line) (search "(\"foo\"" line)) (second result))))
+        #-win32
+        (testing "add succeeds"
+          (let ((result (run-add-or-remove "add" :args (list "git" "foo" foo) :qlfile empty)))
+            (ok (null (first result)))
+            (ok (foo-listed-p result))
+            (ok (null (third result)))))
+        (testing "add --no-install"
+          (let ((result (run-add-or-remove "add" :args '("--no-install" "clack") :qlfile empty)))
+            (ok (null (first result)))
+            (ok (some (lambda (line) (search "(\"clack\")" line)) (second result)))
+            (ok (null (third result)))))
+        (testing "add fails to install"
+          (ok (equal (run-add-or-remove "add" :args (list "git" "broken" missing) :qlfile empty)
+                     (list -1 empty '()))))
+        (testing "add of a wrong argument"
+          (ok (equal (run-add-or-remove "add" :args '("git") :qlfile empty)
+                     (list -1 empty '()))))
+        #-win32
+        (testing "remove succeeds"
+          (let ((result (run-add-or-remove "remove" :args '("foo") :qlfile with-foo)))
+            (ok (null (first result)))
+            (ng (foo-listed-p result))
+            (ok (null (third result)))))
+        #-win32
+        (testing "remove --no-install"
+          (let ((result (run-add-or-remove "remove" :args '("--no-install" "foo") :qlfile with-foo)))
+            (ok (null (first result)))
+            (ng (foo-listed-p result))
+            (ok (null (third result)))))
+        #-win32
+        (testing "remove fails to install"
+          (ok (equal (run-add-or-remove "remove" :args '("foo") :qlfile with-broken)
+                     (list -1 with-broken '()))))
+        (testing "remove of a missing project"
+          (ok (equal (run-add-or-remove "remove" :args '("bar") :qlfile empty)
+                     (list 1 empty '()))))))))
+
+(deftest errors-name-a-line-only-when-there-is-one
+  (with-tmp-directory (tmp)
+    (ensure-directories-exist (merge-pathnames ".git/" tmp))
+    (multiple-value-bind (status output)
+        (run-cli tmp "add" "git")
+      (ok (eql status -1))
+      (ok (search "Invalid definition of 'git'" output))
+      (ng (search "line NIL" output) output)))
+  (ok (search "at line 2:" (install-error-message '("ql clack" "git")))))

@@ -493,6 +493,36 @@ NOTE:
           (error-message (princ-to-string e))
           (uiop:quit -1))))))
 
+(defun edit-qlfile-and-install (qlfile edit)
+  "Call EDIT, which changes QLFILE, and install if it returns true.
+QLFILE is restored if the installation fails."
+  (let* ((qlfile.bak (and (uiop:file-exists-p qlfile)
+                          (merge-pathnames (format nil "qlfile-~A.bak" (generate-random-string))
+                                           (uiop:temporary-directory))))
+         ;; True while the backup is the only copy of the original qlfile
+         (keep-backup nil))
+    (unwind-protect
+         (progn
+           (when qlfile.bak
+             (uiop:copy-file qlfile qlfile.bak))
+           (when (funcall edit)
+             (setf keep-backup t)
+             (handler-bind ((error
+                              (lambda (e)
+                                (declare (ignore e))
+                                (if qlfile.bak
+                                    (uiop:copy-file qlfile.bak qlfile)
+                                    (uiop:delete-file-if-exists qlfile))
+                                (setf keep-backup nil))))
+               (when (or (uiop:getenv "QLOT_NO_CACHE")
+                         (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+                 (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
+               (uiop:symbol-call '#:qlot/install '#:install-project *default-pathname-defaults*
+                                 :install-deps nil))
+             (setf keep-backup nil)))
+      (when (and qlfile.bak (not keep-backup))
+        (uiop:delete-file-if-exists qlfile.bak)))))
+
 (defun qlot-command-add (argv)
   (flet ((print-add-usage ()
            (format *error-output* "~&qlot add - Add a new library to qlfile and trigger 'qlot install'.
@@ -563,7 +593,7 @@ OPTIONS:
       ;; Complete the source type
       (unless (member (first argv)
                       '("dist" "git" "github" "http" "local" "ql" "ql-dist" "ultralisp" "asdf")
-                      :test 'equal)
+                      :test 'string-equal)
         (setf argv
               (if (find #\/ (first argv) :test 'char=)
                   (cons "github" argv)
@@ -577,26 +607,14 @@ OPTIONS:
                     argv))
 
       (ensure-package-loaded '(:qlot/add :qlot/install))
-      (let* ((qlfile *default-qlfile*)
-             (qlfile.bak (and (uiop:file-exists-p qlfile)
-                              (merge-pathnames (format nil "qlfile-~A.bak" (generate-random-string))
-                                               (uiop:temporary-directory)))))
-        (if qlfile.bak
-            (uiop:copy-file qlfile qlfile.bak)
-            (message "Creating ~A" qlfile))
-        (uiop:symbol-call '#:qlot/add '#:add-project argv qlfile :dev dev)
-        (unless no-install
-          (handler-bind ((error
-                           (lambda (e)
-                             (declare (ignore e))
-                             (if qlfile.bak
-                                 (uiop:copy-file qlfile.bak qlfile)
-                                 (uiop:delete-file-if-exists qlfile)))))
-            (when (or (uiop:getenv "QLOT_NO_CACHE")
-                      (uiop:getenv "QLOT_CACHE_DIRECTORY"))
-              (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
-            (uiop:symbol-call '#:qlot/install '#:install-project *default-pathname-defaults*
-                              :install-deps nil)))))))
+      (let ((qlfile *default-qlfile*))
+        (edit-qlfile-and-install
+         qlfile
+         (lambda ()
+           (unless (uiop:file-exists-p qlfile)
+             (message "Creating ~A" qlfile))
+           (uiop:symbol-call '#:qlot/add '#:add-project argv qlfile :dev dev)
+           (not no-install)))))))
 
 (defun qlot-command-remove (argv)
   (flet ((print-remove-usage ()
@@ -639,26 +657,14 @@ OPTIONS:
       (ensure-package-loaded '(:qlot/add :qlot/install))
       (let ((qlfile *default-qlfile*))
         (when (uiop:file-exists-p qlfile)
-          (let ((qlfile.bak (merge-pathnames (format nil "qlfile-~A.bak" (generate-random-string))
-                                             (uiop:temporary-directory))))
-            (uiop:copy-file qlfile qlfile.bak)
-            (let ((removed-projects
-                    (uiop:symbol-call '#:qlot/add '#:remove-project names qlfile)))
-              (unless removed-projects
-                (message "Nothing to remove in '~A'." qlfile)
-                (return-from qlot-command-remove))
-
-              (unless no-install
-                (handler-bind ((error
-                                 (lambda (e)
-                                   (declare (ignore e))
-                                   (uiop:copy-file qlfile.bak qlfile))))
-                  (when (or (uiop:getenv "QLOT_NO_CACHE")
-                            (uiop:getenv "QLOT_CACHE_DIRECTORY"))
-                    (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
-                  (uiop:symbol-call '#:qlot/install '#:install-project
-                                    *default-pathname-defaults*
-                                    :install-deps nil))))))))))
+          (edit-qlfile-and-install
+           qlfile
+           (lambda ()
+             (if (uiop:symbol-call '#:qlot/add '#:remove-project names qlfile)
+                 (not no-install)
+                 (progn
+                   (message "Nothing to remove in '~A'." qlfile)
+                   nil)))))))))
 
 (defun qlot-command-migrate (argv)
   (flet ((print-migrate-usage ()
@@ -780,17 +786,20 @@ OPTIONS:
                         :exclude exclude))))
 
 (defun qlot-command-toplevel (argv)
-  (do-options (option argv)
-    ("--version"
-     (print-version)
-     (uiop:quit -1))
-    ("--help"
-     (print-usage)
-     (uiop:quit -1))
-    (otherwise
-     (error 'qlot/errors:command-not-found :command option)))
-  (print-usage)
-  (uiop:quit -1))
+  ;; Read every option before quitting, so that a wrong one still fails
+  (let (shown)
+    (do-options (option argv)
+      ("--version"
+       (print-version)
+       (setf shown t))
+      ("--help"
+       (print-usage)
+       (setf shown t))
+      (otherwise
+       (error 'qlot/errors:command-not-found :command option)))
+    (unless shown
+      (print-usage))
+    (uiop:quit (if shown 0 -1))))
 
 (defun %qlot-command (command &rest argv)
   (if (equal "init" command)
