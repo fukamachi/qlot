@@ -389,11 +389,6 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
     (uiop:delete-directory-tree from :validate t))
   to)
 
-(defun copy-directory-tree (from to)
-  (ensure-directories-exist to)
-  (copy-directory from to)
-  (copy-execute-bits from to))
-
 (defun copy-execute-bits (from to)
   "Give the files copied from FROM to TO the execute bits, which copying drops."
   #-(and sbcl (not win32))
@@ -410,6 +405,11 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
                                                       #o7777)))))))
     (dolist (subdir (uiop:subdirectories from))
       (copy-execute-bits subdir (merge-pathnames (enough-namestring subdir from) to)))))
+
+(defun copy-directory-tree (from to)
+  (ensure-directories-exist to)
+  (copy-directory from to)
+  (copy-execute-bits from to))
 
 (defun strip-trailing-slash (path)
   "Remove trailing slash from a path string."

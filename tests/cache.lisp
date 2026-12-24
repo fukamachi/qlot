@@ -1468,3 +1468,36 @@
          (ok (search "1.0"
                      (install-offline-project
                       root "a" "http mylib http://example.invalid/mylib.tgz" quicklisp))))))))
+
+(defun undefined-function-warnings (file package)
+  "Load the definitions of FILE, moved to a new package, and return the warnings about
+undefined functions.  Loading the source compiles one form at a time, and the new package
+keeps an earlier definition from hiding a call ahead of its defun."
+  (let* ((fresh (format nil "~A/fresh" package))
+         (source (uiop:read-file-string (asdf:system-relative-pathname :qlot file)))
+         ;; local-init installs its Quicklisp hooks in this last section.
+         (definitions (subseq source 0 (search ";;; Initialize on load" source)))
+         (renamed (ppcre:regex-replace-all (format nil "#:~A(?![-/\\w])" package)
+                                           definitions
+                                           (format nil "#:~A" fresh)))
+         (warnings '()))
+    (unwind-protect
+         (handler-bind ((warning (lambda (w)
+                                   (let ((message (princ-to-string w)))
+                                     (when (search "undefined function" message)
+                                       (push message warnings)))
+                                   (muffle-warning w))))
+           (with-input-from-string (in renamed)
+             (load in)))
+      (when (find-package (string-upcase fresh))
+        (delete-package (string-upcase fresh))))
+    warnings))
+
+#+sbcl
+(deftest test-definitions-precede-callers
+  (loop for (file package) in '(("src/cache.lisp" "qlot/cache")
+                                ("local-init/qlot-30-cache.lisp" "qlot/local-init/cache"))
+        do (testing file
+             (ok (notany (lambda (message)
+                           (search "COPY-EXECUTE-BITS" message))
+                         (undefined-function-warnings file package))))))
