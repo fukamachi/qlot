@@ -59,10 +59,15 @@
                (format stream "~A: ~A" reason name)))))
 
 (define-condition duplicate-project (qlot-syntax-error)
-  ((name :initarg :name))
+  ((name :initarg :name)
+   (lines :initarg :lines
+          :documentation "A list of (line number . line) of the qlfile"))
   (:report (lambda (condition stream)
-             (format stream "Duplicate project: ~A"
-                     (slot-value condition 'name)))))
+             (with-slots (name lines) condition
+               (format stream "Duplicate project: ~A~%~:{  line ~A: ~A~%~}Remove one of them from the qlfile."
+                       name
+                       (loop for (lineno . line) in lines
+                             collect (list lineno (string-right-trim '(#\Return) line))))))))
 
 (define-condition qlfile-parse-failed (qlot-error)
   ((file :initarg :file)

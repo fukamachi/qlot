@@ -24,7 +24,12 @@
   (:import-from #:qlot/source/github
                 #:source-github-ref)
   (:import-from #:qlot/utils/tmp
-                #:with-tmp-directory))
+                #:with-tmp-directory)
+  ;; For the tests which install a qlfile.
+  (:import-from #:qlot/http)
+  (:import-from #:qlot/install)
+  (:import-from #:qlot/utils/ql)
+  (:import-from #:qlot/utils/qlot))
 (in-package #:qlot-tests/cache)
 
 #-win32
@@ -159,7 +164,7 @@
   (let ((source (make-source :git "mylib" "https://github.com/user/mylib.git"
                              :ref "abc123")))
     (setf (source-git-ref source) "abc123def456")
-    (ok (equal '("git" "github.com" "user" "mylib" "abc123def456")
+    (ok (equal '("git" "mylib" "github.com" "user" "mylib" "abc123def456")
                (cache-key source)))))
 
 (deftest test-ref-git-source-has-version
@@ -167,13 +172,13 @@
   (let ((source (make-source :git "mylib" "https://github.com/user/mylib.git"
                              :ref "abc123def456")))
     (ok (equal "git-abc123def456" (source-version source)))
-    (ok (equal '("git" "github.com" "user" "mylib" "abc123def456")
+    (ok (equal '("git" "mylib" "github.com" "user" "mylib" "abc123def456")
                (cache-key source)))))
 
 (deftest test-cache-key-source-github
   (let ((source (make-source :github "user/repo" :ref "abc123")))
     (setf (source-github-ref source) "abc123def456")
-    (ok (equal '("github" "user" "repo" "abc123def456")
+    (ok (equal '("github" "repo" "user" "repo" "abc123def456")
                (cache-key source)))))
 
 (deftest test-cache-exists-p-empty
@@ -1336,3 +1341,130 @@
               (sb-posix:chmod (uiop:native-namestring software) #o755))
             (ok (= #o555 (file-mode (merge-pathnames "bin/run" cached))))
             (ok (= #o444 (file-mode (merge-pathnames "mylib.asd" cached))))))))))
+
+(defun call-with-offline-downloads (archive function)
+  "Call FUNCTION with each download answered by ARCHIVE, an error without it."
+  (let* ((entry-points '(qlot/http:fetch qlot/http:get))
+         (originals (mapcar #'symbol-function entry-points))
+         (fetch-schemes (uiop:intern* '#:*fetch-scheme-functions* '#:ql-http)))
+    (flet ((reject (&rest args)
+             (error "Unexpected HTTP request to ~S" (first args)))
+           (copy-archive (url file &rest args)
+             (declare (ignore url args))
+             (uiop:copy-file archive file)
+             (values nil (probe-file file))))
+      (unwind-protect
+           (progv (list fetch-schemes)
+               (list (mapcar (lambda (entry) (cons (car entry) #'reject))
+                             (symbol-value fetch-schemes)))
+             (setf (symbol-function 'qlot/http:fetch) (if archive #'copy-archive #'reject)
+                   (symbol-function 'qlot/http:get) #'reject)
+             (funcall function))
+        (mapc (lambda (entry-point original)
+                (setf (symbol-function entry-point) original))
+              entry-points originals)))))
+
+(defun write-test-lines (path &rest lines)
+  (uiop:with-output-file (out (ensure-directories-exist path) :if-exists :supersede)
+    (format out "~{~A~%~}" lines)))
+
+(defun cache-empty-quicklisp-dist (root)
+  "Cache an empty \"quicklisp\" dist, which every qlfile includes, and return its source."
+  (let ((source (make-source :dist "quicklisp" "http://example.invalid/quicklisp.txt"))
+        (dist-path (merge-pathnames "seed-quicklisp/" root)))
+    (setf (source-version source) "2000-01-01")
+    (write-test-lines (merge-pathnames "distinfo.txt" dist-path)
+                      "name: quicklisp"
+                      "version: 2000-01-01"
+                      "distinfo-subscription-url: http://example.invalid/quicklisp.txt"
+                      "release-index-url: http://example.invalid/releases.txt"
+                      "system-index-url: http://example.invalid/systems.txt")
+    (write-test-lines (merge-pathnames "releases.txt" dist-path) "#")
+    (write-test-lines (merge-pathnames "systems.txt" dist-path) "#")
+    (save-to-cache source dist-path)
+    source))
+
+(defun install-offline-project (root project line quicklisp)
+  "Install the qlfile LINE in ROOT/PROJECT/ and return the content of the installed mylib.asd."
+  (let ((qlfile (merge-pathnames (format nil "~A/qlfile" project) root))
+        (home (merge-pathnames (format nil "~A/.qlot/" project) root)))
+    (write-test-lines qlfile "dist quicklisp http://example.invalid/quicklisp.txt" line)
+    ;; The lock keeps the quicklisp dist away from the network.
+    (unless (uiop:file-exists-p (make-pathname :type "lock" :name "qlfile" :defaults qlfile))
+      (qlot/utils/qlot:dump-qlfile-lock
+       (merge-pathnames "qlfile.lock" (uiop:pathname-directory-pathname qlfile))
+       (list quicklisp)))
+    (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                        :install-deps nil :concurrency 1)
+    (qlot/utils/ql:with-quicklisp-home home
+      (let ((system (uiop:symbol-call :ql-dist :find-system "mylib")))
+        (uiop:read-file-string
+         (uiop:symbol-call :ql-dist :installed-asdf-system-file system))))))
+
+(defun git-output (directory &rest args)
+  (string-trim '(#\Newline #\Space)
+               (uiop:run-program (list* "git" "-C" (uiop:native-namestring directory)
+                                        "-c" "user.name=test"
+                                        "-c" "user.email=test@example.invalid"
+                                        "-c" "commit.gpgsign=false"
+                                        args)
+                                 :output :string)))
+
+#-win32
+(deftest test-install-renamed-git-source-with-cache
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (repository (ensure-directories-exist (merge-pathnames "repository/" root))))
+      (write-test-lines (merge-pathnames "mylib.asd" repository) "(defsystem \"mylib\")")
+      (git-output repository "init" "--quiet")
+      (git-output repository "add" "mylib.asd")
+      (git-output repository "commit" "--quiet" "-m" "init")
+      (let ((ref (git-output repository "rev-parse" "HEAD")))
+        (call-with-offline-downloads
+         nil
+         (lambda ()
+           (dolist (project '(("a" "first-name") ("b" "second-name") ("c" "first-name")))
+             (destructuring-bind (directory name) project
+               (ok (search "mylib"
+                           (install-offline-project
+                            root directory
+                            (format nil "git ~A file://~A :ref ~A"
+                                    name (uiop:native-namestring repository) ref)
+                            quicklisp))
+                   (format nil "Project ~A installs as ~A" directory name))
+               (ok (uiop:file-exists-p
+                    (merge-pathnames (format nil "~A/.qlot/dists/~A/distinfo.txt" directory name)
+                                     root)))))))))))
+
+#-win32
+(deftest test-install-http-source-with-cache
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (archive (merge-pathnames "mylib.tgz" root)))
+      (write-test-lines (merge-pathnames "archive/mylib/mylib.asd" root)
+                        "(defsystem \"mylib\" :version \"1.0\")")
+      (uiop:run-program (list "tar" "czf" (uiop:native-namestring archive)
+                              "-C" (uiop:native-namestring (merge-pathnames "archive/" root))
+                              "mylib"))
+      (call-with-offline-downloads
+       archive
+       (lambda ()
+         ;; A first install, a second project and a reinstall from its lock
+         (dolist (project '("a" "b" "b"))
+           (ok (search "1.0"
+                       (install-offline-project
+                        root project "http mylib http://example.invalid/mylib.tgz" quicklisp))
+               (format nil "Project ~A gets the archive's content" project))
+           (uiop:delete-directory-tree (merge-pathnames (format nil "~A/.qlot/" project) root)
+                                       :validate t))))
+      ;; The locked version is restored without downloading.
+      (call-with-offline-downloads
+       nil
+       (lambda ()
+         (ok (search "1.0"
+                     (install-offline-project
+                      root "a" "http mylib http://example.invalid/mylib.tgz" quicklisp))))))))

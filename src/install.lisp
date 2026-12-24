@@ -35,7 +35,6 @@
                 #:progress)
   (:import-from #:qlot/utils
                 #:with-package-functions
-                #:find-duplicated-entry
                 #:https-of)
   (:import-from #:qlot/utils/ql
                 #:with-quicklisp-home)
@@ -76,7 +75,6 @@
                 #:qlot-simple-error
                 #:archive-md5-mismatch
                 #:missing-projects
-                #:duplicate-project
                 #:qlfile-not-found)
   (:import-from #:bordeaux-threads)
   (:import-from #:ironclad)
@@ -569,11 +567,6 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
       (ensure-directories-exist tmp-dir)
       (unless sources-from-lock
         (mapc #'prepare-source sources))
-      (let ((dup (find-duplicated-entry sources
-                                        :key #'source-project-name
-                                        :test 'equal)))
-        (when dup
-          (error 'duplicate-project :name dup)))
       (unwind-protect
            (let* ((sources-non-local
                     (remove-if (lambda (source)

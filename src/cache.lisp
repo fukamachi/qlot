@@ -20,6 +20,9 @@
                 #:source-git
                 #:source-git-remote-url
                 #:source-git-ref)
+  (:import-from #:qlot/source/http
+                #:source-http
+                #:source-http-url)
   (:import-from #:qlot/source/github
                 #:source-github
                 #:source-github-repos
@@ -198,16 +201,30 @@ and dist sources do not install releases during dist installation."
           (source-dist-name source)
           (source-version source))))
 
+(defun project-name-component (source)
+  "Return the cache key component of the project name of SOURCE.
+The cached metadata names the project, so it can't serve a source under another name."
+  (split-path (source-project-name source)))
+
+(defmethod cache-key ((source source-http))
+  ;; The version has the MD5 of the archive, which decides the rest of the dist.
+  (when (slot-boundp source 'qlot/source/base::version)
+    (append (list "http")
+            (project-name-component source)
+            (list (source-version source)))))
+
 (defmethod cache-key ((source source-git))
   (let ((normalized (normalize-git-url (source-git-remote-url source))))
     (when normalized
       (append (list "git")
+              (project-name-component source)
               (split-path normalized)
               (when (source-git-ref source)
                 (list (source-git-ref source)))))))
 
 (defmethod cache-key ((source source-github))
   (append (list "github")
+          (project-name-component source)
           (split-path (source-github-repos source))
           (when (source-github-ref source)
             (list (source-github-ref source)))))
@@ -217,6 +234,7 @@ and dist sources do not install releases during dist installation."
     (when url
       (let ((normalized (normalize-git-url url)))
         (append (list "ql-upstream")
+                (project-name-component source)
                 (split-path normalized)
                 (when (source-git-ref source)
                   (list (source-git-ref source))))))))
@@ -313,6 +331,9 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
      (url-has-credentials-p (source-git-remote-url source)))
     ((typep source 'source-github)
      (url-has-credentials-p (source-github-repos source)))
+    ;; After source-github, which is a source-http too.
+    ((typep source 'source-http)
+     (url-has-credentials-p (source-http-url source)))
     ((typep source 'source-dist)
      (url-has-credentials-p (source-distribution source)))
     (t nil)))
@@ -600,6 +621,21 @@ embedded newlines."
               when (uiop:directory-exists-p dir) collect dir)
         (uiop:subdirectories sources-cache))))
 
+(defun discard-installed-state (dist-path)
+  "Delete what Quicklisp derived from the version of the dist in DIST-PATH.
+It reads the cdb files and installed markers in preference to the metadata,
+and unpacks a release into software/, through any link left there."
+  (dolist (file '("releases.cdb" "systems.cdb"))
+    (uiop:delete-file-if-exists (merge-pathnames file dist-path)))
+  (let ((installed (merge-pathnames "installed/" dist-path))
+        (software (merge-pathnames "software/" dist-path)))
+    (when (uiop:directory-exists-p installed)
+      (uiop:delete-directory-tree installed :validate t))
+    (when (uiop:directory-exists-p software)
+      ;; Unlink first: the targets are shared with other projects.
+      (remove-symlinks-in-directory software)
+      (uiop:delete-directory-tree software :validate t))))
+
 (defun restore-from-cache (source dist-path)
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
   (let ((restored-paths nil))
@@ -608,6 +644,7 @@ embedded newlines."
           (let ((metadata-cache (cache-metadata-path source))
                 (sources-cache (cache-sources-path source)))
             (ensure-directories-exist dist-path)
+            (discard-installed-state dist-path)
             ;; copy metadata files
             (dolist (file +metadata-files+)
               (let ((src (merge-pathnames file metadata-cache))
