@@ -19,6 +19,7 @@
   * [via Docker](#via-docker)
 * [Optional settings](#optional-settings)
   * [ASDF configuration to prevent from loading by mistake](#asdf-configuration-to-prevent-from-loading-by-mistake)
+  * [HTTP proxy](#http-proxy)
 * [Tutorial](#tutorial)
 * [Shared Dependency Cache](#shared-dependency-cache)
 * [qlfile syntax](#qlfile-syntax)
@@ -218,6 +219,10 @@ To avoid the situation, we recommend not to use `~/common-lisp` directory, or ad
 ```
 
 Roswell doesn't require this setting since it ignores directories starting with a dot.
+
+### HTTP proxy
+
+Qlot sends requests through the proxy in `http_proxy` (or `HTTP_PROXY`). For HTTPS URLs, `https_proxy` (or `HTTPS_PROXY`) takes precedence. Hosts listed in `no_proxy` (or `NO_PROXY`), a comma-separated list of domains or `*`, are reached directly, along with their subdomains.
 
 ## Tutorial
 

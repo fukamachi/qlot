@@ -13,6 +13,9 @@
                 #:*enable-color*
                 #:color-text)
   (:import-from #:qlot/logger)
+  (:import-from #:qlot/http)
+  (:import-from #:qlot/proxy)
+  (:import-from #:dexador)
   (:import-from #:qlot/progress)
   (:import-from #:qlot/cli)
   (:import-from #:qlot/utils/qlot)
@@ -223,3 +226,80 @@
         (replace-file-content new "x")
         (ok (= (mode new) (mode plain))
             "a new file gets the mode of any new file")))))
+
+(defun call-with-proxy-env (variables function)
+  "Call FUNCTION with only VARIABLES among the proxy variables, without any network."
+  (let* ((names '("https_proxy" "HTTPS_PROXY" "no_proxy" "NO_PROXY"))
+         (saved (mapcar #'uiop:getenv names))
+         (fetch (fdefinition 'dex:fetch))
+         (get (fdefinition 'dex:get))
+         (qlot/proxy:*proxy* "http://plain:1")
+         used)
+    (unwind-protect
+         (progn
+           (dolist (name names)
+             (setf (uiop:getenv name)
+                   (or (cdr (assoc name variables :test #'string=)) "")))
+           (setf (fdefinition 'dex:fetch)
+                 (lambda (url file &rest args)
+                   (declare (ignore url file))
+                   (setf used (getf args :proxy)))
+                 (fdefinition 'dex:get)
+                 (lambda (url &rest args)
+                   (declare (ignore url))
+                   (setf used (getf args :proxy))))
+           (funcall function
+                    (lambda (url)
+                      (qlot/http:fetch url #P"unused")
+                      (let ((fetched used))
+                        (qlot/http:get url)
+                        (if (equal fetched used)
+                            used
+                            (list :fetch fetched :get used))))))
+      (setf (fdefinition 'dex:fetch) fetch
+            (fdefinition 'dex:get) get)
+      (loop for name in names
+            for value in saved
+            do (setf (uiop:getenv name) (or value ""))))))
+
+(defmacro with-proxy-env ((proxy-of &rest variables) &body body)
+  `(call-with-proxy-env ',variables (lambda (,proxy-of) ,@body)))
+
+(deftest https-proxy-tests
+  (with-proxy-env (proxy-of ("https_proxy" . "http://lower:2") ("HTTPS_PROXY" . "http://upper:3"))
+    (ok (equal (funcall proxy-of "https://example.com/a") "http://lower:2"))
+    (ok (equal (funcall proxy-of "HTTPS://example.com/a") "http://lower:2"))
+    (ok (equal (funcall proxy-of "http://example.com/a") "http://plain:1")))
+  (with-proxy-env (proxy-of ("https_proxy" . "") ("HTTPS_PROXY" . "http://upper:3"))
+    (ok (equal (funcall proxy-of "https://example.com/a") "http://upper:3")))
+  (with-proxy-env (proxy-of)
+    (ok (equal (funcall proxy-of "https://example.com/a") "http://plain:1"))
+    (ok (equal (funcall proxy-of "http://example.com/a") "http://plain:1"))))
+
+(deftest no-proxy-tests
+  (dolist (entry '("example.com" ".example.com" "EXAMPLE.com" "other.test, .Example.Com ,x"))
+    (call-with-proxy-env
+     `(("no_proxy" . ,entry))
+     (lambda (proxy-of)
+       (testing entry
+         (ok (null (funcall proxy-of "https://example.com/a")))
+         (ok (null (funcall proxy-of "http://API.Example.COM:8080/a")))
+         (ok (equal (funcall proxy-of "http://notexample.com/a") "http://plain:1"))
+         (ok (equal (funcall proxy-of "http://example.com.evil.test/a") "http://plain:1"))))))
+  (with-proxy-env (proxy-of ("no_proxy" . "*") ("https_proxy" . "http://lower:2"))
+    (ok (null (funcall proxy-of "https://anything.test/")))
+    (ok (null (funcall proxy-of "http://127.0.0.1/"))))
+  (with-proxy-env (proxy-of ("no_proxy" . "") ("NO_PROXY" . "example.com"))
+    (ok (null (funcall proxy-of "http://example.com/"))))
+  (with-proxy-env (proxy-of ("no_proxy" . "other.test") ("NO_PROXY" . "example.com"))
+    (ok (equal (funcall proxy-of "http://example.com/") "http://plain:1")))
+  (with-proxy-env (proxy-of ("no_proxy" . ",, .,0.1,::1,dot.test."))
+    (ok (equal (funcall proxy-of "http://example.com/") "http://plain:1"))
+    (ok (equal (funcall proxy-of "http://127.0.0.1/") "http://plain:1"))
+    (ok (null (funcall proxy-of "http://[::1]:8000/")))
+    (ok (null (funcall proxy-of "http://dot.test/")))))
+
+(deftest no-proxy-curl-reading-tests
+  (with-proxy-env (proxy-of ("no_proxy" . "[::1],..example.com"))
+    (ok (equal (funcall proxy-of "http://[::1]/") "http://plain:1"))
+    (ok (equal (funcall proxy-of "http://example.com/") "http://plain:1"))))
