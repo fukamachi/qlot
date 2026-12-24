@@ -17,6 +17,8 @@
                 #:quicklisp-distinfo-url)
   (:export #:sectioned-qlfile-p
            #:read-sectioned-qlfile
+           #:check-content
+           #:entry-string
            #:put-entry
            #:remove-entries))
 (defpackage #:qlot/sectioned/symbols
@@ -398,6 +400,10 @@ Return the reader and the (section position source end) lists of the entries."
                                       end))))
       (check-duplicates reader items)
       (values reader items))))
+
+(defun check-content (file content)
+  "Signal an error if CONTENT, to be written to FILE, can't be read as sections."
+  (read-items file content))
 
 (defun read-sectioned-qlfile (file)
   "Return the sources of FILE: the dists (Quicklisp first), the development dependencies, then the overrides.

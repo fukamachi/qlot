@@ -3,14 +3,22 @@
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
   (:import-from #:qlot/parser
-                #:parse-qlfile)
+                #:parse-qlfile
+                #:parse-qlfile-lock
+                #:read-qlfile-for-install)
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
                 #:source-initargs
-                #:source-version)
+                #:source-version
+                #:source-version-prefix
+                #:source-git-remote-url
+                #:source-ql-upstream)
+  (:import-from #:qlot/utils/qlot
+                #:dump-qlfile-lock)
   (:import-from #:qlot/errors
-                #:qlot-error)
+                #:qlot-error
+                #:qlot-warning)
   (:import-from #:qlot/cli))
 (in-package #:qlot-tests/qlfile-form)
 
@@ -562,3 +570,170 @@ Return the new bytes of it and whether the command failed."
   (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\")" "  (\"c\"))")
                  '("b" "c")
                  (sectioned "(:overrides" "  (\"a\")) ; keep")))
+
+(defun migrate (content &key lock)
+  "Run `qlot migrate` on a qlfile of CONTENT, or on none if it's NIL, with a qlfile.lock of LOCK.
+Return the new text of qlfile, whether the command failed, the warnings and the bytes of qlfile.lock."
+  (with-tmp-directory (tmp)
+    (let ((file (merge-pathnames "qlfile" tmp))
+          (lock-file (merge-pathnames "qlfile.lock" tmp))
+          (failed nil)
+          (warnings '()))
+      (when content
+        (write-file file content))
+      (when lock
+        (write-file lock-file lock))
+      (uiop:with-current-directory (tmp)
+        (let ((*default-pathname-defaults* tmp))
+          (handler-case
+              (handler-bind ((qlot-warning (lambda (w)
+                                             (push (princ-to-string w) warnings)
+                                             (invoke-restart (find-restart 'continue w)))))
+                (qlot/cli::qlot-command-migrate '()))
+            (qlot-error () (setf failed t)))))
+      (values (and (uiop:file-exists-p file)
+                   (map 'string #'code-char (read-bytes file)))
+              failed
+              (nreverse warnings)
+              (and (uiop:file-exists-p lock-file)
+                   (read-bytes lock-file))))))
+
+(defparameter *old-qlfile*
+  (lines "# head comment"
+         "; second"
+         ""
+         "ql :all 2020-01-01 # pinned"
+         "dist https://example.com/d.txt ; url only"
+         "dist named https://example.com/n.txt 3"
+         "asdf 3.3.5"
+         "  ;; indented"
+         "ql alexandria"
+         "ql log4cl 2014-03-17"
+         "ql mito :upstream"
+         "github fukamachi/dexador"
+         "github a o/a :ref abc"
+         "github b o/b :tag v1"
+         "github c o/c :branch dev"
+         "git lsx https://example.com/lsx"
+         "git m https://example.com/m :ref abc"
+         "git n https://example.com/n :tag v1"
+         "git o https://example.com/o :branch b"
+         "local x ../x/"
+         "http h https://example.com/h.tar.gz"
+         "http i https://example.com/i.tar.gz 0123"
+         "ultralisp u"
+         "ultralisp v 20200101"
+         "ql-dist named q"
+         "ql-dist named r 2020"
+         "# the end"))
+
+(defun read-for-install (qlfile-content &key lock)
+  "Return the sources install reads, and the text of a qlfile.lock that pins each of them when LOCK is nil."
+  (with-tmp-directory (tmp)
+    (let ((file (merge-pathnames "qlfile" tmp))
+          (lock-file (merge-pathnames "qlfile.lock" tmp)))
+      (write-file file qlfile-content)
+      (when lock
+        (write-file lock-file lock))
+      (let ((sources (read-qlfile-for-install file :silent t)))
+        (unless lock
+          (loop for source in sources
+                for i from 0
+                unless (typep source 'qlot/source:source-local)
+                do (when (typep source 'source-ql-upstream)
+                     (setf (source-git-remote-url source) "https://example.com/up"))
+                   (setf (source-version source)
+                         (format nil "~Av~D" (source-version-prefix source) i)))
+          ;; The class names must be written with their packages.
+          (let ((*package* (find-package '#:cl-user)))
+            (dump-qlfile-lock lock-file sources)))
+        (values sources (uiop:read-file-string lock-file))))))
+
+(defun pins (sources)
+  (sort (loop for source in sources
+              collect (format nil "~S"
+                              (list (type-of source)
+                                    (source-identifier source)
+                                    (and (slot-boundp source 'qlot/source/base::version)
+                                         (source-version source)))))
+        #'string<))
+
+(deftest migrate-sources-and-lock
+  (with-distinfo
+    (dolist (variant (list #'identity #'crlf))
+      (let ((old (funcall variant *old-qlfile*)))
+        (multiple-value-bind (new failed warnings) (migrate old)
+          (ok (not failed))
+          (ok (null warnings))
+          (ok (equal (sort (mapcar #'prin1-to-string (read-content new)) #'string<)
+                     (sort (mapcar #'prin1-to-string (read-content old)) #'string<)))
+          (ok (= 1 (quicklisp-count (read-content new))))
+          (dolist (comment '(";; head comment" ";; second" ";; pinned" ";; url only"
+                             ";; indented" ";; the end"))
+            (ok (search comment new) comment))
+          (ok (not (find #\# new)))
+          (ok (eql (not (find #\Return old)) (not (find #\Return new))))
+          (multiple-value-bind (old-sources lock) (read-for-install old)
+            (ok (equal (pins (read-for-install new :lock lock))
+                       (pins old-sources)))))))))
+
+(deftest migrate-quicklisp
+  (with-distinfo
+    (flet ((check (old &rest expected)
+             (multiple-value-bind (new failed) (migrate old)
+               (ok (not failed) old)
+               (ok (equal new (apply #'lines expected)) old)))
+           (header () "(:qlot-version \"2.0\")"))
+      (check "" (header) "(:dists" "  (:quicklisp :latest))")
+      (check (lines "# only" "" ";; comments ##")
+             ";; only" ";; comments ##" (header) "(:dists" "  (:quicklisp :latest))")
+      (check (lines "# file" "" "# web" "ql a")
+             ";; file" (header) "(:overrides" "  ;; web" "  (\"a\"))"
+             "(:dists" "  (:quicklisp :latest))")
+      (check (lines "dist http://beta.quicklisp.org/dist/quicklisp.txt 2019-01-01")
+             (header) "(:dists" "  (:quicklisp \"2019-01-01\"))")
+      (check (lines "dist quicklisp https://beta.quicklisp.org/dist/quicklisp.txt # q")
+             (header) "(:dists" "  (:quicklisp :latest) ;; q" "  )")
+      (check (lines "asdf 3.3.5" "ql :all 2020-01-01" "# after")
+             (header) "(:dists" "  (:asdf \"3.3.5\")" "  (:quicklisp \"2020-01-01\"))" ";; after"))))
+
+(deftest migrate-warns-about-priority
+  (with-distinfo
+    (multiple-value-bind (new failed warnings)
+        (migrate (lines "github a o/a" "local l ../l/" "asdf 3.3.5" "dist https://example.com/d.txt"
+                        "ql b"))
+      (declare (ignore new))
+      (ok (not failed))
+      (ok (= 1 (length warnings)))
+      (ok (search "dist https://example.com/d.txt" (first warnings)))
+      (ok (search "github a o/a" (first warnings)))
+      (ok (not (search "local l" (first warnings)))))
+    (multiple-value-bind (new failed warnings)
+        (migrate (lines "ql a" "dist https://example.com/d.txt" "ql :all"))
+      (declare (ignore new))
+      (ok (not failed))
+      ;; The dist and Quicklisp below a, and Quicklisp below the dist
+      (ok (= 3 (length warnings))))))
+
+(deftest migrate-fails
+  (with-distinfo
+    (let ((lock (lines "(\"a\" . (:class qlot/source/ql:source-ql))")))
+      (loop for content in (list nil
+                                 (sectioned "(:overrides" "  (\"a\"))")
+                                 (lines "ql a" "svn b c")
+                                 (lines "ql a" "git b")
+                                 (lines "ql a" "github a o/a")
+                                 (lines "dist file:///tmp/d.txt")
+                                 ;; Quicklisp from elsewhere can't be written as (:quicklisp ...)
+                                 (lines "dist quicklisp https://example.com/mirror.txt")
+                                 (lines "dist https://example.com/quicklisp.txt")
+                                 (lines "ql :all :latest :distribution https://example.com/q.txt"))
+            do (multiple-value-bind (new failed warnings lock-bytes)
+                   (migrate content :lock lock)
+                 (declare (ignore warnings))
+                 (ok failed content)
+                 (ok (equal new (and content (map 'string #'code-char (utf-8 content)))) content)
+                 (ok (equalp lock-bytes (utf-8 lock)) content)))
+      ;; A successful one leaves the lock too
+      (ok (equalp (nth-value 3 (migrate (lines "ql a") :lock lock))
+                  (utf-8 lock))))))

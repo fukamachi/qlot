@@ -27,6 +27,7 @@
   (:export #:parse-qlfile
            #:parse-qlfile-lock
            #:parse-qlfile-line
+           #:trim-comment
            #:find-lock
            #:read-qlfile-for-install
            #:read-qlfile-for-outdated))

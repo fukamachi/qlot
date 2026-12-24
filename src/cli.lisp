@@ -108,6 +108,7 @@ COMMANDS:
     update    Update specific libraries and rewrite their versions in 'qlfile.lock'.
     add       Add a new library to qlfile and trigger 'qlot install'.
     remove    Remove specific projects from 'qlfile' and trigger 'qlot install'.
+    migrate   Rewrite 'qlfile' written in lines into sections.
     check     Verify if dependencies are satisfied.
     outdated  Check available updates of libraries.
     exec      Invoke the following shell-command with the project local Quicklisp.
@@ -653,6 +654,30 @@ OPTIONS:
                                     *default-pathname-defaults*
                                     :install-deps nil))))))))))
 
+(defun qlot-command-migrate (argv)
+  (flet ((print-migrate-usage ()
+           (format *error-output* "~&qlot migrate - Rewrite 'qlfile' written in lines into sections.
+
+SYNOPSIS:
+    qlot migrate
+
+DESCRIPTION:
+    Comments are kept, and 'qlfile.lock' isn't changed.
+")
+           (uiop:quit -1)))
+    (do-options (option argv)
+      ("--help"
+       (print-migrate-usage))
+      ("--debug"
+       (qlot-option-debug))
+      (otherwise
+       (error-message "qlot: extra arguments for 'qlot migrate'")
+       (warn-message "Run 'qlot migrate --help' to see the usage.")
+       (uiop:quit -1))))
+
+  (ensure-package-loaded :qlot/migrate)
+  (uiop:symbol-call '#:qlot/migrate '#:migrate-qlfile *default-qlfile*))
+
 (defun qlot-command-check (argv)
   (flet ((print-check-usage ()
            (format *error-output* "~&qlot check - Verify if dependencies are installed.
@@ -775,6 +800,8 @@ OPTIONS:
                (qlot-command-add argv))
               ((equal "remove" command)
                (qlot-command-remove argv))
+              ((equal "migrate" command)
+               (qlot-command-migrate argv))
               ((equal "check" command)
                (qlot-command-check argv))
               ((equal "outdated" command)

@@ -19,7 +19,8 @@
   :depends-on ("qlot/add"
                "qlot/bundle"
                "qlot/check"
-               "qlot/install"))
+               "qlot/install"
+               "qlot/migrate"))
 
 (defsystem "qlot/command"
   :depends-on ("qlot/cli"

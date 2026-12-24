@@ -1,0 +1,195 @@
+(defpackage #:qlot/migrate
+  (:use #:cl)
+  (:import-from #:qlot/add
+                #:definition-entry)
+  (:import-from #:qlot/parser
+                #:parse-qlfile
+                #:trim-comment)
+  (:import-from #:qlot/sectioned
+                #:sectioned-qlfile-p
+                #:check-content
+                #:entry-string)
+  (:import-from #:qlot/source
+                #:source-identifier
+                #:source-project-name
+                #:source-initargs
+                #:source-dist
+                #:source-asdf
+                #:source-local
+                #:prepare-source)
+  (:import-from #:qlot/utils
+                #:https-of)
+  (:import-from #:qlot/utils/file
+                #:replace-file-content)
+  (:import-from #:qlot/utils/ql
+                #:quicklisp-distinfo-url)
+  (:import-from #:qlot/logger
+                #:message)
+  (:import-from #:qlot/errors
+                #:qlfile-parse-failed
+                #:qlfile-not-found
+                #:qlot-simple-error
+                #:ros-command-warn)
+  (:export #:migrate-qlfile))
+(in-package #:qlot/migrate)
+
+(defstruct item
+  section
+  entry
+  source
+  text      ; the old line without its comment
+  comments  ; of the lines above
+  comment)  ; of the line itself
+
+(defun comment-text (comment)
+  "Return the old COMMENT, which starts with its '#' or ';', as a ';;' comment."
+  (format nil ";;~@[ ~A~]"
+          (let ((text (string-trim '(#\Space #\Tab)
+                                   (string-left-trim '(#\# #\;) comment))))
+            (and (string/= text "") text))))
+
+(defun convert-line (text qlfile)
+  "Return the section, the entry and the source of the old line TEXT."
+  (multiple-value-bind (section entry source)
+      (definition-entry (list text) qlfile)
+    (unless section
+      (error 'qlot-simple-error
+             :format-control "This line can't be written in sections."))
+    (when (typep source 'source-dist)
+      (cond
+        ((equal (source-identifier source) (https-of (quicklisp-distinfo-url)))
+         (setf entry (list :quicklisp (getf (source-initargs source) :%version))))
+        (t
+         ;; A dist given only by its URL gets its name from there.
+         (prepare-source source)
+         (when (equal (source-project-name source) "quicklisp")
+           (error 'qlot-simple-error
+                  :format-control "Quicklisp from another URL can't be written in sections. Use 'ql :all <version>'.")))))
+    ;; Never write what can't be read back.
+    (check-content qlfile (format nil "(:qlot-version \"2.0\")~%(~(~S~) ~A)"
+                                  section (entry-string entry)))
+    (values section entry source)))
+
+(defun read-definitions (content qlfile)
+  "Return the definitions of the old CONTENT, the comments at its head and those at its end."
+  (let ((definitions '())
+        (head '())
+        (pending '()))
+    (with-input-from-string (in content)
+      (loop for lineno from 1
+            for line = (read-line in nil)
+            while line
+            do (let* ((line (string-right-trim '(#\Return) line))
+                      (code (trim-comment line))
+                      (text (string-trim '(#\Space #\Tab) code))
+                      (comment (and (< (length code) (length line))
+                                    (comment-text (subseq line (length code))))))
+                 (cond
+                   ((string/= text "")
+                    (multiple-value-bind (section entry source)
+                        (handler-bind ((error
+                                         (lambda (e)
+                                           (error 'qlfile-parse-failed
+                                                  :file qlfile
+                                                  :lineno lineno
+                                                  :line line
+                                                  :error e))))
+                          (convert-line text qlfile))
+                      (push (make-item :section section
+                                             :entry entry
+                                             :source source
+                                             :text text
+                                             :comments (nreverse pending)
+                                             :comment comment)
+                            definitions))
+                    (setf pending '()))
+                   (comment
+                    (push comment pending))
+                   ;; Comments set apart from the first definition belong to the file.
+                   ((not definitions)
+                    (setf head (append head (nreverse pending))
+                          pending '()))))))
+    (if definitions
+        (values (nreverse definitions) head (nreverse pending))
+        (values '() (append head (nreverse pending)) '()))))
+
+(defun quicklisp-p (definition)
+  (eq (first (item-entry definition)) :quicklisp))
+
+(defun library-p (definition)
+  "Whether DEFINITION is a library that dists compete with."
+  (not (typep (item-source definition)
+              '(or source-dist source-asdf source-local))))
+
+(defun warn-priorities (definitions)
+  "Warn about the priorities of the old form which sections can't express."
+  (loop for (definition . rest) on (reverse definitions)
+        when (typep (item-source definition) 'source-dist)
+        do (let* ((above (reverse rest))
+                  (libraries (remove-if-not #'library-p above))
+                  (dists (and (quicklisp-p definition)
+                              (remove-if-not (lambda (other)
+                                               (typep (item-source other) 'source-dist))
+                                             above))))
+             (when libraries
+               (ros-command-warn "'~A' had priority over the libraries above it, but in sections they win over it:~{~%  ~A~}"
+                                 (item-text definition)
+                                 (mapcar #'item-text libraries)))
+             (when dists
+               (ros-command-warn "'~A' had priority over the dists above it, but in sections Quicklisp comes before them:~{~%  ~A~}"
+                                 (item-text definition)
+                                 (mapcar #'item-text dists))))))
+
+(defun section-lines (section definitions)
+  (when definitions
+    (let ((lines (list (format nil "(~(~S~)" section))))
+      (dolist (definition definitions)
+        (dolist (comment (item-comments definition))
+          (push (format nil "  ~A" comment) lines))
+        (push (format nil "  ~A~@[ ~A~]"
+                      (entry-string (item-entry definition))
+                      (item-comment definition))
+              lines))
+      ;; The parenthesis never goes into a comment.
+      (if (item-comment (first (last definitions)))
+          (push "  )" lines)
+          (setf (first lines) (format nil "~A)" (first lines))))
+      (nreverse lines))))
+
+(defun sectioned-lines (definitions head tail)
+  (flet ((in-section (section)
+           (remove section definitions :key #'item-section :test-not #'eq)))
+    (let ((dists (in-section :dists)))
+      (unless (some #'quicklisp-p dists)
+        (push (make-item :section :dists
+                               :entry '(:quicklisp :latest))
+              dists))
+      (append head
+              (list "(:qlot-version \"2.0\")")
+              (section-lines :overrides (in-section :overrides))
+              (section-lines :dists dists)
+              tail))))
+
+(defun migrate-qlfile (qlfile)
+  "Rewrite QLFILE, written in lines, into sections. qlfile.lock isn't touched."
+  (unless (uiop:file-exists-p qlfile)
+    (error 'qlfile-not-found :path qlfile))
+  (when (sectioned-qlfile-p qlfile)
+    (error 'qlot-simple-error
+           :format-control "'~A' is already written in sections."
+           :format-arguments (list qlfile)))
+  ;; Refuse what the old form itself refuses.
+  (parse-qlfile qlfile)
+  (let ((content (uiop:read-file-string qlfile :external-format :utf-8)))
+    (multiple-value-bind (definitions head tail)
+        (read-definitions content qlfile)
+      (let ((new-content
+              (format nil (if (find #\Return content)
+                              "~{~A~C~%~}"
+                              "~{~A~*~%~}")
+                      (loop for line in (sectioned-lines definitions head tail)
+                            append (list line #\Return)))))
+        (check-content qlfile new-content)
+        (warn-priorities definitions)
+        (replace-file-content qlfile new-content)
+        (message "Rewrote '~A' in sections." qlfile)))))
