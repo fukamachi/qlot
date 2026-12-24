@@ -180,7 +180,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Mallet
         env:
-          MALLET_VERSION: v0.10.1
+          MALLET_VERSION: 0.10.1
         run: |
           curl -fsSL "https://raw.githubusercontent.com/fukamachi/mallet/$MALLET_VERSION/scripts/install.sh" -o "$RUNNER_TEMP/install-mallet.sh"
           sh "$RUNNER_TEMP/install-mallet.sh"
