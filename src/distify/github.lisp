@@ -9,7 +9,6 @@
                 #:source-github-ref
                 #:source-github-branch
                 #:source-github-tag
-                #:source-github-identifier
                 #:source-github-url)
   (:import-from #:qlot/progress
                 #:progress)
@@ -64,7 +63,8 @@
        (search message body
                :test (lambda (character octet)
                        (and (< octet 128)
-                            (char-equal character (code-char octet)))))))))
+                            (char-equal character (code-char octet))))))
+      (otherwise nil))))
 
 (defun handle-github-api-error (condition repos action cred ref-kind ref-name)
   (let* ((status (dex:response-status condition))
@@ -145,7 +145,10 @@
                     :from-end t))))))))
 
 (defun load-source-github-version (source)
-  (unless (ignore-errors (source-github-ref source))
+  (unless
+          ;; The slot is unbound until the ref is retrieved.
+          #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+          (ignore-errors (source-github-ref source))
     (progress "Retrieving the git ref from GitHub.")
     (multiple-value-bind (ref date)
         (retrieve-source-git-ref-from-github source)
@@ -153,7 +156,10 @@
       (when date
         (setf (source-published-at source)
               (local-time:timestamp-to-universal (local-time:parse-rfc3339-timestring date))))))
-  (unless (ignore-errors (source-version source))
+  (unless
+          ;; The slot is unbound until the version is set.
+          #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+          (ignore-errors (source-version source))
     (setf (source-version source)
           (format nil "~A~A"
                   (source-version-prefix source)

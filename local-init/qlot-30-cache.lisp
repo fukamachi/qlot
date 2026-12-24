@@ -126,6 +126,9 @@ This makes Quicklisp recognize the release as installed."
 
 (defun md5-function ()
   "Return a function from a file to its MD5 octets, or NIL if this Lisp has none."
+  ;; Any failure to load sb-md5 is ignored: Ironclad is tried next, and without either
+  ;; the archive check is skipped.
+  #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
   #+sbcl (ignore-errors (require :sb-md5))
   (let ((sb-md5 (uiop:find-symbol* '#:md5sum-file '#:sb-md5 nil))
         (ironclad (uiop:find-symbol* '#:digest-file '#:ironclad nil)))
@@ -219,6 +222,8 @@ This makes Quicklisp recognize the release as installed."
 (defun setup-archive-check-method ()
   "Extend the client's archive check once Quicklisp is available."
   (when (and (not *archive-check-method-defined*) (find-package '#:ql-dist))
+    ;; The method is defined at load time, once the ql-dist package exists.
+    #+mallet (declaim (mallet:suppress-next :no-eval))
     (eval
      `(defmethod ,(uiop:find-symbol* '#:check-local-archive-file '#:ql-dist) :after
           ((release ,(uiop:find-symbol* '#:release '#:ql-dist)))
@@ -240,6 +245,8 @@ This makes Quicklisp recognize the release as installed."
     (let ((install-sym (uiop:find-symbol* '#:install '#:ql-dist))
           (release-sym (uiop:find-symbol* '#:release '#:ql-dist)))
       (handler-bind (#+sbcl (sb-kernel:redefinition-warning #'muffle-warning))
+        ;; The method is defined at load time, once the ql-dist package exists.
+        #+mallet (declaim (mallet:suppress-next :no-eval))
         (eval
          `(defmethod ,install-sym :around ((release ,release-sym))
             (let ((next-method (lambda () (call-next-method))))

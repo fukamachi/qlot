@@ -58,11 +58,11 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   ;; Previously, this wrapper was defined in the next
   ;; eval-when block as a lambda form.
-  ;; 
+  ;;
   ;; But this caused issue when loading cached
   ;; files:
   ;; https://github.com/fukamachi/qlot/issues/104
-  ;; 
+  ;;
   ;; For some reason, a separate function definition
   ;; works as expected.
   (defun qlot-http-fetch (url &rest rest)

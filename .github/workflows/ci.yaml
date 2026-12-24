@@ -172,3 +172,18 @@ jobs:
       - name: Run ShellCheck
         run: |
           docker run --rm -v "$PWD:/mnt" koalaman/shellcheck:stable scripts/* bin/qlot tests/installer.sh
+
+  lint:
+    name: Mallet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Mallet
+        env:
+          MALLET_VERSION: 0.10.1
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/fukamachi/mallet/$MALLET_VERSION/scripts/install.sh" -o "$RUNNER_TEMP/install-mallet.sh"
+          sh "$RUNNER_TEMP/install-mallet.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run Mallet
+        run: mallet src tests local-init qlot.asd qlot-tests.asd

@@ -99,17 +99,17 @@
   (let ((source (make-source :ql "alexandria" :latest)))
     (setf (qlot/source/base:source-version source) "20250622")
     (testing "Cache hit shows 'from cache'"
-      (let ((message (format-cache-status source :hit :new 0.5)))
+      (let ((message (format-cache-status source :hit :new 0.5f0)))
         (ok (search "alexandria" message))
         (ok (search "from cache" message))
         (ok (search "Installed" message))))
     (testing "Cache miss shows no 'from cache'"
-      (let ((message (format-cache-status source :miss :new 0.5)))
+      (let ((message (format-cache-status source :miss :new 0.5f0)))
         (ok (search "alexandria" message))
         (ng (search "from cache" message))
         (ok (search "Installed" message))))
     (testing "Update shows 'Updated'"
-      (let ((message (format-cache-status source :hit :update 0.5)))
+      (let ((message (format-cache-status source :hit :update 0.5f0)))
         (ok (search "Updated" message))
         (ok (search "from cache" message))))))
 

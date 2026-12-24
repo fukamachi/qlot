@@ -155,7 +155,8 @@
                         package-names))
              (let ((pkg (typecase pkg
                           (symbol (symbol-name pkg))
-                          (string pkg))))
+                          (string pkg)
+                          (otherwise nil))))
                (when pkg
                  (setf (gethash pkg *package-system*)
                        system-name))))))))))
@@ -176,6 +177,8 @@
                      (tagbody retry
                        (handler-case
                            (with-muffle-streams
+                               ;; Loading an .asd file evaluates its forms.
+                               #+mallet (declaim (mallet:suppress-next :no-eval))
                                (eval form))
                          (asdf:missing-dependency-of-version (c)
                            (error c))
@@ -314,6 +317,9 @@ and only under (:feature ...) forms. FILE is read, not loaded."
                                                :test 'equal))
                                        defpackage-form
                                        :key #'ensure-car)))
+      ;; A file without a defpackage form has no dependencies. This also hides read errors,
+      ;; so the dependencies of a broken or unreadable file are left out.
+      #+mallet (declare (mallet:suppress :no-ignore-errors))
       (and defpackage-form
            (typep (second defpackage-form) '(or symbol string))
            (let ((package-name (string-downcase (second defpackage-form))))
@@ -324,7 +330,8 @@ and only under (:feature ...) forms. FILE is read, not loaded."
                              (let ((name-str (typecase name
                                                (symbol (and name
                                                             (symbol-name name)))
-                                               (string name))))
+                                               (string name)
+                                               (otherwise nil))))
                                (string-downcase
                                 (or (and name-str
                                          (gethash name-str *package-system*))

@@ -1,12 +1,12 @@
-(defpackage :qlot/utils/repl
-  (:use :cl)
+(defpackage #:qlot/utils/repl
+  (:use #:cl)
   (:import-from #:qlot/utils/project
                 #:*qlot-directory*)
   (:import-from #:qlot/utils
                 #:merge-hash-tables
                 #:pathname-in-directory-p)
   (:export #:with-local-quicklisp))
-(in-package :qlot/utils/repl)
+(in-package #:qlot/utils/repl)
 
 (defun call-in-local-quicklisp (fn qlhome &key (central-registry '()))
   (unless (uiop:directory-exists-p qlhome)

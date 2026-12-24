@@ -7,8 +7,7 @@
                 #:source-version
                 #:source-local
                 #:source-asdf
-                #:defrost-source
-                #:make-source)
+                #:defrost-source)
   (:import-from #:qlot/parser
                 #:find-lock
                 #:parse-qlfile-lock
@@ -24,8 +23,7 @@
   (:import-from #:qlot/utils
                 #:with-package-functions)
   (:import-from #:qlot/utils/ql
-                #:with-quicklisp-home
-                #:quicklisp-distinfo-url)
+                #:with-quicklisp-home)
   (:import-from #:qlot/utils/qlot
                 #:dump-source-registry-conf)
   (:import-from #:qlot/utils/project
@@ -104,6 +102,8 @@
                                          (let ((version-file (merge-pathnames #P"version.lisp-expr" asdf-dir)))
                                            ;; XXX: Skip if the version file doesn't exist.
                                            (or (not (uiop:file-exists-p version-file))
+                                               ;; A version file that can't be read counts as out of date.
+                                               #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
                                                (ignore-errors
                                                  (equal (uiop:read-file-form version-file)
                                                         (source-version source))))))))
@@ -177,23 +177,25 @@
              (unless (typep source 'source-local)
                (with-package-functions #:ql-dist (find-dist version available-update)
                 (let ((dist (find-dist (source-dist-name source))))
-                  (if dist
-                      (progn
-                        (whisper "Checking update of ~S..." (source-project-name source))
-                        (with-qlot-server (source :destination tmp-dir
-                                                  :distinfo-only t
-                                                  :silent t)
-                          (let ((new-dist (available-update dist)))
-                            (if new-dist
-                                (progn
-                                  (push (source-project-name source) new-update-projects)
-                                  (message "New version of ~S is available.~%  Current: ~A~%  Latest:  ~A"
-                                           (source-project-name source)
-                                           (version dist)
-                                           (version new-dist)))
-                                (clear-whisper)))))
-                      (message "~S is not installed yet. Skipped."
-                               (source-project-name source)))))))
+                  (cond
+                    (dist
+                     (whisper "Checking update of ~S..." (source-project-name source))
+                     (with-qlot-server (source :destination tmp-dir
+                                               :distinfo-only t
+                                               :silent t)
+                       (let ((new-dist (available-update dist)))
+                         (cond
+                           (new-dist
+                            (push (source-project-name source) new-update-projects)
+                            (message "New version of ~S is available.~%  Current: ~A~%  Latest:  ~A"
+                                     (source-project-name source)
+                                     (version dist)
+                                     (version new-dist)))
+                           (t
+                            (clear-whisper))))))
+                    (t
+                     (message "~S is not installed yet. Skipped."
+                              (source-project-name source))))))))
            (when new-update-projects
              (error 'outdated-projects
                     :projects (reverse new-update-projects)))))))))

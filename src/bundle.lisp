@@ -66,6 +66,8 @@ This works even when installedp returns NIL (e.g., when symlinks are broken)."
   (let ((dir (release-installed-directory release)))
     (and (uiop:directory-exists-p dir)
          ;; Check that truename works (not a broken symlink)
+         ;; TRUENAME fails on a broken symlink, which has no installed files.
+         #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
          (ignore-errors (truename dir)))))
 
 (defun ensure-qlot-unpack-release-method ()
@@ -76,6 +78,8 @@ This is called at runtime when the ql-bundle package exists."
     ;; We use uiop:intern* for ql-bundle symbols to avoid read-time package lookup,
     ;; since ql-bundle may not exist when this file is compiled (e.g., during installation
     ;; from the release tarball which uses .bundle-libs/ instead of .qlot/).
+    ;; The method is defined at run time, once the ql-bundle package exists.
+    #+mallet (declaim (mallet:suppress-next :no-eval))
     (eval
      `(defmethod ,(uiop:intern* '#:unpack-release '#:ql-bundle) :around (release target)
         "When *use-qlot-unpack-release* is T, copy from installed directories
@@ -105,6 +109,9 @@ under a (:feature ...) form in its .asd. Their releases are installed if needed.
     (and askers
          (every (lambda (system)
                   ;; An .asd that can't be installed or read doesn't tell
+                  ;; An .asd that can't be installed or read counts as not feature-conditional.
+                  ;; This also hides download and installation errors.
+                  #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
                   (ignore-errors
                     (with-secure-installer ()
                       (uiop:symbol-call '#:ql-dist '#:ensure-installed system))

@@ -30,9 +30,9 @@
 
 (deftest relative-source-registry
   (with-tmp-directory (tmp-dir)
-    (let* ((qlhome (merge-pathnames #P"project/.qlot/" tmp-dir))
-           (system-file (merge-pathnames #P"dependency/qlot-relative-registry-probe.asd"
-                                         tmp-dir)))
+    (let ((qlhome (merge-pathnames #P"project/.qlot/" tmp-dir))
+          (system-file (merge-pathnames #P"dependency/qlot-relative-registry-probe.asd"
+                                        tmp-dir)))
       (install-quicklisp qlhome)
       (ensure-directories-exist system-file)
       (with-open-file (out system-file :direction :output)
