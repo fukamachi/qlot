@@ -89,19 +89,33 @@
                             "-o" ,(uiop:native-namestring destination)))
     destination))
 
-(defun git-ref (remote-url &optional (ref-identifier "HEAD"))
-  (handler-case
-      (let ((*standard-output* (make-broadcast-stream)))
-        (first
-          (split-with #\Tab
-                      (safety-shell-command "git"
-                                            (list "ls-remote"
-                                                  remote-url
-                                                  ref-identifier))
-                      :limit 2)))
-    (shell-command-error (e)
-      (warn (princ-to-string e))
-      (error "No git references named '~A'." ref-identifier))))
+(defun git-ref (remote-url &optional (ref-identifier "HEAD") tag-p)
+  "Return the object name of REF-IDENTIFIER in REMOTE-URL.
+A branch is preferred to a tag of the same name, unless TAG-P is true."
+  (let ((output
+          (handler-case
+              (let ((*standard-output* (make-broadcast-stream)))
+                (safety-shell-command "git"
+                                      (list "ls-remote"
+                                            remote-url
+                                            ref-identifier)))
+            (shell-command-error (e)
+              (warn (princ-to-string e))
+              (error "No git references named '~A'." ref-identifier)))))
+    ;; `git ls-remote` also lists refs which only end with the name,
+    ;; such as refs/heads/backup/main for "main".
+    (let ((refs (with-input-from-string (in output)
+                  (loop for line = (read-line in nil)
+                        while line
+                        collect (split-with #\Tab (string-right-trim '(#\Return) line))))))
+      (or (loop for prefix in (if tag-p
+                                  '("refs/tags/" "refs/heads/" "")
+                                  '("refs/heads/" "refs/tags/" ""))
+                for name = (concatenate 'string prefix ref-identifier)
+                for ref = (find name refs :key #'second :test #'equal)
+                when ref
+                  return (first ref))
+          (error "No git references named '~A'." ref-identifier)))))
 
 (defun git-committed-date (repository-dir)
   (parse-integer
