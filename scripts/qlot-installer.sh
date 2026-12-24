@@ -112,10 +112,18 @@ fi
 # Download
 
 printf "Downloading an archive from '%s'..." "$QLOT_ARCHIVE"
+download_status=0
 if command -v curl >/dev/null 2>&1; then
-  curl -sL "$QLOT_ARCHIVE" -o "$QLOT_TMP_DIR/qlot.tar.gz"
+  curl -fsSL "$QLOT_ARCHIVE" -o "$QLOT_TMP_DIR/qlot.tar.gz" || download_status=$?
 else
-  wget -q "$QLOT_ARCHIVE" -O "$QLOT_TMP_DIR/qlot.tar.gz"
+  wget -q "$QLOT_ARCHIVE" -O "$QLOT_TMP_DIR/qlot.tar.gz" || download_status=$?
+fi
+if [ "$download_status" -ne 0 ]; then
+  echo ''
+  # wget creates the file even when it fails
+  rm -f "$QLOT_TMP_DIR/qlot.tar.gz"
+  errmsg "Failed to download an archive from '$QLOT_ARCHIVE'."
+  exit "$download_status"
 fi
 
 extract_dir=$(mktemp -d "$QLOT_TMP_DIR/extract.XXXXXX")

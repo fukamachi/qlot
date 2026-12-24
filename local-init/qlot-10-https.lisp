@@ -64,8 +64,12 @@
   (declare (ignore args))
   (let ((url (https-of url)))
     (with-logging (url file :quietly quietly)
-      (uiop:run-program (list "curl" "-sSL" url "-o" (uiop:native-namestring file))
-                        :error-output :interactive)))
+      (handler-case
+          (uiop:run-program (list "curl" "-fsSL" url "-o" (uiop:native-namestring file))
+                            :error-output :interactive)
+        (uiop:subprocess-error (e)
+          (error "Failed to download '~A' (curl exited with code ~A)."
+                 url (uiop:subprocess-error-code e))))))
   (values (make-instance 'ql-http::header :status 200)
           (probe-file file)))
 
