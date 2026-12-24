@@ -20,7 +20,9 @@
   (:import-from #:qlot/errors
                 #:qlot-error
                 #:qlot-warning)
-  (:import-from #:qlot/cli))
+  (:import-from #:qlot/cli)
+  (:import-from #:qlot/init)
+  (:import-from #:qlot/install))
 (in-package #:qlot-tests/qlfile-form)
 
 (defun write-file (file content)
@@ -123,7 +125,6 @@
 
 (deftest detection
   (ok (null (read-content "")))
-  (ok (null (read-content (lines "" "# only" "; comments"))))
   (ok (null (read-content (sectioned))))
   (ok (null (read-content (sectioned "(:overrides)" "#| block |#"))))
   (ok (equal (read-content (lines "#| block" " |#" "(:qlot-version \"2.0\")"))
@@ -518,8 +519,7 @@
   ;; Refused: a dist, and a qlfile without sections
   (dolist (case (list (list (sectioned) "--dev asdf 3.3.5")
                       (list (sectioned) "ql :all --dev")
-                      (list (lines "ql a") "new --dev")
-                      (list "" "--dev new")))
+                      (list (lines "ql a") "new --dev")))
     (destructuring-bind (content definition) case
       (with-tmp-directory (tmp)
         (let ((file (merge-pathnames "qlfile" tmp)))
@@ -928,3 +928,117 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                                    "github fukamachi/rove"))))
       (ok (search "(\"rove\" :github \"fukamachi/rove\")" content) content)
       (ok (search "(:quicklisp :latest)" content) content))))
+
+;; What Qlot writes into a qlfile it creates.
+(defparameter *new-qlfile*
+  (lines "(:qlot-version \"2.0\")"
+         "(:dists"
+         "  (:quicklisp :latest))"))
+
+(defun run-in (directory command &rest args)
+  "Run the COMMAND of Qlot in DIRECTORY."
+  (uiop:with-current-directory (directory)
+    (let ((*default-pathname-defaults* directory))
+      (funcall command args))))
+
+(defun init-command (args)
+  (apply #'qlot/cli::%qlot-command "init" args))
+
+(defun text-of (file)
+  (and (uiop:file-exists-p file)
+       (uiop:read-file-string file)))
+
+(defun create-by-install (qlfile)
+  "Let `qlot install` create QLFILE, stopping before anything gets installed."
+  (let ((original (fdefinition 'qlot/install::local-quicklisp-installed-p)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'qlot/install::local-quicklisp-installed-p)
+                 (lambda (&rest args)
+                   (declare (ignore args))
+                   (throw 'created nil)))
+           (catch 'created
+             (handler-bind ((qlot/errors:qlfile-not-found
+                              (lambda (e)
+                                (invoke-restart (find-restart 'qlot/install::create-qlfile e)))))
+               (qlot/install:install-qlfile qlfile))))
+      (setf (fdefinition 'qlot/install::local-quicklisp-installed-p) original))))
+
+(deftest new-qlfile
+  (flet ((check (before run &optional (expected *new-qlfile*))
+           (with-tmp-directory (tmp)
+             (let ((file (merge-pathnames "qlfile" tmp)))
+               (when before
+                 (write-file file before))
+               (funcall run tmp)
+               (ok (equal (text-of file) expected) (format nil "~S" expected))
+               (ok (find "quicklisp" (parse-qlfile file)
+                         :key #'source-project-name :test #'equal))))))
+    (check nil (lambda (dir) (run-in dir #'init-command)))
+    (check nil (lambda (dir) (create-by-install (merge-pathnames "qlfile" dir))))
+    (with-distinfo
+      (check nil (lambda (dir) (run-in dir #'init-command "--dist" "https://example.com/d.txt"))
+             (lines "(:qlot-version \"2.0\")" "(:dists" "  (:quicklisp :latest)"
+                    "  (:dist \"https://example.com/d.txt\"))"))
+      ;; Quicklisp's own URL is still written as (:quicklisp ...)
+      (let ((url "https://beta.quicklisp.org/dist/quicklisp.txt"))
+        (check nil (lambda (dir) (run-in dir #'init-command "--dist" url)))
+        (check nil (lambda (dir) (run-in dir #'qlot/cli::qlot-command-add "--no-install" "dist" url))))
+      (dolist (before (list nil "" (lines "" "  ")))
+        (flet ((add (&rest args)
+                 (lambda (dir)
+                   (apply #'run-in dir #'qlot/cli::qlot-command-add "--no-install" args))))
+          (check before (add "a")
+                 (format nil "~A~A" *new-qlfile* (lines "(:overrides" "  (\"a\"))")))
+          (check before (add "--dev" "a")
+                 (format nil "~A~A" *new-qlfile* (lines "(:dev-dependencies" "  (\"a\"))")))
+          (check before (add "ql" ":all" "2020-01-01")
+                 (lines "(:qlot-version \"2.0\")" "(:dists" "  (:quicklisp \"2020-01-01\"))")))))))
+
+;; The commands which edit qlfile or rewrite qlfile.lock from it.
+(defparameter *editing-commands*
+  (list (list #'qlot/cli::qlot-command-add "--no-install" "new")
+        (list #'qlot/cli::qlot-command-add "--no-install" "a")
+        (list #'qlot/cli::qlot-command-add "--no-install" "--dev" "new")
+        (list #'qlot/cli::qlot-command-add "--no-install" "dist" "https://example.com/d.txt")
+        (list #'qlot/cli::qlot-command-remove "--no-install" "a")
+        (list #'qlot/cli::qlot-command-remove "--no-install" "not-there")
+        (list #'qlot/cli::qlot-command-update)
+        (list #'qlot/cli::qlot-command-update "a")
+        (list #'init-command "--dist" "ultralisp")))
+
+(defun check-refused-by-commands (content)
+  (with-distinfo
+   (loop with lock = (lines "(\"a\" . (:class qlot/source/ql:source-ql))")
+        for (command . args) in *editing-commands*
+        do (with-tmp-directory (tmp)
+             (let ((file (merge-pathnames "qlfile" tmp))
+                   (lock-file (merge-pathnames "qlfile.lock" tmp)))
+               (write-file file content)
+               (write-file lock-file lock)
+               (ensure-directories-exist (merge-pathnames ".git/" tmp))
+               (let ((message (handler-case (progn (apply #'run-in tmp command args) nil)
+                                (qlot-error (e)
+                                  (princ-to-string e)))))
+                 (ok (and message (search "`qlot migrate`" message))
+                     (format nil "~S ~S" args message)))
+               (ok (equalp (read-bytes file) (utf-8 content)))
+               (ok (equalp (read-bytes lock-file) (utf-8 lock)))
+               (ok (not (uiop:file-exists-p (merge-pathnames ".gitignore" tmp)))))))))
+
+(deftest old-qlfile-is-not-edited
+  (check-refused-by-commands (format nil "# c~C~%ql a" #\Return))
+  (check-refused-by-commands (lines "ql a")))
+
+(deftest only-comments-are-refused
+  (loop for (content lineno) in (list (list (lines "# only") 1)
+                                      (list (lines "" "; only" "# comments") 2)
+                                      (list (with-bom (crlf (lines "" "" ";; only"))) 3))
+        do (let ((message (refusal content)))
+             (ok (and message (search (format nil "line ~A:" lineno) message)) message)
+             (ok (equal (suggestion message) "(:qlot-version \"2.0\")") message)
+             (ok (and message (search "`qlot migrate`" message)) message))
+           (check-refused-by-commands content)
+           (multiple-value-bind (new failed) (migrate content)
+             (ok (not failed) content)
+             (ok (search "(:quicklisp :latest)" new) new))))

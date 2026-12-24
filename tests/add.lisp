@@ -50,7 +50,7 @@
 
 ;; No line ending at the end and a CRLF, to catch a rewrite of the old content.
 (defvar *qlfile-content*
-  (format nil "# comment~C~%ql alexandria" #\Return))
+  (format nil "; comment~C~%(:qlot-version \"2.0\")~%(:overrides~%  (\"alexandria\"))~%(:dists~%  (:quicklisp))" #\Return))
 
 (deftest failed-fetch-keeps-qlfile
   (dolist (run (list #'run-add #'run-init))
@@ -87,10 +87,10 @@
     (let ((link (merge-pathnames "qlfile" tmp))
           (target (merge-pathnames "shared/deps" tmp)))
       (ensure-directories-exist target)
-      (write-file target (format nil "ql alexandria~%"))
+      (write-file target (format nil "(:qlot-version \"2.0\")~%(:overrides~%  (\"alexandria\"))~%"))
       (uiop:run-program (list "ln" "-s" "shared/deps" (uiop:native-namestring link)))
       (add-project '("ql" "split-sequence") link)
       (ok (qlot/cache:symlink-p link))
       (ok (equal (uiop:read-file-lines target)
-                 '("ql alexandria" "ql split-sequence")))
+                 '("(:qlot-version \"2.0\")" "(:overrides" "  (\"alexandria\")" "  (\"split-sequence\"))")))
       (ok (equal (file-names (merge-pathnames "shared/" tmp)) '("deps"))))))

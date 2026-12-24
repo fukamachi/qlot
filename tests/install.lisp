@@ -4,6 +4,8 @@
   (:import-from #:qlot/install
                 #:install-qlfile
                 #:update-qlfile)
+  (:import-from #:qlot/migrate
+                #:migrate-qlfile)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
   (:import-from #:qlot/utils/ql
@@ -76,6 +78,9 @@
 
       (let ((data (parse-distinfo-file (merge-pathnames "dists/fukamachi-quri/distinfo.txt" qlhome))))
         (ok (equal (aget data "version") "ultralisp-20190904101505")))
+
+      ;; Updating takes a qlfile in sections.
+      (migrate-qlfile qlfile)
 
       (update-qlfile qlfile
                      :quicklisp-home qlhome

@@ -3,14 +3,20 @@
   (:import-from #:qlot/line
                 #:parse-qlfile-line)
   (:import-from #:qlot/sectioned
-                #:sectioned-qlfile-p
+                #:blank-qlfile-p
+                #:check-not-old-qlfile
+                #:new-qlfile-content
                 #:source-entry
                 #:put-entry
                 #:remove-entries)
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
+                #:source-initargs
+                #:source-dist
                 #:prepare-source)
+  (:import-from #:qlot/utils/ql
+                #:quicklisp-distinfo-url)
   (:import-from #:qlot/utils/file
                 #:replace-file-content)
   (:import-from #:qlot/logger
@@ -44,19 +50,29 @@ Return the section, the entry and the source, or NIL if there's no definition."
         (when section
           (values section entry source))))))
 
-(defun add-to-sections (words qlfile dev)
+(defun add-project (new-definition qlfile &key dev)
+  "Add NEW-DEFINITION, the words of a line, to QLFILE. A missing or empty QLFILE is created."
+  (check-type new-definition cons)
+  (check-not-old-qlfile qlfile)
   (multiple-value-bind (section entry source)
-      (definition-entry words qlfile)
+      (definition-entry new-definition qlfile)
     (unless section
       (error 'qlot-simple-error
              :format-control "'~{~A~^ ~}' isn't a definition that can be added."
-             :format-arguments (list words)))
+             :format-arguments (list new-definition)))
     (when (and dev (eq section :dists))
       (error 'qlot-simple-error
              :format-control "--dev is for libraries, not for '~{~A~^ ~}'."
-             :format-arguments (list words)))
+             :format-arguments (list new-definition)))
     (multiple-value-bind (content replaced)
-        (put-entry qlfile section entry source :dev dev)
+        (let ((new (and (blank-qlfile-p qlfile)
+                        (new-qlfile-content))))
+          ;; A new qlfile keeps its (:quicklisp ...) also when Quicklisp is given by its URL.
+          (when (and new
+                     (typep source 'source-dist)
+                     (equal (source-identifier source) (quicklisp-distinfo-url)))
+            (setf entry (list :quicklisp (getf (source-initargs source) :%version))))
+          (put-entry qlfile section entry source :dev dev :content new))
       (let ((name (or (source-project-name source)
                       (source-identifier source))))
         (if replaced
@@ -64,73 +80,15 @@ Return the section, the entry and the source, or NIL if there's no definition."
             (message "Add '~A' to '~A'." name qlfile)))
       (replace-file-content qlfile content))))
 
-(defun add-to-lines (new-definition qlfile)
-  (let* ((new-line (format nil "~{~A~^ ~}" new-definition))
-         (new-source (parse-definition new-line qlfile))
-         (lines (and (uiop:file-exists-p qlfile)
-                     (uiop:read-file-lines qlfile)))
-         (content
-           (with-output-to-string (out)
-             (let ((replaced nil))
-               (prepare-source new-source)
-               (loop for line in lines
-                     for source = (ignore-errors (parse-qlfile-line line))
-                     do (format out "~A~%"
-                                (if (and source
-                                         (progn
-                                           (prepare-source source)
-                                           (equal (source-project-name new-source)
-                                                  (source-project-name source))))
-                                    (progn
-                                      (setf replaced t)
-                                      (message "Update '~A' to '~A' in '~A'."
-                                               (source-identifier new-source)
-                                               new-line
-                                               qlfile)
-                                      new-line)
-                                    line)))
-               (unless replaced
-                 (message "Add '~A' to '~A'." new-line qlfile)
-                 (format out "~A~%" new-line))))))
-    (replace-file-content qlfile content)))
-
-(defun add-project (new-definition qlfile &key dev)
-  (check-type new-definition cons)
-  (cond
-    ((and (uiop:file-exists-p qlfile)
-          (sectioned-qlfile-p qlfile))
-     (add-to-sections new-definition qlfile dev))
-    (dev
-     (error 'qlot-simple-error
-            :format-control "--dev needs a qlfile written in sections, which '~A' isn't."
-            :format-arguments (list qlfile)))
-    (t
-     (add-to-lines new-definition qlfile))))
-
-(defun remove-from-lines (targets qlfile)
-  "Return the content of QLFILE without the lines of TARGETS, and the names of those removed."
-  (let* ((lines (uiop:read-file-lines qlfile))
-         (removed-projects '())
-         (content
-           (with-output-to-string (out)
-             (dolist (line lines)
-               (let ((source (ignore-errors (parse-qlfile-line line))))
-                 (if (and source
-                          (progn
-                            (prepare-source source)
-                            (find (source-project-name source) targets
-                                  :test 'equal)))
-                     (push (source-project-name source) removed-projects)
-                     (format out "~A~%" line)))))))
-    (values content (nreverse removed-projects))))
-
 (defun remove-project (targets qlfile)
   (check-type targets cons)
   (assert (every #'stringp targets))
+  (check-not-old-qlfile qlfile)
   (multiple-value-bind (content removed-projects)
-      (if (sectioned-qlfile-p qlfile)
-          (remove-entries qlfile targets)
-          (remove-from-lines targets qlfile))
+      ;; An empty file has nothing to remove.
+      (if (blank-qlfile-p qlfile)
+          (values nil '())
+          (remove-entries qlfile targets))
     (dolist (name removed-projects)
       (message "Remove '~A'." name))
     (let ((not-found (set-difference targets removed-projects

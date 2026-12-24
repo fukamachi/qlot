@@ -6,7 +6,7 @@
                 #:trim-comment
                 #:comment-text)
   (:import-from #:qlot/parser
-                #:parse-qlfile)
+                #:parse-qlfile-lines)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
                 #:check-content
@@ -202,8 +202,10 @@
            :format-control "'~A' is already written in sections."
            :format-arguments (list qlfile)))
   ;; Refuse what the old form itself refuses.
-  (parse-qlfile qlfile)
-  (let ((content (uiop:read-file-string qlfile :external-format :utf-8)))
+  (parse-qlfile-lines qlfile)
+  ;; Only a file of comments gets here with a BOM.
+  (let ((content (string-left-trim (list (code-char #xFEFF))
+                                   (uiop:read-file-string qlfile :external-format :utf-8))))
     (multiple-value-bind (definitions head tail)
         (read-definitions content qlfile)
       (refuse-renamed-quicklisp definitions qlfile)

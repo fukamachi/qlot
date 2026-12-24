@@ -45,6 +45,7 @@ Note that `qlot` called inside `qlot-next exec` is the released one.
 * [Tutorial](#tutorial)
 * [Shared Dependency Cache](#shared-dependency-cache)
 * [qlfile syntax](#qlfile-syntax)
+  * [Migrating an old qlfile](#migrating-an-old-qlfile)
 * [Priorities of distributions](#priorities-of-distributions)
 * [Working with SLIME](#working-with-slime)
   * [Lem](#lem)
@@ -265,10 +266,10 @@ $ git commit -m 'Start using Qlot.'
 
 ### Adding a new dependency
 
-To use a library from Quicklisp, add it to `:depends-on` in your `.asd` file and run `qlot install`. It needs no line in `qlfile`. Use `qlot add` for a library from another source, or to choose its version:
+To use a library from Quicklisp, add it to `:depends-on` in your `.asd` file and run `qlot install`. It needs no entry in `qlfile`. Use `qlot add` for a library from another source, or to choose its version:
 
 ```
-$ qlot add <library name>              # Add a line for a Quicklisp library to qlfile
+$ qlot add <library name>              # Add an entry for a Quicklisp library to qlfile
 $ qlot add <library name> --upstream   # Add an upstream version of a Quicklisp library
 $ qlot add <username/repository>       # Add a new library from a GitHub repository
 ```
@@ -315,17 +316,17 @@ $ qlot update mito sxql
 
 ### add
 
-`qlot add` will add a line to `qlfile` and invoke `qlot install` internally. It replaces an existing line if a library with the same name already exists.
+`qlot add` will add an entry to `qlfile` and invoke `qlot install` internally. It replaces an existing entry if a library with the same name already exists. A missing or empty `qlfile` is created.
 
-Its arguments are same as the qlfile syntax.
+It takes a source, a name and the arguments of the source, as in `qlot add git datafly https://github.com/fukamachi/datafly.git`. The source can be left out for Quicklisp and GitHub. With `--dev`, the library goes into `:dev-dependencies`.
 
 ```
-$ qlot add mito                                # ql mito
-$ qlot add mito --latest                       # ql mito :latest
-$ qlot add mito --upstream                     # ql mito :upstream
-$ qlot add fukamachi/datafly                   # github datafly fukamachi/datafly
-$ qlot add fukamachi/datafly --branch stable   # github datafly fukamachi/datafly :branch stable
-$ qlot add ultralisp egao1980-cl-idna          # ultralisp egao1980-cl-idna
+$ qlot add mito                                # ("mito")
+$ qlot add mito --upstream                     # ("mito" :ql :upstream)
+$ qlot add fukamachi/datafly                   # ("datafly" :github "fukamachi/datafly")
+$ qlot add fukamachi/datafly --branch stable   # ("datafly" :github "fukamachi/datafly" :branch "stable")
+$ qlot add ultralisp egao1980-cl-idna          # ("egao1980-cl-idna" :ultralisp :latest)
+$ qlot add --dev fukamachi/rove                # into :dev-dependencies
 ```
 
 ### remove
@@ -336,6 +337,10 @@ $ qlot add ultralisp egao1980-cl-idna          # ultralisp egao1980-cl-idna
 $ qlot remove mito
 $ qlot remove mito datafly   # can specify multiple names
 ```
+
+### migrate
+
+`qlot migrate` rewrites a `qlfile` of the old form into sections. See [Migrating an old qlfile](#migrating-an-old-qlfile).
 
 ### exec
 
@@ -407,164 +412,119 @@ Qlot stops with an error when the MD5 of a downloaded archive is not the one lis
 
 ## `qlfile` syntax
 
-"qlfile" is a collection of Quicklisp dist declarations. Each line of that represents a dist.
+"qlfile" starts with the version of its format, followed by sections:
 
-```
-<source> <project name> [arg1, arg2..]
-```
-
-Currently, `<source>` must be one of `dist`, `ql`, `ql-dist`, `ultralisp`, `http`, `git`, `github`, `local` or `asdf`.
-
-### ql
-
-```
-ql <project name> <version>
-ql <project name>
-```
-
-`ql` source will download libraries from Quicklisp official dist.
-
-If you want to use Clack in Quicklisp dist of January 13, 2014, qlfile would be like this.
-
-```
-ql clack 2014-01-13
+```common-lisp
+(:qlot-version "2.0")
+(:overrides
+  ("mito" :ql :upstream)
+  ("dexador" :github "fukamachi/dexador" :tag "v0.9.0"))
+(:dev-dependencies
+  ("rove"))
+(:dists
+  (:quicklisp :latest)
+  (:dist "ultralisp" "https://dist.ultralisp.org/"))
 ```
 
-If `:latest` is specified for the version, the latest Quicklisp dist version will be used.
+* `:overrides` lists the libraries whose source or version you choose.
+* `:dev-dependencies` lists the libraries used while developing. They are written and installed the same way, and a name can't be in both sections.
+* `:dists` lists the distributions, and the version of ASDF.
 
-If `:upstream` is specified, Qlot downloads the latest code from the upstream git repository.
+Every section is optional. Comments start with `;`. `qlot init` creates a `qlfile` with `(:quicklisp :latest)` in `:dists`.
 
-### ultralisp
+### Libraries
 
-```
-ultralisp <project name> <version>
-ultralisp <project name>
-```
+An entry of `:overrides` or `:dev-dependencies` is the project name followed by where it comes from.
 
-`ultralisp` is same as `ql` except downloading from Ultralisp.
+#### Quicklisp
 
-### http
-
-```
-http <project name> <url> [<file md5>]
-```
-
-`http` source will download a tarball.
-
-```
-http yason http://netzhansa.com/yason.tar.gz
+```common-lisp
+("clack")                      ; from the Quicklisp dist
+("clack" :ql "2014-01-13")     ; from the Quicklisp dist of that day
+("clack" :ql :latest)          ; from the latest Quicklisp dist
+("clack" :ql :upstream)        ; the latest code of the upstream git repository
 ```
 
-### git
+#### Ultralisp
 
-```
-git <project name> <repos url>
-git <project name> <repos url> :ref <commit ref>
-git <project name> <repos url> :branch <branch name>
-git <project name> <repos url> :tag <tag name>
+```common-lisp
+("egao1980-cl-idna" :ultralisp :latest)   ; or a version string
 ```
 
-`git` source will download libraries from a public git repository.
+#### git
 
+```common-lisp
+("clack" :git "https://github.com/fukamachi/clack.git")
+("clack" :git "https://github.com/fukamachi/clack.git" :branch "develop")
+("datafly" :git "https://github.com/fukamachi/datafly.git" :tag "v0.7.4")
+("cl-dbi" :git "https://github.com/fukamachi/cl-dbi.git" :ref "54928984e5756e92ba298aae51de8b95a6b0cf4b")
 ```
-git clack https://github.com/fukamachi/clack.git
-```
-
-You can also specify `:ref`, `:branch` or `:tag`.
-
-```
-git clack https://github.com/fukamachi/clack.git :branch develop
-git datafly https://github.com/fukamachi/datafly.git :tag v0.7.4
-git cl-dbi https://github.com/fukamachi/cl-dbi.git :ref 54928984e5756e92ba298aae51de8b95a6b0cf4b
-```
-
-#### Retrieving from private repository
 
 Qlot doesn't authenticate itself, but retrieving from private repository can be done via git's SSH key authentication. This means, if the current user can `git clone`, Qlot also would be possible to do it.
 
-```
-git myapp git@github.com:somewrite-adtech/myapp
-```
-
-### github
-
-```
-github <username/repository>
-github <username/repository> :ref <commit ref>
-github <username/repository> :branch <branch name>
-github <username/repository> :tag <tag name>
+```common-lisp
+("myapp" :git "git@github.com:somewrite-adtech/myapp")
 ```
 
-`github` source is similar to `git`, but it is specifically for GitHub. As it uses GitHub API and tarballs GitHub serves, it doesn't require "git" command.
+#### GitHub
 
+```common-lisp
+("datafly" :github "fukamachi/datafly")
+("datafly" :github "fukamachi/datafly" :branch "develop")
 ```
-github fukamachi/datafly
-github fukamachi/datafly :branch develop
-```
+
+`:github` also takes `:tag` and `:ref`. It is similar to `:git`, but it uses GitHub API and tarballs GitHub serves, so it doesn't require "git" command.
 
 GitHub API may return 401 Forbidden when exceeding the rate limit ([API docs](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api?apiVersion=2022-11-28)). It happens often because unauthenticated users can only make 60 requests per hour.
 
 Setting an environment variable `GITHUB_TOKEN` to use a custom token raises it to 5,000 requests per hour.
 
-### local
+#### http
 
+```common-lisp
+("yason" :http "http://netzhansa.com/yason.tar.gz")   ; :md5 "..." checks the file
 ```
-local <project name> <directory path>
+
+#### Local directory
+
+```common-lisp
+("rove" :path "~/Programs/lib/rove")
 ```
 
 Add a directory to the ASDF's source registry.
 
-```
-local rove ~/Programs/lib/rove
-```
+#### A library of another dist
 
-### asdf (Experimental)
-
-```
-asdf <version>
+```common-lisp
+("clack" :ql-dist "quicklisp")   ; :version "..." chooses the version
 ```
 
-Use a newer version of ASDF.
+`:ql-dist` takes a specific library from a dist. The name must be `"quicklisp"` or the one in the distinfo of a dist in `:dists`.
 
-```
-asdf 3.3.7.1
-```
+### Dists
 
-### dist
-
-```
-dist <distribution URL> [<dist version>]
-```
-
-`dist` allows to use a custom Quicklisp dist, like Ultralisp.
-
-```
-dist http://beta.quicklisp.org/dist/quicklisp.txt
-dist http://dist.ultralisp.org/
+```common-lisp
+(:dists
+  (:quicklisp "2014-01-13")                        ; or (:quicklisp :latest)
+  (:dist "ultralisp" "https://dist.ultralisp.org/")  ; a version string can follow
+  (:asdf "3.3.7.1"))                               ; a newer version of ASDF (Experimental)
 ```
 
-### ql-dist
+### Migrating an old qlfile
+
+Before Qlot 2.0, a `qlfile` was written in lines, like `git clack https://github.com/fukamachi/clack.git`. To rewrite it into sections:
 
 ```
-ql-dist <dist name> <project name> [<version>]
+$ qlot migrate
 ```
 
-`ql-dist` source will download a specific library from a custom Quicklisp distribution declared elsewhere in the qlfile with `dist`.
+It keeps the comments and doesn't change `qlfile.lock`.
 
-This is useful when you have multiple distributions and a project is available from more than one. By default, the bottom distribution in the qlfile takes priority (see [Priorities of distributions](#priorities-of-distributions)). `ql-dist` allows you to explicitly specify which distribution a particular project should come from, overriding the default priority.
-
-```
-dist http://dist.ultralisp.org/
-ql-dist quicklisp clack
-```
-
-In this example, ultralisp is added as a distribution (and would normally take priority over the implicit quicklisp dist). However, `ql-dist quicklisp clack` explicitly specifies that clack should come from quicklisp instead.
-
-The `<dist name>` must match the name in the distinfo of a `dist` source declared in the same qlfile. If no matching distribution is found, Qlot will signal an error.
+Until then, `install`, `exec`, `bundle`, `check` and `outdated` work with the old file, while `add`, `remove`, `update` and `init --dist` stop without changing anything. A file holding only comments is refused by all of them; `qlot migrate` rewrites it too.
 
 ## Priorities of distributions
 
-If multiple distributions provide the same library, lower ones would take priority over higher ones.
+If multiple distributions provide the same library, lower ones in `:dists` would take priority over higher ones, and Quicklisp comes before all the others. The entries of `:overrides` and `:dev-dependencies` win over every dist.
 
 ## Working with SLIME
 

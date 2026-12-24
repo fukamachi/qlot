@@ -43,6 +43,10 @@
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
   (:export #:sectioned-qlfile-p
+           #:blank-qlfile-p
+           #:check-not-old-qlfile
+           #:new-qlfile-content
+           #:write-new-qlfile
            #:read-sectioned-qlfile
            #:check-content
            #:entry-string
@@ -111,6 +115,34 @@
          (pos (skip-blank content start :line-comments '(#\; #\#))))
     (and (< pos (length content))
          (char= (char content pos) #\())))
+
+;;
+;; New files, and old ones
+
+(defun new-qlfile-content ()
+  "Return the text of a qlfile with nothing added yet."
+  (format nil "(:qlot-version ~S)~%(:dists~%  (:quicklisp :latest))~%" *format-version*))
+
+(defun write-new-qlfile (file)
+  (with-open-file (out file :direction :output)
+    (write-string (new-qlfile-content) out)))
+
+(defun blank-qlfile-p (file)
+  "Whether there's no FILE, or nothing but blanks in it."
+  (or (not (uiop:file-exists-p file))
+      ;; Latin-1 never fails to decode. The bytes of a BOM are dropped first.
+      (let* ((content (uiop:read-file-string file :external-format :iso-8859-1))
+             (bom (map 'string #'code-char '(#xEF #xBB #xBF)))
+             (start (if (starts-with bom content) (length bom) 0)))
+        (every #'whitespacep (subseq content start)))))
+
+(defun check-not-old-qlfile (file)
+  "Signal an error if FILE is written in lines, so that it's not edited."
+  (unless (or (blank-qlfile-p file)
+              (sectioned-qlfile-p file))
+    (error 'qlot-simple-error
+           :format-control "'~A' is written in lines. Run `qlot migrate` to rewrite it into sections, and try again."
+           :format-arguments (list file))))
 
 ;;
 ;; Text which may be broken
@@ -1112,11 +1144,12 @@ ANCHOR is the end of the entry before it, or of the section's name."
                        new-content)
             removed)))
 
-(defun put-entry (file section entry source &key dev)
+(defun put-entry (file section entry source &key dev content)
   "Return the text of FILE with ENTRY, the definition of SOURCE, in it, and whether it replaced one.
 SECTION is where a new entry goes. A definition of the same thing is replaced where it is,
-except that with DEV a library entry goes into :dev-dependencies."
-  (let* ((original (read-file-content file))
+except that with DEV a library entry goes into :dev-dependencies.
+CONTENT, if given, is taken as the text of FILE."
+  (let* ((original (or content (read-file-content file)))
          (content (strip-bom original))
          (bom (subseq original 0 (- (length original) (length content))))
          (newline (position #\Newline content))

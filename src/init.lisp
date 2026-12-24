@@ -2,6 +2,8 @@
   (:use #:cl)
   (:import-from #:qlot/add
                 #:add-project)
+  (:import-from #:qlot/sectioned
+                #:write-new-qlfile)
   (:import-from #:qlot/utils/project
                 #:*default-qlfile*)
   (:import-from #:qlot/utils
@@ -48,9 +50,7 @@
          (dist
           (add-project `("dist" ,(dist-url dist)) qlfile))
          ((not qlfile-exists)
-          (with-open-file (out qlfile
-                               :if-does-not-exist :create
-                               :direction :output))))
+          (write-new-qlfile qlfile)))
        ;; Add .qlot/ to .gitignore (if .git/ directory exists)
        (let ((git-dir (merge-pathnames #P".git/" object)))
          (when (uiop:directory-exists-p git-dir)

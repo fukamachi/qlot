@@ -14,6 +14,7 @@
                 #:parse-qlfile-line)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
+                #:blank-qlfile-p
                 #:read-sectioned-qlfile)
   (:import-from #:qlot/source/ql-dist
                 #:resolve-ql-dist-sources)
@@ -21,10 +22,12 @@
                 #:message)
   (:import-from #:qlot/errors
                 #:qlfile-parse-failed
+                #:qlot-simple-error
                 #:duplicate-project)
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
   (:export #:parse-qlfile
+           #:parse-qlfile-lines
            #:parse-qlfile-lock
            #:parse-qlfile-line
            #:trim-comment
@@ -44,11 +47,41 @@
 
 (defun parse-qlfile (file)
   "Return the sources of FILE, written in lines or in sections."
-  (if (sectioned-qlfile-p file)
-      (read-sectioned-qlfile file)
-      (parse-qlfile-lines file)))
+  (cond
+    ((sectioned-qlfile-p file)
+     (read-sectioned-qlfile file))
+    ((parse-qlfile-lines file))
+    ((not (blank-qlfile-p file))
+     (refuse-only-comments file))))
+
+(defun refuse-only-comments (file)
+  "Refuse FILE, written in lines, which holds nothing but comments."
+  (multiple-value-bind (line lineno)
+      (with-open-file (in file)
+        (loop for lineno from 1
+              for line = (read-line in)
+              ;; A BOM isn't a text.
+              unless (string= "" (string-trim (list #\Space #\Tab #\Return (code-char #xFEFF)) line))
+              return (values (string-right-trim '(#\Return) line) lineno)))
+    (error 'qlfile-parse-failed
+           :file file
+           :lineno lineno
+           :line line
+           :error (make-condition
+                   'qlot-simple-error
+                   :format-control "This qlfile holds only comments. Write `(:qlot-version \"2.0\")` as a new line above this one, or run `qlot migrate`."))))
+
+(defun drop-bom (line)
+  "Return LINE without its BOM if nothing but a comment follows it."
+  (if (and (plusp (length line))
+           (char= (char line 0) (code-char #xFEFF))
+           (string= "" (string-trim '(#\Space #\Tab #\Return)
+                                    (trim-comment (subseq line 1)))))
+      ""
+      line))
 
 (defun parse-qlfile-lines (file)
+  "Return the sources of FILE, written in lines."
   (with-open-file (in file)
     (loop with seen = '()
           for lineno from 1
@@ -61,7 +94,7 @@
                                                  :lineno lineno
                                                  :line line
                                                  :error e))))
-                         (parse-qlfile-line line))
+                         (parse-qlfile-line (if (= lineno 1) (drop-bom line) line)))
           when source
           collect
              (let ((previous (find source seen :key #'first :test #'same-project-p)))

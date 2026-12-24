@@ -433,9 +433,11 @@
           (original-no-cache (uiop:getenv "QLOT_NO_CACHE"))
           (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY")))
       (with-open-file (out (merge-pathnames "qlfile" tmp) :direction :output)
-        (format out "dist quicklisp ~A~%" *offline-quicklisp*)
+        (format out "(:qlot-version \"2.0\")~%(:dists~%  (:dist \"quicklisp\" ~S))~%"
+                (princ-to-string *offline-quicklisp*))
         (when (equal command "remove")
-          (format out "git foo ~A~%git bar ~A~%" foo (make-git-project tmp "bar"))))
+          (format out "(:overrides~%  (\"foo\" :git ~S)~%  (\"bar\" :git ~S))~%"
+                  foo (make-git-project tmp "bar"))))
       (unwind-protect
            (let ((*cache-directory* default-directory)
                  (*cache-enabled* t)

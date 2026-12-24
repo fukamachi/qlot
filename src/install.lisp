@@ -14,6 +14,9 @@
                 #:source-project-name
                 #:source-version
                 #:source-install-url)
+  (:import-from #:qlot/sectioned
+                #:check-not-old-qlfile
+                #:write-new-qlfile)
   (:import-from #:qlot/parser
                 #:read-qlfile-for-install)
   (:import-from #:qlot/server
@@ -347,9 +350,7 @@ Should be called after Quicklisp is loaded."
     (restart-case
         (error 'qlfile-not-found :path qlfile)
       (create-qlfile ()
-        (with-open-file (out qlfile
-                             :if-does-not-exist :create
-                             :direction :output)))))
+        (write-new-qlfile qlfile))))
 
   (let* ((project-root (uiop:pathname-directory-pathname qlfile))
          (quicklisp-home (if quicklisp-home
@@ -385,6 +386,8 @@ Should be called after Quicklisp is loaded."
                                   concurrency)
   (unless (uiop:file-exists-p qlfile)
     (error 'qlfile-not-found :path qlfile))
+  ;; Updating rewrites qlfile.lock from qlfile, so it's for sections only.
+  (check-not-old-qlfile qlfile)
 
   (let* ((project-root (uiop:pathname-directory-pathname qlfile))
          (quicklisp-home (if quicklisp-home
