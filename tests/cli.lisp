@@ -15,7 +15,9 @@
   (:import-from #:qlot/install
                 #:apply-qlfile-to-qlhome)
   (:import-from #:qlot/check
-                #:check-project))
+                #:check-project)
+  (:import-from #:qlot/init
+                #:init-project))
 (in-package #:qlot-tests/cli)
 
 (defun make-missing-lock-fixture (dir)
@@ -340,3 +342,30 @@
                      (ok (search (uiop:native-namestring (first logs)) output))
                      (ok (search (format nil "output of ~A" script)
                                  (uiop:read-file-string (first logs)))))))))))
+
+(defun init-gitignore (content)
+  "Run init twice in a git project whose .gitignore holds CONTENT (NIL: no file)
+   and return the .gitignore after each run."
+  (with-tmp-directory (tmp)
+    (ensure-directories-exist (merge-pathnames ".git/" tmp))
+    (let ((gitignore (merge-pathnames ".gitignore" tmp)))
+      (when content
+        (with-open-file (out gitignore :direction :output)
+          (write-string content out)))
+      (loop repeat 2
+            do (init-project tmp)
+            collect (uiop:read-file-string gitignore)))))
+
+(deftest init-adds-qlot-directory-to-gitignore-once
+  (loop for (before after) in '((nil "/.qlot/~%")
+                                ("" "/.qlot/~%")
+                                ("*.fasl~%" "*.fasl~%/.qlot/~%")
+                                ("*.fasl" "*.fasl~%/.qlot/~%")
+                                (".qlot/~%" ".qlot/~%")
+                                ("/.qlot/~%" "/.qlot/~%")
+                                ("/.qlot/" "/.qlot/")
+                                ("/.qlot/~C~%" "/.qlot/~C~%"))
+        do (testing (format nil "~S" before)
+             (let ((expected (format nil after #\Return)))
+               (ok (equal (init-gitignore (and before (format nil before #\Return)))
+                          (list expected expected)))))))
