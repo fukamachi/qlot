@@ -1204,6 +1204,23 @@
       (ok (equal "1" (test-file-content root "VERSION")))
       (ok (initialize-cache-at root) "a second run uses the cleared cache"))))
 
+#-win32
+(deftest test-initialize-cache-removes-only-symlinked-cache-directory
+  (dolist (name '("sources" "metadata" "releases"))
+    (testing name
+      (with-tmp-directory (tmp)
+        (let* ((tmp (uiop:ensure-directory-pathname tmp))
+               (root (merge-pathnames "cache/" tmp))
+               (target (merge-pathnames "target/" tmp))
+               (link (merge-pathnames name root)))
+          (write-test-file root "VERSION" "0")
+          (write-test-file target "a/b/keep.txt" "keep")
+          (make-symlink target link)
+          (ok (initialize-cache-at root))
+          (ng (qlot/cache:symlink-p link) "the link is removed")
+          (ok (equal "keep" (test-file-content target "a/b/keep.txt")))
+          (ok (equal "1" (test-file-content root "VERSION"))))))))
+
 
 #+(and sbcl (not win32))
 (defmacro with-stubbed-function ((name lambda) &body body)

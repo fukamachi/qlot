@@ -138,8 +138,11 @@
   (dolist (directory (list (metadata-directory)
                            (sources-directory)
                            (releases-directory)))
-    (when (uiop:directory-exists-p directory)
-      (uiop:delete-directory-tree directory :validate t))))
+    (cond
+      ((symlink-p directory)
+       (remove-path directory))
+      ((uiop:directory-exists-p directory)
+       (uiop:delete-directory-tree directory :validate t)))))
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
