@@ -12,8 +12,13 @@
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-version)
+  (:import-from #:qlot/cli
+                #:qlot-command)
   (:import-from #:qlot/install
                 #:apply-qlfile-to-qlhome)
+  (:import-from #:qlot/cache
+                #:*cache-directory*
+                #:*cache-enabled*)
   (:import-from #:qlot/check
                 #:check-project)
   (:import-from #:qlot/init
@@ -369,3 +374,96 @@
              (let ((expected (format nil after #\Return)))
                (ok (equal (init-gitignore (and before (format nil before #\Return)))
                           (list expected expected)))))))
+
+(defun make-git-project (directory name)
+  "Create a git repository with a system NAME and return its path."
+  (let ((repository (merge-pathnames (format nil "repos/~A/" name) directory)))
+    (ensure-directories-exist repository)
+    (with-open-file (out (merge-pathnames (format nil "~A.asd" name) repository)
+                         :direction :output)
+      (format out "(defsystem ~S)~%" name))
+    (dolist (args '(("init" "--quiet")
+                    ("add" ".")
+                    ("-c" "user.name=test" "-c" "user.email=test@localhost"
+                     "-c" "commit.gpgsign=false" "commit" "--quiet" "-m" "init")))
+      (uiop:run-program (list* "git" "-C" (uiop:native-namestring repository) args)))
+    (uiop:native-namestring repository)))
+
+(defparameter *offline-quicklisp* "http://example.invalid/quicklisp.txt")
+
+(defun install-empty-quicklisp-dist (project)
+  "Install an empty \"quicklisp\" dist, which every qlfile includes, in PROJECT
+   and lock it, to keep the installation away from the network."
+  (flet ((put (name &rest lines)
+           (let ((file (merge-pathnames name project)))
+             (ensure-directories-exist file)
+             (with-open-file (out file :direction :output)
+               (format out "~{~A~%~}" lines)))))
+    (put ".qlot/setup.lisp")
+    (put ".qlot/dists/quicklisp/distinfo.txt"
+         "name: quicklisp"
+         "version: 2000-01-01"
+         (format nil "distinfo-subscription-url: ~A" *offline-quicklisp*)
+         "release-index-url: http://example.invalid/releases.txt"
+         "system-index-url: http://example.invalid/systems.txt")
+    (put ".qlot/dists/quicklisp/releases.txt" "#")
+    (put ".qlot/dists/quicklisp/systems.txt" "#")
+    (put "qlfile.lock"
+         "(\"quicklisp\" ."
+         " (:class qlot/source/dist:source-dist"
+         (format nil "  :initargs (:distribution ~S :%version :latest)" *offline-quicklisp*)
+         "  :version \"2000-01-01\"))")))
+
+(defun set-env (name value)
+  "Set the environment variable NAME to VALUE, or unset it when VALUE is NIL."
+  (cond
+    (value (setf (uiop:getenv name) value))
+    (t #+sbcl (uiop:symbol-call '#:sb-posix '#:unsetenv name)
+       #-sbcl (setf (uiop:getenv name) ""))))
+
+(defun caches-written-by (command &key no-cache cache-directory)
+  "Run `qlot add' or `qlot remove' with only the given cache variables set, and
+   return which cache directories its installation wrote to. The installed
+   projects are local git repositories, so that no network is needed."
+  (with-tmp-directory (tmp)
+    (install-empty-quicklisp-dist tmp)
+    (let ((foo (make-git-project tmp "foo"))
+          (default-directory (merge-pathnames "default-cache/" tmp))
+          (custom-directory (merge-pathnames "custom-cache/" tmp))
+          (original-no-cache (uiop:getenv "QLOT_NO_CACHE"))
+          (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY")))
+      (with-open-file (out (merge-pathnames "qlfile" tmp) :direction :output)
+        (format out "dist quicklisp ~A~%" *offline-quicklisp*)
+        (when (equal command "remove")
+          (format out "git foo ~A~%git bar ~A~%" foo (make-git-project tmp "bar"))))
+      (unwind-protect
+           (let ((*cache-directory* default-directory)
+                 (*cache-enabled* t)
+                 (*default-pathname-defaults* tmp)
+                 (qlot/logger:*logger-message-stream* (make-broadcast-stream)))
+             (set-env "QLOT_NO_CACHE" (and no-cache "1"))
+             (set-env "QLOT_CACHE_DIRECTORY"
+                      (and cache-directory
+                           (uiop:native-namestring custom-directory)))
+             (apply #'qlot-command
+                    command
+                    (if (equal command "add")
+                        (list "git" "foo" foo)
+                        (list "bar")))
+             (flet ((written (directory)
+                      (not (null (uiop:directory-exists-p directory)))))
+               (list :installed (written (merge-pathnames ".qlot/dists/foo/" tmp))
+                     :default (written default-directory)
+                     :custom (written custom-directory))))
+        (set-env "QLOT_NO_CACHE" original-no-cache)
+        (set-env "QLOT_CACHE_DIRECTORY" original-directory)))))
+
+#-win32
+(deftest add-and-remove-honor-the-cache-settings
+  (dolist (command '("add" "remove"))
+    (testing (format nil "qlot ~A with QLOT_NO_CACHE" command)
+      (ok (equal (caches-written-by command :no-cache t)
+                 '(:installed t :default nil :custom nil))))
+    (testing (format nil "qlot ~A with QLOT_CACHE_DIRECTORY" command)
+      (ok (equal (caches-written-by command :cache-directory t)
+                 '(:installed t :default nil :custom t))))))

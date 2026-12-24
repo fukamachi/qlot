@@ -581,6 +581,9 @@ OPTIONS:
                              (if qlfile.bak
                                  (uiop:copy-file qlfile.bak qlfile)
                                  (uiop:delete-file-if-exists qlfile)))))
+            (when (or (uiop:getenv "QLOT_NO_CACHE")
+                      (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+              (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
             (uiop:symbol-call '#:qlot/install '#:install-project *default-pathname-defaults*
                               :install-deps nil)))))))
 
@@ -639,6 +642,9 @@ OPTIONS:
                                  (lambda (e)
                                    (declare (ignore e))
                                    (uiop:copy-file qlfile.bak qlfile))))
+                  (when (or (uiop:getenv "QLOT_NO_CACHE")
+                            (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+                    (uiop:symbol-call '#:qlot/cache '#:initialize-cache))
                   (uiop:symbol-call '#:qlot/install '#:install-project
                                     *default-pathname-defaults*
                                     :install-deps nil))))))))))
