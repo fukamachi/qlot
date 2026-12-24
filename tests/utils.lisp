@@ -7,6 +7,15 @@
   (:import-from #:qlot/source/git
                 #:source-git-ref)
   (:import-from #:qlot/distify/git)
+  (:import-from #:qlot/source/local
+                #:source-local)
+  (:import-from #:qlot/color
+                #:*enable-color*
+                #:color-text)
+  (:import-from #:qlot/logger)
+  (:import-from #:qlot/progress)
+  (:import-from #:qlot/cli)
+  (:import-from #:qlot/utils/qlot)
   (:import-from #:qlot/utils/git
                 #:git-ref)
   (:import-from #:qlot/utils/tmp
@@ -117,3 +126,73 @@
                 (error (e)
                   (search "No git references named" (princ-to-string e))))
               (format nil "~{~S ~S~} does not exist" args)))))))
+
+(defmacro output-of (&body body)
+  "Everything BODY prints through the logger, standard or error output."
+  `(with-output-to-string (out)
+     (let ((*standard-output* out)
+           (*error-output* out)
+           (*enable-color* nil))
+       ,@body)))
+
+(deftest tilde-in-message-tests
+  (ok (equal (let ((*enable-color* nil))
+               (color-text :red "~/x ~A ~"))
+             "~/x ~A ~")
+      "text without arguments is not a format control")
+  (ok (equal (let ((*enable-color* nil))
+               (color-text :red "~A~%" "~/x"))
+             (format nil "~~/x~%"))
+      "a control with arguments is still formatted")
+  (ok (search "Directory '~/x' does not exist."
+              (output-of (qlot/logger:warn-message "Directory '~A' does not exist." "~/x")))
+      "logger warning")
+  (ok (search "~/x" (output-of (let ((qlot/logger:*enable-whisper* t))
+                                 (qlot/logger:whisper "Loading '~A'..." "~/x"))))
+      "whisper")
+  (ok (search "Downloading ~/x"
+              (output-of (qlot/progress:print-progress
+                          (qlot/progress:make-line "app") "Downloading ~/x" *standard-output*)))
+      "progress line"))
+
+(deftest tilde-in-missing-local-directory-tests
+  (with-tmp-directory (dir)
+    (let ((source (make-instance 'source-local
+                                 :project-name "app"
+                                 :path (concatenate 'string (uiop:native-namestring dir) "~/x"))))
+      (ok (search "~/x"
+                  (output-of
+                    (qlot/utils/qlot:dump-source-registry-conf
+                     (make-broadcast-stream) (list source))))))))
+
+(defun qlot-command-output (&rest argv)
+  "Everything `qlot ARGV...` prints, without ending this process."
+  (let ((quit (fdefinition 'uiop:quit)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'uiop:quit)
+                 (lambda (&rest args)
+                   (throw 'quit args)))
+           (output-of
+             (catch 'quit
+               (apply #'qlot/cli:qlot-command argv))))
+      (setf (fdefinition 'uiop:quit) quit))))
+
+;; "~~" is a valid directive: text used as a format control loses one "~".
+(deftest tilde-in-cli-message-tests
+  (ok (search "~~/x" (qlot-command-output "~~/x"))
+      "error message for an unknown command")
+  (ok (search "add ~~/x" (qlot-command-output "install" "~~/x"))
+      "the suggestion for an unknown argument")
+  (with-tmp-directory (dir)
+    (ensure-directories-exist (merge-pathnames ".qlot/" dir))
+    (flet ((write-file (name content)
+             (with-open-file (out (merge-pathnames name dir)
+                                  :direction :output)
+               (write-line content out))))
+      (write-file "qlfile" "git a~~b https://example.invalid/a.git")
+      (write-file "qlfile.lock" "")
+      (write-file ".qlot/setup.lisp" ""))
+    (let ((*default-pathname-defaults* *default-pathname-defaults*))
+      (ok (search "a~~b" (qlot-command-output "check" "--dir" (uiop:native-namestring dir)))
+          "the list of missing projects"))))
