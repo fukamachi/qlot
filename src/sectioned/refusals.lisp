@@ -152,51 +152,6 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (:sharp (setf pos (line-end content pos)))
           (t (setf pos end)))))))
 
-(defun missing-quote (line)
-  "Return the position in LINE, which has a quote too few, to put one at."
-  (flet ((opening-like-p (i)
-           (or (= i 0) (find (char line (1- i)) '(#\Space #\Tab #\())))
-         (closing-like-p (i)
-           (or (= (1+ i) (length line))
-               (find (char line (1+ i)) '(#\Space #\Tab #\) #\;))))
-         (token-end (i)
-           ;; A value can hold spaces: it ends where the next key, string or ')' is.
-           (let ((end (loop for j from (1+ i) below (length line)
-                            when (or (find (char line j) '(#\) #\;))
-                                     (and (whitespacep (char line j))
-                                          (< (1+ j) (length line))
-                                          (find (char line (1+ j)) '(#\: #\"))))
-                            return j)))
-             (or end (length line))))
-         (token-start (i)
-           (let* ((before (position-if (lambda (char) (find char '(#\( #\")))
-                                       line :end i :from-end t))
-                  (start (if before (1+ before) 0))
-                  ;; A URL has a ':' too: a key has a blank or START before it.
-                  (key (loop for j from (1- i) downto start
-                             when (and (char= (char line j) #\:)
-                                       (or (= j start) (whitespacep (char line (1- j)))))
-                             return j))
-                  (space (and key (position-if #'whitespacep line :start key :end i))))
-             (or (position-if-not #'whitespacep line :start (if space space start))
-                 i))))
-    (let ((open nil))
-      (loop for i from 0 below (length line)
-            do (case (char line i)
-                 (#\\ (incf i))
-                 (#\; (unless open (loop-finish)))
-                 (#\" (cond
-                        (open
-                         (when (and (not (closing-like-p i)) (opening-like-p i))
-                           (return-from missing-quote (token-end open)))
-                         (setf open nil))
-                        ((and (not (opening-like-p i)) (closing-like-p i))
-                         (return-from missing-quote (token-start i)))
-                        (t (setf open i))))))
-      (if open
-          (token-end open)
-          (length line)))))
-
 (defun list-end (content start)
   "Return the position after the ')' closing the list at START, or NIL if there's none."
   (let ((depth 0)
@@ -264,14 +219,9 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
   ;; A missing quote makes what's read after it wrong, so it's what gets refused.
   (let ((quote-pos (broken-quote (reader-content reader))))
     (when quote-pos
-      (let* ((lineno (line-number reader quote-pos))
-             (line (line-at reader lineno))
-             (pos (missing-quote line)))
-        (signal-refusal reader lineno "A string is not closed. Write `~A` instead."
-                        (list (line-to-write (concatenate 'string
-                                                          (subseq line 0 pos)
-                                                          "\""
-                                                          (subseq line pos))))))))
+      (signal-refusal reader (line-number reader quote-pos)
+                      "A string is not closed. Write the missing `\"` on this line."
+                      '())))
   (signal-refusal reader lineno control args))
 
 (defun refuse-at (reader pos control &rest args)
