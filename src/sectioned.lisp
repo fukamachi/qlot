@@ -231,28 +231,46 @@
           (token-end open)
           (length line)))))
 
-(defun entry-around (line pos)
-  "Return the part of LINE which holds the entry with the character at POS."
-  (let ((opens '()))
-    (loop for i from 0 below pos
-          do (case (char line i)
-               (#\\ (incf i))
-               (#\" (setf i (1- (or (string-end line i) (length line)))))
-               (#\( (push i opens))
-               (#\) (pop opens))))
-    (let* ((start (or (first opens)
-                      (position-if-not #'whitespacep line)
-                      0))
-           (end (loop with depth = 0
-                      for i from start below (length line)
-                      do (case (char line i)
-                           (#\\ (incf i))
-                           (#\" (setf i (1- (or (string-end line i) (length line)))))
-                           (#\; (return i))
-                           (#\( (incf depth))
-                           (#\) (when (<= (decf depth) 0)
-                                  (return (1+ i))))))))
-      (string-trim *whitespaces* (subseq line start end)))))
+(defun list-end (content start)
+  "Return the position after the ')' closing the list at START, or NIL if there's none."
+  (loop with depth = 0
+        with i = start
+        while (< i (length content))
+        do (let ((comment-end (block-comment-end content i)))
+             (if comment-end
+                 (setf i comment-end)
+                 (case (char content i)
+                   (#\\ (incf i 2))
+                   (#\" (setf i (or (string-end content i) (length content))))
+                   (#\; (setf i (or (position #\Newline content :start i) (length content))))
+                   (#\( (incf depth) (incf i))
+                   (#\) (incf i)
+                        (when (= (decf depth) 0)
+                          (return i)))
+                   (t (incf i)))))))
+
+(defun comment-start (line)
+  "Return the position of the old comment in LINE, outside of strings, or NIL."
+  (loop for i from 0 below (length line)
+        do (let ((comment-end (block-comment-end line i)))
+             (if comment-end
+                 (setf i (1- comment-end))
+                 (case (char line i)
+                   (#\\ (incf i))
+                   (#\" (setf i (1- (or (string-end line i) (length line)))))
+                   (#\; (return nil))
+                   ;; The '#' of '|#' ends a block comment opened on a line above.
+                   (#\# (when (and (comment-sharp-p line i)
+                                   (not (and (< 0 i) (char= (char line (1- i)) #\|))))
+                          (return i))))))))
+
+(defun line-to-write (line)
+  "Return LINE to be written as it is: without the indentation, and with an old comment made a ';;' one."
+  (let ((sharp (comment-start line)))
+    (string-trim *whitespaces*
+                 (if sharp
+                     (concatenate 'string (subseq line 0 sharp) (comment-text (subseq line sharp)))
+                     line))))
 
 ;;
 ;; Refusals
@@ -296,11 +314,10 @@
              (line (line-at reader lineno))
              (pos (missing-quote line)))
         (signal-refusal reader lineno "A string is not closed. Write `~A` instead."
-                        (list (entry-around (concatenate 'string
-                                                         (subseq line 0 pos)
-                                                         "\""
-                                                         (subseq line pos))
-                                            pos))))))
+                        (list (line-to-write (concatenate 'string
+                                                          (subseq line 0 pos)
+                                                          "\""
+                                                          (subseq line pos))))))))
   (signal-refusal reader lineno control args))
 
 (defun refuse-at (reader pos control &rest args)
@@ -315,12 +332,22 @@
         "instead"
         (format nil "instead of the entry on lines ~A to ~A" first-line last-line))))
 
+(defun lines-with (reader start end text)
+  "Return TEXT with what's before START and after END on their lines, so that it can replace those lines.
+The ')'s which closed the section there are kept."
+  (let ((content (reader-content reader)))
+    (line-to-write
+     (concatenate 'string
+                  (subseq content (line-start content start) start)
+                  text
+                  (subseq content end (position #\Newline content :start end))))))
+
 (defun refuse-span (reader start end text control &rest args)
   "Refuse what's between START and END, telling to write TEXT in its place."
   (refuse reader (line-number reader start)
           "~? Write `~A` ~A."
           control args
-          text
+          (lines-with reader start end text)
           (lines-replaced reader start end)))
 
 (defun refuse-extra (reader start written control &rest args)
@@ -429,12 +456,43 @@
 (defun source-key (pairs)
   (car (find-if (lambda (pair) (member (car pair) *source-keys*)) pairs)))
 
+(defun one-edit-p (a b)
+  "Whether one character added, removed or changed makes A into B."
+  (let ((m (mismatch a b)))
+    (and m
+         (let ((rest-a (- (length a) m))
+               (rest-b (- (length b) m)))
+           (or (and (= rest-a (1+ rest-b)) (string= a b :start1 (1+ m) :start2 m))
+               (and (= rest-b (1+ rest-a)) (string= a b :start1 m :start2 (1+ m)))
+               (and (= rest-a rest-b) (string= a b :start1 (1+ m) :start2 (1+ m))))))))
+
+(defun key-string (key)
+  "Return KEY as it's written in a qlfile."
+  (let ((*package* (find-package '#:qlot/sectioned/symbols)))
+    (write-to-string key :case :downcase)))
+
+(defun correct-keys (pairs keys)
+  "Name after one of KEYS each unknown key of PAIRS which is one edit away from it.
+A key written right wins over a mistyped one."
+  (loop for (key . value) in pairs
+        for meant = (and (not (member key (known-keys)))
+                         (find-if (lambda (candidate)
+                                    (and (not (assoc candidate pairs))
+                                         (one-edit-p (key-string key) (key-string candidate))))
+                                  keys))
+        collect (cons (or meant key) value)))
+
 (defun entry-suggestion (entry)
   "Return the library ENTRY without what's wrong in it."
   (let* ((name (and (consp entry) (first entry)))
-         (pairs (and (proper-list-p* entry)
-                     (entry-pairs (rest entry))))
-         (source-key (source-key pairs)))
+         (written (and (proper-list-p* entry)
+                       (entry-pairs (rest entry))))
+         ;; The source key first: which other keys the entry takes depends on it.
+         (sourced (if (source-key written)
+                      written
+                      (correct-keys written *source-keys*)))
+         (source-key (source-key sourced))
+         (pairs (correct-keys sourced (allowed-options source-key))))
     (entry-string
      (cons (cond
              ((text-p name) name)
@@ -463,8 +521,7 @@
               unless (member key (known-keys))
               do (refuse-entry (entry-suggestion entry)
                                "Unknown key ~A; a newer Qlot may be needed."
-                               (let ((*package* (find-package '#:qlot/sectioned/symbols)))
-                                 (write-to-string key :case :downcase))))
+                               (key-string key)))
         (unless (and (every (lambda (pair)
                               (and (or (eq (car pair) source-key)
                                        (member (car pair) options))
@@ -579,16 +636,6 @@
             "A list or comment starting here is not closed. Write `~A` as a new line at the end of the file."
             closer)))
 
-(defun comment-start (line)
-  "Return the position of the old comment in LINE, outside of strings, or NIL."
-  (loop for i from 0 below (length line)
-        do (case (char line i)
-             (#\\ (incf i))
-             (#\" (setf i (1- (or (string-end line i) (length line)))))
-             (#\; (return nil))
-             (#\# (when (comment-sharp-p line i)
-                    (return i))))))
-
 (defun read-datum (reader pos &key (start pos) (template "(\"NAME\")"))
   "Read a datum at POS. Return it and the position after it.
 START is where the list holding it opens. TEMPLATE is what to write if it can't be read."
@@ -610,7 +657,13 @@ START is where the list holding it opens. TEMPLATE is what to write if it can't 
               (refuse reader lineno "Comments start with ';', not '#'. Write `~A` instead of `~A`."
                       (comment-text (subseq line sharp))
                       (subseq line sharp))
-              (refuse reader lineno "~A~%Write `~A` in place of the entry." e template)))))))
+              (refuse reader lineno "~A~%Write `~A` in place of the entry." e
+                      (let* ((content (reader-content reader))
+                             (end (and (char= (char content pos) #\()
+                                       (list-end content pos))))
+                        (if end
+                            (lines-with reader pos end template)
+                            template)))))))))
 
 (defun check-closed (reader pos list)
   "Refuse LIST, read at POS, if a list in it starts a line: a ')' is missing before that one.
@@ -671,10 +724,12 @@ A list written in place of the whole of LIST would delete what follows the missi
          (line (string-trim *whitespaces* (subseq content pos end)))
          (definition (string-right-trim *whitespaces* (trim-comment line)))
          ;; A ')' closing the section is not a part of the entry.
-         (body (string-right-trim (cons #\) *whitespaces*) definition))
-         (closes (find #\) definition :start (length body))))
-    (flet ((refuse-line (text control)
-             (refuse-span reader pos end text control)))
+         (body (string-right-trim (cons #\) *whitespaces*) definition)))
+    (flet ((refuse-line (text control &optional (end end))
+             (refuse-span reader pos end text control))
+           ;; Outside of any section, a ')' closes nothing.
+           (entry-end ()
+             (+ pos (length (if section body definition)))))
       (cond
         ((starts-with "#|" line)
          (refuse-unclosed reader pos))
@@ -685,32 +740,35 @@ A list written in place of the whole of LIST would delete what follows the missi
               (< 2 (length body))
               (= 2 (count #\" body))
               (char= #\" (char body 0) (char body (1- (length body)))))
-         (refuse-line (format nil "(~A)" body) "An entry is a list.")))
+         (refuse-line (format nil "(~A)" body) "An entry is a list." (entry-end))))
       (multiple-value-bind (target entry)
           (let ((source (ignore-errors
                           (parse-qlfile-line (substitute #\Space #\Tab body)))))
             (and source (source-entry source)))
         (unless entry
           (refuse-line (entry-template section)
-                       "Not an entry, and a line of the old syntax can't be made into one."))
+                       "Not an entry, and a line of the old syntax can't be made into one."
+                       (entry-end)))
         (let* ((entry (entry-string entry))
                (inside (if (eq section :dists)
                            (eq target :dists)
                            (and section (eq target :overrides))))
                (tail (subseq line (length (trim-comment line))))
-               (text (format nil "~A~@[ ~A~]"
-                             (if inside
-                                 entry
-                                 (format nil "(~(~S~) ~A)" target entry))
-                             ;; A comment after a ')' stays where it is.
-                             (and (not closes)
-                                  (string/= tail "")
-                                  (comment-text tail)))))
+               (text (if inside
+                         entry
+                         (format nil "(~(~S~) ~A)" target entry))))
           (if (or inside (not section))
-              (refuse-line text "This is a line of the old syntax.")
+              (refuse-line text "This is a line of the old syntax." (entry-end))
               (refuse reader (line-number reader pos)
                       "This is a line of the old syntax, which doesn't belong to ~(~S~). Write `~A` outside of ~(~S~) and delete the old line's text."
-                      section text section)))))))
+                      section
+                      ;; A comment after a ')' stays where it is.
+                      (format nil "~A~@[ ~A~]"
+                              text
+                              (and (not (find #\) definition :start (length body)))
+                                   (string/= tail "")
+                                   (comment-text tail)))
+                      section)))))))
 
 (defun read-section (reader name start pos)
   "Read the entries of the section NAME from POS.

@@ -444,11 +444,13 @@ An entry of `:overrides` or `:dev-dependencies` is the project name followed by 
 #### Quicklisp
 
 ```common-lisp
-("clack")                      ; from the Quicklisp dist
+("clack")                      ; from the latest Quicklisp dist, the same as the third line
 ("clack" :ql "2014-01-13")     ; from the Quicklisp dist of that day
 ("clack" :ql :latest)          ; from the latest Quicklisp dist
 ("clack" :ql :upstream)        ; the latest code of the upstream git repository
 ```
+
+A library you only depend on needs no entry. Write `("name")` when you want the latest Quicklisp release of it in place of what you'd get without an entry: a dist in `:dists` provides it too, or your Quicklisp dist is an older one, chosen in `:dists` or kept in `qlfile.lock`.
 
 #### Ultralisp
 
@@ -529,7 +531,7 @@ Until then, `install`, `exec`, `bundle`, `check` and `outdated` work with the ol
 
 ## Priorities of distributions
 
-If multiple distributions provide the same library, lower ones in `:dists` would take priority over higher ones, and Quicklisp comes before all the others. The entries of `:overrides` and `:dev-dependencies` win over every dist.
+When several distributions in `:dists` provide the same library, the one listed lowest is used. Quicklisp is the exception: it has the lowest priority wherever it is listed, so any other dist that provides the library wins over it. An entry of `:overrides` or `:dev-dependencies` wins over every dist in `:dists`.
 
 ## Working with SLIME
 
