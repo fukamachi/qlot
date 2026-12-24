@@ -880,10 +880,16 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                                  (lines "ql a" "git b")
                                  (lines "ql a" "github a o/a")
                                  (lines "dist file:///tmp/d.txt")
-                                 ;; Quicklisp from elsewhere can't be written as (:quicklisp ...)
-                                 (lines "dist quicklisp https://example.com/mirror.txt")
+                                 ;; A dist which only its distinfo names quicklisp
                                  (lines "dist https://example.com/quicklisp.txt")
-                                 (lines "ql :all :latest :distribution https://example.com/q.txt"))
+                                 ;; Sections would fetch it over https
+                                 (lines "ql :all :latest :distribution http://example.com/q.txt")
+                                 ;; Quicklisp twice
+                                 (lines "ql :all" "dist quicklisp https://example.com/q.txt")
+                                 (lines "dist quicklisp https://example.com/q.txt"
+                                        "dist quicklisp https://example.com/r.txt")
+                                 (lines "dist myql https://beta.quicklisp.org/dist/quicklisp.txt"
+                                        "ql :all 2020-01-01 :distribution https://example.com/q.txt"))
             do (multiple-value-bind (new failed warnings lock-bytes)
                    (migrate content :lock lock)
                  (declare (ignore warnings))
@@ -929,6 +935,54 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
               (new (migrate content)))
           (ok (equal (lock-after tmp new) before) content)
           (ok (equal (lock-after tmp new) before) "again"))))))
+
+(deftest migrate-other-quicklisp
+  (with-distinfo
+    (loop for (line entry) in '(("dist quicklisp https://example.com/q.txt"
+                                 "(:dist \"quicklisp\" \"https://example.com/q.txt\")")
+                                ("dist quicklisp http://example.com/q.txt 2019-01-01"
+                                 "(:dist \"quicklisp\" \"https://example.com/q.txt\" \"2019-01-01\")")
+                                ("ql :all :latest :distribution https://example.com/q.txt"
+                                 "(:dist \"quicklisp\" \"https://example.com/q.txt\")")
+                                ("ql :all 2020-01-01 :distribution https://example.com/q.txt"
+                                 "(:dist \"quicklisp\" \"https://example.com/q.txt\" \"2020-01-01\")"))
+          do (with-tmp-directory (tmp)
+               (let* ((old (lines "ql a" line "ql-dist quicklisp b"))
+                      (before (lock-after tmp old)))
+                 (multiple-value-bind (new failed warnings) (migrate old)
+                   (ok (not failed) line)
+                   ;; Quicklisp comes before the other dists, and it had priority over 'ql a'
+                   (ok (= 1 (length warnings)) line)
+                   (ok (equal new (lines "(:qlot-version \"2.0\")"
+                                         "(:overrides" "  (\"a\")" "  (\"b\" :ql-dist \"quicklisp\"))"
+                                         "(:dists" (format nil "  ~A)" entry)))
+                       new)
+                   (ok (equal (lock-after tmp new) before) line)))))))
+
+(deftest migrate-bare-quicklisp
+  (with-distinfo
+    (loop for (line written) in '(("dist https://example.com/quicklisp.txt"
+                                   "dist quicklisp https://example.com/quicklisp.txt")
+                                  ("dist http://example.com/quicklisp.txt 2019-01-01 # why"
+                                   "dist quicklisp https://example.com/quicklisp.txt 2019-01-01"))
+          do (let ((old (lines "ql a" line)))
+               (with-tmp-directory (tmp)
+                 (let ((file (merge-pathnames "qlfile" tmp)))
+                   (write-file file old)
+                   (let ((message (handler-case
+                                      (uiop:with-current-directory (tmp)
+                                        (let ((*default-pathname-defaults* tmp))
+                                          (qlot/cli::qlot-command-migrate '())
+                                          nil))
+                                    (qlot-error (e) (princ-to-string e)))))
+                     (ok (and message (search "line 2" message)) message)
+                     (ok (and message (search "beside the default Quicklisp" message)) message)
+                     (ok (equal (suggestion message) written) message)
+                     (ok (equal (uiop:read-file-string file) old) "left as it was"))))
+               ;; The line to write is taken
+               (multiple-value-bind (new failed) (migrate (lines "ql a" written))
+                 (declare (ignore new))
+                 (ok (not failed) written))))))
 
 (deftest lock-order
   (with-distinfo

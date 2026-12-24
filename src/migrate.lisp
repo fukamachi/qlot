@@ -16,6 +16,7 @@
                 #:source-project-name
                 #:source-initargs
                 #:source-dist
+                #:source-distribution
                 #:source-asdf
                 #:source-local
                 #:prepare-source)
@@ -57,11 +58,22 @@
         ((equal (source-identifier source) (https-of (quicklisp-distinfo-url)))
          (setf entry (list :quicklisp (getf (source-initargs source) :%version))))
         (t
-         ;; A dist given only by its URL gets its name from there.
-         (prepare-source source)
-         (when (equal (source-project-name source) "quicklisp")
-           (error 'qlot-simple-error
-                  :format-control "Quicklisp from another URL can't be written in sections. Use 'ql :all <version>'.")))))
+         (let ((named (source-project-name source)))
+           ;; A dist given only by its URL gets its name from there.
+           (prepare-source source)
+           (when (equal (source-project-name source) "quicklisp")
+             (cond
+               ;; The old form installs the default Quicklisp beside such a dist, and locks both.
+               ((not named)
+                (let ((version (getf (source-initargs source) :%version)))
+                  (error 'qlot-simple-error
+                         :format-control "This dist names itself quicklisp. It is installed beside the default Quicklisp, and sections hold only one of the two. Write `dist quicklisp ~A~@[ ~A~]` instead to use only this one."
+                         :format-arguments (list (source-identifier source)
+                                                 (and (stringp version) version)))))
+               ;; 'ql :all' keeps an http URL, while sections read it as https.
+               ((string/= (source-distribution source) (source-identifier source))
+                (error 'qlot-simple-error
+                       :format-control "Sections can't fetch a dist over http. Write an https URL."))))))))
     ;; Never write what can't be read back.
     (check-content qlfile (format nil "(:qlot-version \"2.0\")~%(~(~S~) ~A)"
                                   section (entry-string entry)))
@@ -113,12 +125,29 @@
         (values '() (append head (nreverse pending)) '()))))
 
 (defun quicklisp-p (definition)
-  (eq (first (item-entry definition)) :quicklisp))
+  "Whether DEFINITION is the Quicklisp dist, from its own URL or from another."
+  (destructuring-bind (type &optional name &rest more) (item-entry definition)
+    (declare (ignore more))
+    (or (eq type :quicklisp)
+        (and (eq type :dist)
+             (equal name "quicklisp")))))
 
 (defun library-p (definition)
   "Whether DEFINITION is a library that dists compete with."
   (not (typep (item-source definition)
               '(or source-dist source-asdf source-local))))
+
+;; The sections' reader would take two Quicklisps from different URLs.
+(defun refuse-second-quicklisp (definitions qlfile)
+  (let ((second (second (remove-if-not #'quicklisp-p definitions))))
+    (when second
+      (error 'qlfile-parse-failed
+             :file qlfile
+             :lineno (item-lineno second)
+             :line (item-line second)
+             :error (make-condition
+                     'qlot-simple-error
+                     :format-control "Quicklisp is named twice. Keep one of the two.")))))
 
 ;; Sections give Quicklisp no other name, and qlfile.lock is read by the names in it.
 (defun refuse-renamed-quicklisp (definitions qlfile)
@@ -208,6 +237,7 @@
                                    (uiop:read-file-string qlfile :external-format :utf-8))))
     (multiple-value-bind (definitions head tail)
         (read-definitions content qlfile)
+      (refuse-second-quicklisp definitions qlfile)
       (refuse-renamed-quicklisp definitions qlfile)
       (let ((new-content
               (format nil (if (find #\Return content)
