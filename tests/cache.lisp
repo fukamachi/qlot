@@ -28,6 +28,9 @@
   ;; For the tests which install a qlfile.
   (:import-from #:qlot/http)
   (:import-from #:qlot/install)
+  (:import-from #:qlot/install/quicklisp
+                #:install-quicklisp
+                #:install-local-init-files)
   (:import-from #:qlot/utils/ql)
   (:import-from #:qlot/utils/qlot))
 (in-package #:qlot-tests/cache)
@@ -485,16 +488,16 @@
 
 (deftest test-strip-trailing-slash
   (testing "strip-trailing-slash removes trailing slash"
-    (ok (equal "/path/to/dir" (qlot/cache::strip-trailing-slash "/path/to/dir/"))
+    (ok (equal "/path/to/dir" (qlot/local-init/cache-core::strip-trailing-slash "/path/to/dir/"))
         "Should remove trailing slash"))
   (testing "strip-trailing-slash leaves paths without trailing slash unchanged"
-    (ok (equal "/path/to/file" (qlot/cache::strip-trailing-slash "/path/to/file"))
+    (ok (equal "/path/to/file" (qlot/local-init/cache-core::strip-trailing-slash "/path/to/file"))
         "Should leave path without trailing slash unchanged"))
   (testing "strip-trailing-slash handles single slash"
-    (ok (equal "/" (qlot/cache::strip-trailing-slash "/"))
+    (ok (equal "/" (qlot/local-init/cache-core::strip-trailing-slash "/"))
         "Should not remove single slash"))
   (testing "strip-trailing-slash handles pathnames"
-    (ok (equal "/path/to/dir" (qlot/cache::strip-trailing-slash #P"/path/to/dir/"))
+    (ok (equal "/path/to/dir" (qlot/local-init/cache-core::strip-trailing-slash #P"/path/to/dir/"))
         "Should handle pathname objects")))
 
 ;;; ==========================================================================
@@ -790,7 +793,7 @@
                            :if-does-not-exist :create)
           (write-line "(defun foo () 42)" s))
         ;; Copy
-        (qlot/cache::copy-directory-tree source-dir dest-dir)
+        (qlot/local-init/cache-core::copy-directory-tree source-dir dest-dir)
         ;; Verify
         (ok (uiop:directory-exists-p dest-dir)
             "Destination directory should exist")
@@ -823,7 +826,7 @@
                            :if-does-not-exist :create)
           (write-line "level2" s))
         ;; Copy
-        (qlot/cache::copy-directory-tree source-dir dest-dir)
+        (qlot/local-init/cache-core::copy-directory-tree source-dir dest-dir)
         ;; Verify
         (ok (uiop:file-exists-p (merge-pathnames "root.txt" dest-dir))
             "Root file should be copied")
@@ -842,7 +845,7 @@
       (let ((source-dir (merge-pathnames "source/" tmp))
             (dest-dir (merge-pathnames "dest/" tmp)))
         (ensure-directories-exist source-dir)
-        (qlot/cache::copy-directory-tree source-dir dest-dir)
+        (qlot/local-init/cache-core::copy-directory-tree source-dir dest-dir)
         (ok (uiop:directory-exists-p dest-dir)
             "Empty destination directory should be created")))))
 
@@ -867,7 +870,7 @@
           (write-line "# Test Project" s))
         ;; Directly use copy-directory-tree (the fallback mechanism)
         ;; This verifies that when symlink fails, copy provides equivalent access
-        (qlot/cache::copy-directory-tree target link)
+        (qlot/local-init/cache-core::copy-directory-tree target link)
         ;; Verify the directory exists and contains expected files
         (ok (uiop:directory-exists-p link)
             "Copied directory should exist")
@@ -908,7 +911,7 @@
                            :if-does-not-exist :create)
           (write-line "(deftest test-1)" s))
         ;; Use copy-directory-tree directly (the fallback mechanism)
-        (qlot/cache::copy-directory-tree target link)
+        (qlot/local-init/cache-core::copy-directory-tree target link)
         ;; Verify complete structure is preserved
         (ok (uiop:file-exists-p (merge-pathnames "package.lisp" link))
             "Root package.lisp should be copied")
@@ -1293,8 +1296,8 @@
 (deftest test-save-errors-are-warnings
   (testing "system call error from the lock"
     (with-git-dist (source dist-path)
-      (with-stubbed-function (qlot/cache::acquire-lock #'syscall-failure)
-        (with-stubbed-function (qlot/cache::release-lock (constantly nil))
+      (with-stubbed-function (qlot/local-init/cache-core::acquire-lock #'syscall-failure)
+        (with-stubbed-function (qlot/local-init/cache-core::release-lock (constantly nil))
           (ok (save-and-collect-warnings source dist-path))))
       (ok (project-has-library-p dist-path))))
   (testing "stream and storage errors"
@@ -1333,7 +1336,7 @@
                      (if cross-device
                          ;; The original can't be removed from a read-only
                          ;; directory, so only the copy is checked.
-                         (qlot/cache::copy-directory-tree
+                         (qlot/local-init/cache-core::copy-directory-tree
                           (merge-pathnames "mylib-abc123/" software) cached)
                          (save-to-cache source dist-path)))
                    (when cross-device
@@ -1495,7 +1498,9 @@ keeps an earlier definition from hiding a call ahead of its defun."
 
 #+sbcl
 (deftest test-definitions-precede-callers
-  (loop for (file package) in '(("src/cache.lisp" "qlot/cache")
+  (loop for (file package) in '(("local-init/qlot-20-cache-core.lisp"
+                                 "qlot/local-init/cache-core")
+                                ("src/cache.lisp" "qlot/cache")
                                 ("local-init/qlot-30-cache.lisp" "qlot/local-init/cache"))
         do (testing file
              (ok (notany (lambda (message)
@@ -1534,3 +1539,167 @@ keeps an earlier definition from hiding a call ahead of its defun."
              (ok (equal given *cache-directory*))
              (ng (uiop:directory-exists-p other)))
         (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original ""))))))
+
+(defun local-init-file (name)
+  (asdf:system-relative-pathname :qlot (format nil "local-init/~A" name)))
+
+#+(and sbcl (not win32))
+(defun run-fresh-lisp (root &rest forms)
+  "Evaluate FORMS, strings, in an SBCL which has only ASDF, with the cache in ROOT/cache/.
+Return its output, and as the second value whether it succeeded."
+  (let ((script (merge-pathnames "fresh.lisp" root)))
+    (apply #'write-test-lines script "(require :asdf)" forms)
+    (multiple-value-bind (output error-output code)
+        (uiop:run-program
+         (list "env" "-u" "QLOT_NO_CACHE"
+               (format nil "XDG_CACHE_HOME=~Axdg/" (uiop:native-namestring root))
+               (format nil "QLOT_CACHE_DIRECTORY=~Acache/" (uiop:native-namestring root))
+               (uiop:native-namestring sb-ext:*runtime-pathname*)
+               "--noinform" "--no-sysinit" "--no-userinit" "--non-interactive"
+               "--load" (uiop:native-namestring script))
+         :output :string :error-output :output :ignore-error-status t)
+      (declare (ignore error-output))
+      (values output (zerop code)))))
+
+(defparameter *use-release-cache-form*
+  "(let* ((root (uiop:pathname-directory-pathname *load-truename*))
+          (project (merge-pathnames \"project/\" root))
+          (other (merge-pathnames \"other/\" root))
+          (asd (merge-pathnames \"lib-1/lib.asd\" project))
+          (key '(\"example.org/dist\" \"lib\" \"md5\")))
+     (flet ((cached-p () (apply 'qlot/local-init/cache::release-cache-exists-p key)))
+       (ensure-directories-exist asd)
+       (with-open-file (out asd :direction :output) (write-string \"lib\" out))
+       (assert (not (cached-p)))
+       ;; The second save finds the release in the cache.
+       (dotimes (i 2)
+         (qlot/local-init/cache::save-release-to-cache
+          \"example.org/dist\" \"lib\" \"md5\" project \"lib-1\")
+         (assert (cached-p)))
+       (qlot/local-init/cache::restore-release-from-cache
+        \"example.org/dist\" \"lib\" \"md5\" other \"lib-1\")
+       (assert (uiop:subpathp (truename (merge-pathnames \"lib-1/lib.asd\" other))
+                              (truename (merge-pathnames \"cache/releases/\" root))))
+       (assert (equal \"lib\" (uiop:read-file-string asd)))))")
+
+#+(and sbcl (not win32))
+(deftest test-local-init-without-qlot
+  (loop for (name . forms) in
+        '(("Quicklisp loads all files in order"
+           "(load (merge-pathnames \"home/setup.lisp\" *load-truename*))")
+          ("only the cache file"
+           "(load (merge-pathnames \"home/local-init/qlot-30-cache.lisp\" *load-truename*))")
+          ("over the cache file of an earlier Qlot"
+           "(defpackage #:qlot/local-init/cache (:use #:cl))"
+           "(dolist (name '(#:split-path #:symlink-p #:copy-directory #:stage-directory
+                            #:with-package-functions #:release-cache-exists-p))
+              (setf (fdefinition (intern (string name) '#:qlot/local-init/cache))
+                    (lambda (&rest args) (error \"Called ~S ~S\" name args))))"
+           "(handler-bind ((warning #'muffle-warning))
+              (load (merge-pathnames \"home/local-init/qlot-30-cache.lisp\" *load-truename*)))"))
+        do (testing name
+             (with-tmp-directory (root)
+               (install-quicklisp (merge-pathnames "home/" root))
+               (multiple-value-bind (output success)
+                   (apply #'run-fresh-lisp root
+                          (append forms
+                                  (list "(assert (not (find-package '#:qlot/cache)))"
+                                        "(assert (notany (lambda (name) (uiop:string-prefix-p \"qlot\" name))
+                                                         (asdf:already-loaded-systems)))"
+                                        *use-release-cache-form*)))
+                 (ok success (if success "saved and restored" output)))))))
+
+#+(and sbcl (not win32))
+(deftest test-cache-core-loaded-by-qlot-and-local-init
+  (let ((project "(load (merge-pathnames \"home/setup.lisp\" *load-truename*))")
+        (qlot (format nil "(progn (push ~S asdf:*central-registry*)
+                             (asdf:load-system \"qlot/local-init/cache-core\" :force t))"
+                      (asdf:system-source-directory :qlot)))
+        ;; Every function of the core, so that no name of one is needed here
+        (snapshot "(defvar cl-user::*core*
+                     (let ((package (find-package '#:qlot/local-init/cache-core))
+                           (functions '()))
+                       (do-symbols (symbol package functions)
+                         (when (and (eq (symbol-package symbol) package)
+                                    (fboundp symbol)
+                                    (not (macro-function symbol)))
+                           (push (cons symbol (fdefinition symbol)) functions)))))")
+        (report "(format t \"~&kept: ~S of ~:[no~;some~] functions~%\"
+                         (every (lambda (entry) (eq (cdr entry) (fdefinition (car entry)))) cl-user::*core*)
+                         cl-user::*core*)"))
+    (loop for (name forms expected) in
+          `(("local-init after qlot keeps qlot's definitions"
+             (,qlot ,snapshot ,project) "T")
+            ("qlot after local-init has its own definitions"
+             (,project ,snapshot ,qlot) "NIL"))
+          do (testing name
+               (with-tmp-directory (root)
+                 (install-quicklisp (merge-pathnames "home/" root))
+                 (multiple-value-bind (output success)
+                     (apply #'run-fresh-lisp root (append forms (list report)))
+                   (ok success (if success "loaded" output))
+                   (ok (search (format nil "kept: ~A of some functions" expected) output))
+                   (let ((redefined (search "redefining QLOT/" output)))
+                     (ng redefined (if redefined output "no redefinition warnings")))))))))
+
+(defun load-local-init-cache ()
+  (handler-bind ((warning #'muffle-warning))
+    (load (local-init-file "qlot-30-cache.lisp"))))
+
+(defun call-with-cache-of (package directory name &rest args)
+  "Call the function NAME of PACKAGE with its cache enabled in DIRECTORY."
+  (flet ((in (name) (uiop:find-symbol* name package)))
+    (progv (list (in '#:*cache-directory*) (in '#:*cache-enabled*))
+        (list directory t)
+      (apply (in name) args))))
+
+(deftest test-release-cache-is-shared-with-local-init
+  (load-local-init-cache)
+  (loop for (saver restorer) in '((#:qlot/cache #:qlot/local-init/cache)
+                                  (#:qlot/local-init/cache #:qlot/cache))
+        do (dolist (url '("example.org/dist" "example.org/./a/../dist"))
+             (testing (format nil "~A saved by ~A" url saver)
+               (with-tmp-directory (root)
+                 (let ((cache (merge-pathnames "cache/" root))
+                       (project (merge-pathnames "project/" root))
+                       (other (merge-pathnames "other/" root))
+                       (key (list url "lib" "md5")))
+                   (write-test-file project "lib-1/lib.asd" "lib")
+                   (ng (apply #'call-with-cache-of restorer cache '#:release-cache-exists-p key))
+                   (apply #'call-with-cache-of saver cache '#:save-release-to-cache
+                          (append key (list project "lib-1")))
+                   (ok (equal (apply #'call-with-cache-of saver cache '#:release-cache-path key)
+                              (apply #'call-with-cache-of restorer cache '#:release-cache-path key)))
+                   (ok (apply #'call-with-cache-of restorer cache '#:release-cache-exists-p key))
+                   (apply #'call-with-cache-of restorer cache '#:restore-release-from-cache
+                          (append key (list other "lib-1")))
+                   (ok (equal "lib" (test-file-content other "lib-1/lib.asd")))))))))
+
+(deftest test-loading-local-init-keeps-cache-settings
+  (with-tmp-directory (root)
+    (dolist (enabled '(t nil))
+      (let ((*cache-directory* root)
+            (*cache-enabled* enabled))
+        (load-local-init-cache)
+        (ok (equal root *cache-directory*))
+        (ok (eq enabled *cache-enabled*))))))
+
+(deftest test-install-local-init-files-over-earlier-version
+  (with-tmp-directory (root)
+    (flet ((names (directory)
+             (sort (mapcar #'file-namestring (uiop:directory-files directory "*.lisp"))
+                   #'string<)))
+      (let ((installed (merge-pathnames "local-init/" root)))
+        ;; 1.8.8 has these three; the last stands for a file that a version dropped.
+        (dolist (name '("qlot-10-https.lisp" "qlot-30-cache.lisp" "qlot-99-setup.lisp"
+                        "qlot-50-dropped.lisp"))
+          (write-test-file installed name "old"))
+        (dotimes (i 2)
+          (install-local-init-files root)
+          (ok (equal '("qlot-10-https.lisp" "qlot-20-cache-core.lisp"
+                       "qlot-30-cache.lisp" "qlot-99-setup.lisp")
+                     (names installed)))
+          (dolist (name (names installed))
+            (ok (equal (uiop:read-file-string (local-init-file name))
+                       (test-file-content installed name))
+                name)))))))
