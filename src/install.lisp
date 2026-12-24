@@ -40,7 +40,7 @@
                 #:with-quicklisp-home)
   (:import-from #:qlot/utils/qlot
                 #:dump-source-registry-conf
-                #:dump-qlfile-lock)
+                #:write-qlfile-lock)
   (:import-from #:qlot/utils/project
                 #:*qlot-directory*
                 #:*default-qlfile*
@@ -733,10 +733,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                          :if-does-not-exist :create
                          :if-exists :supersede)
       (dump-source-registry-conf out sources))
-    (dump-qlfile-lock (make-pathname :name (file-namestring qlfile)
-                                     :type "lock"
-                                     :defaults qlfile)
-                      sources)
+    (write-qlfile-lock qlfile sources)
 
     (values)))
 

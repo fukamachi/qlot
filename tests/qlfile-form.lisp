@@ -15,7 +15,8 @@
                 #:source-git-remote-url
                 #:source-ql-upstream)
   (:import-from #:qlot/utils/qlot
-                #:dump-qlfile-lock)
+                #:dump-qlfile-lock
+                #:write-qlfile-lock)
   (:import-from #:qlot/errors
                 #:qlot-error
                 #:qlot-warning)
@@ -737,3 +738,81 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
       ;; A successful one leaves the lock too
       (ok (equalp (nth-value 3 (migrate (lines "ql a") :lock lock))
                   (utf-8 lock))))))
+
+;; What `qlot install` does with qlfile and qlfile.lock, without installing.
+(defun lock-after (dir content)
+  "Put CONTENT into the qlfile of DIR, write its qlfile.lock as install does and return the lock's text."
+  (let ((file (merge-pathnames "qlfile" dir)))
+    (write-file file content)
+    (let ((sources (read-qlfile-for-install file :silent t)))
+      (dolist (source sources)
+        ;; Writing the lock would otherwise ask Quickdocs for the URL.
+        (when (typep source 'source-ql-upstream)
+          (setf (source-git-remote-url source) "https://example.com/up"))
+        (unless (or (typep source 'qlot/source:source-local)
+                    (slot-boundp source 'qlot/source/base::version))
+          (setf (source-version source)
+                (format nil "~Av1" (source-version-prefix source)))))
+      (let ((*package* (find-package '#:cl-user)))
+        (write-qlfile-lock file sources)))
+    (uiop:read-file-string (merge-pathnames "qlfile.lock" dir))))
+
+(defun locked-names (lock)
+  (with-input-from-string (in lock)
+    (uiop:with-safe-io-syntax ()
+      (mapcar #'first (uiop:slurp-stream-forms in)))))
+
+(deftest lock-kept-over-migrate
+  (with-distinfo
+    (dolist (content (list (lines "ql alexandria" "asdf 3.3.5")
+                           (lines "ql alexandria" "github a o/a" "dist https://example.com/d.txt"
+                                  "local x ../x/")
+                           (lines "ql alexandria" "ql :all 2020-01-01" "ql log4cl")
+                           *old-qlfile*))
+      (with-tmp-directory (tmp)
+        (let ((before (lock-after tmp content))
+              (new (migrate content)))
+          (ok (equal (lock-after tmp new) before) content)
+          (ok (equal (lock-after tmp new) before) "again"))))))
+
+(deftest lock-order
+  (with-distinfo
+    (with-tmp-directory (tmp)
+      (flet ((names (content)
+               (locked-names (lock-after tmp content))))
+        (names (lines "ql a" "ql b" "asdf 3.3.5"))
+        (let ((head (list (sectioned "(:dists" "  (:asdf \"3.3.5\"))" "(:overrides"))))
+          (flet ((sectioned-names (&rest entries)
+                   (names (apply #'lines (append head entries (list ")"))))))
+            (ok (equal (sectioned-names "(\"new\")" "(\"b\")" "(\"a\")")
+                       '("quicklisp" "a" "b" "asdf" "new")))
+            (ok (equal (sectioned-names "(\"new\")" "(\"b\")")
+                       '("quicklisp" "b" "asdf" "new")))
+            ;; A library from another place is still the same entry
+            (ok (equal (sectioned-names "(\"new\")" "(\"b\" :github \"o/b\")")
+                       '("quicklisp" "b" "asdf" "new")))))
+        ;; An old qlfile is written in its own order
+        (ok (equal (names (lines "ql new" "asdf 3.3.5" "ql b"))
+                   '("quicklisp" "new" "asdf" "b")))))
+    ;; A dist and a library of one name keep their own places
+    (with-tmp-directory (tmp)
+      (flet ((lock (&rest body)
+               (lock-after tmp (apply #'sectioned body))))
+        (lock-after tmp (lines "ql d" "dist https://example.com/d.txt"))
+        (let ((lock (lock "(:dists" "  (:dist \"https://example.com/d.txt\"))"
+                          "(:overrides" "  (\"d\"))")))
+          (ok (equal (locked-names lock) '("quicklisp" "d" "d")))
+          (ok (< (search (format nil "source-ql~%") lock) (search "d.txt" lock))))))
+    ;; A lock that can't be read is written over, as `qlot update` does
+    (with-tmp-directory (tmp)
+      (let ((file (merge-pathnames "qlfile" tmp)))
+        (write-file file (sectioned "(:overrides" "  (\"a\"))"))
+        (dolist (broken '("" "((" "a \"b\" (1 . 2)"))
+          (write-file (merge-pathnames "qlfile.lock" tmp) broken)
+          (let ((sources (read-qlfile-for-install file :ignore-lock t :silent t)))
+            (dolist (source sources)
+              (setf (source-version source) "ql-v1"))
+            (write-qlfile-lock file sources))
+          (ok (equal (locked-names (uiop:read-file-string (merge-pathnames "qlfile.lock" tmp)))
+                     '("quicklisp" "a"))
+              broken))))))
