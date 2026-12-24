@@ -237,9 +237,14 @@
          used)
     (unwind-protect
          (progn
+           ;; Clear all before setting any: names differing only in case
+           ;; are one variable on Windows.
            (dolist (name names)
-             (setf (uiop:getenv name)
-                   (or (cdr (assoc name variables :test #'string=)) "")))
+             (setf (uiop:getenv name) ""))
+           (dolist (name names)
+             (let ((value (cdr (assoc name variables :test #'string=))))
+               (when value
+                 (setf (uiop:getenv name) value))))
            (setf (fdefinition 'dex:fetch)
                  (lambda (url file &rest args)
                    (declare (ignore url file))
@@ -266,6 +271,8 @@
   `(call-with-proxy-env ',variables (lambda (,proxy-of) ,@body)))
 
 (deftest https-proxy-tests
+  ;; Windows cannot hold both cases of a name
+  #-(or mswindows win32)
   (with-proxy-env (proxy-of ("https_proxy" . "http://lower:2") ("HTTPS_PROXY" . "http://upper:3"))
     (ok (equal (funcall proxy-of "https://example.com/a") "http://lower:2"))
     (ok (equal (funcall proxy-of "HTTPS://example.com/a") "http://lower:2"))
@@ -291,6 +298,7 @@
     (ok (null (funcall proxy-of "http://127.0.0.1/"))))
   (with-proxy-env (proxy-of ("no_proxy" . "") ("NO_PROXY" . "example.com"))
     (ok (null (funcall proxy-of "http://example.com/"))))
+  #-(or mswindows win32)
   (with-proxy-env (proxy-of ("no_proxy" . "other.test") ("NO_PROXY" . "example.com"))
     (ok (equal (funcall proxy-of "http://example.com/") "http://plain:1")))
   (with-proxy-env (proxy-of ("no_proxy" . ",, .,0.1,::1,dot.test."))
