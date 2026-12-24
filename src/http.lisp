@@ -2,7 +2,7 @@
   (:use #:cl)
   (:shadow #:get)
   (:import-from #:qlot/proxy
-                #:*proxy*)
+                #:proxy-for)
   (:import-from #:qlot/logger
                 #:*debug*)
   (:import-from #:dexador)
@@ -43,7 +43,7 @@
     (apply #'dex:fetch url file
            :if-exists :supersede
            :keep-alive nil
-           :proxy *proxy*
+           :proxy (proxy-for url)
            :verbose *debug*
            (and basic-auth
                 (list :basic-auth basic-auth)))))
@@ -53,7 +53,7 @@
   (with-retry ()
     (apply #'dex:get url
            :keep-alive nil
-           :proxy *proxy*
+           :proxy (proxy-for url)
            :verbose *debug*
            :connect-timeout nil
            :read-timeout 30
