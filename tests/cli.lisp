@@ -16,9 +16,13 @@
                 #:qlot-command)
   (:import-from #:qlot/install
                 #:apply-qlfile-to-qlhome)
+  (:import-from #:qlot/install/quicklisp
+                #:install-quicklisp)
   (:import-from #:qlot/cache
                 #:*cache-directory*
-                #:*cache-enabled*)
+                #:*cache-enabled*
+                #:create-symlink
+                #:symlink-p)
   (:import-from #:qlot/check
                 #:check-project)
   (:import-from #:qlot/init
@@ -678,3 +682,196 @@
       (ok (search "Invalid definition of 'git'" output))
       (ng (search "line NIL" output) output)))
   (ok (search "at line 2:" (install-error-message '("ql clack" "git")))))
+;;; qlot bundle --output
+
+(defun put-file (directory name &rest lines)
+  (let ((file (merge-pathnames name directory)))
+    (with-open-file (out (ensure-directories-exist file)
+                         :direction :output :if-exists :supersede)
+      (format out "~{~A~%~}" lines))
+    file))
+
+(defun directory-contents (directory)
+  "Every file under DIRECTORY with its content, and every subdirectory."
+  (let ((contents '()))
+    (labels ((relative (path) (enough-namestring path directory))
+             (walk (dir)
+               (dolist (file (uiop:directory-files dir))
+                 (push (cons (relative file) (uiop:read-file-string file)) contents))
+               (dolist (subdirectory (uiop:subdirectories dir))
+                 (push (list (relative subdirectory)) contents)
+                 (walk subdirectory))))
+      (walk directory))
+    (sort contents #'string< :key #'car)))
+
+(defun make-bundle-project (root &rest qlfile)
+  "Make a project in ROOT, already installed, that depends on `dep' of an offline dist."
+  (let ((qlot/logger:*logger-message-stream* (make-broadcast-stream)))
+    (install-quicklisp (merge-pathnames ".qlot/" root)))
+  (apply #'put-file root "qlfile" qlfile)
+  (put-file root "app.asd" "(defsystem \"app\" :depends-on (\"dep\"))")
+  (let ((dist (merge-pathnames ".qlot/dists/test/" root)))
+    (put-file dist "distinfo.txt"
+              "name: test"
+              "version: 2026-01-01"
+              "canonical-distinfo-url: http://invalid.invalid/test.txt")
+    (put-file dist "enabled.txt")
+    (put-file dist "releases.txt"
+              "# project url size file-md5 content-sha1 prefix [system-file1..system-fileN]"
+              "dep http://invalid.invalid/dep.tgz 1 md5 sha1 dep-1 dep.asd")
+    (put-file dist "systems.txt"
+              "# project system-file system-name [dependency1..dependencyN]"
+              "dep dep dep")
+    (put-file dist "installed/releases/dep.txt" "dists/test/software/dep-1/")
+    (put-file dist "installed/systems/dep.txt" "dists/test/software/dep-1/dep.asd")
+    (put-file dist "software/dep-1/dep.asd" "(defsystem \"dep\")")))
+
+(defun bundled-p (directory)
+  (and (uiop:file-exists-p (merge-pathnames "setup.lisp" directory))
+       (uiop:file-exists-p (merge-pathnames "system-index.txt" directory))
+       (uiop:file-exists-p (merge-pathnames "software/dep-1/dep.asd" directory))
+       t))
+
+(deftest bundle-refuses-to-replace-what-is-not-a-bundle
+  (with-tmp-directory (root)
+    (make-bundle-project root "local foo ./libs/foo/")
+    (put-file root "libs/foo/foo.asd" "(defsystem \"foo\")")
+    (let ((out (merge-pathnames "out/" root)))
+      (loop for (named . files) in '(("software/" "software/mine.lisp")
+                                     ("software/" "software")
+                                     ("setup.lisp" "setup.lisp")
+                                     ("bundle.lisp" "bundle.lisp")
+                                     ("system-index.txt" "system-index.txt")
+                                     ("bundle-info.sexp" "bundle-info.sexp")
+                                     ("local-projects/asdf/" "local-projects/asdf/mine.lisp")
+                                     ("local-projects/foo" "local-projects/foo/mine.lisp")
+                                     ("local-projects/foo" "local-projects/foo")
+                                     ;; The index is not one of a bundle
+                                     ("software/" "software/mine.lisp" "setup.lisp" "system-index.txt"))
+            do (testing (format nil "~{~A~^, ~}" files)
+                 (dolist (file files)
+                   (put-file out file "mine"))
+                 (let ((before (directory-contents out)))
+                   (multiple-value-bind (status output)
+                       (run-cli root "bundle" "--output" "out")
+                     (ok (eql status -1))
+                     (ok (search named output))
+                     (ok (search "--output" output)))
+                   (ok (equal (directory-contents out) before)))
+                 (uiop:delete-directory-tree out :validate t))))))
+
+(deftest bundle-refuses-before-installing
+  (with-tmp-directory (root)
+    (put-file root "qlfile")
+    (put-file root "setup.lisp" "mine")
+    (let ((before (directory-contents root)))
+      (ok (eql (run-cli root "bundle" "--output" ".") -1))
+      (ok (equal (directory-contents root) before)))))
+
+(deftest bundle-replaces-an-earlier-bundle
+  (with-tmp-directory (root)
+    (make-bundle-project root)
+    (let ((out (merge-pathnames "out/" root)))
+      (testing "a directory with other files, then the bundle in it"
+        (put-file out "README" "mine")
+        (dotimes (i 2)
+          (multiple-value-bind (status output)
+              (run-cli root "bundle" "--output" "out")
+            (ok (null status) output))
+          (ok (bundled-p out)))
+        (ok (uiop:file-exists-p (merge-pathnames "README" out))))
+      (loop for loader in '("setup.lisp" "bundle.lisp")
+            do (testing (format nil "an earlier layout with ~A" loader)
+                 (uiop:delete-directory-tree out :validate t)
+                 (put-file out loader "old")
+                 (put-file out "system-index.txt" "software/old-1/old.asd" "")
+                 (put-file out "software/old-1/old.asd" "(defsystem \"old\")")
+                 (put-file out "local-projects/.keep")
+                 (multiple-value-bind (status output)
+                     (run-cli root "bundle" "--output" "out")
+                   (ok (null status) output))
+                 (ok (bundled-p out))
+                 (ng (uiop:directory-exists-p (merge-pathnames "software/old-1/" out))))))))
+
+(deftest bundle-can-run-again-after-a-failure
+  (with-tmp-directory (root)
+    (make-bundle-project root)
+    (loop for (description obstacle)
+          in '(("after software/ is written" "local-projects")
+               ("after setup.lisp is written" "local-projects/.keep/mine"))
+          for out in (list (merge-pathnames "a/" root) (merge-pathnames "b/" root))
+          for output-option in '("a" "b")
+          do (testing description
+               (let* ((file (put-file out obstacle "mine"))
+                      (before (directory-contents out)))
+                 (ok (eql (run-cli root "bundle" "--output" output-option) -1))
+                 (ok (equal (directory-contents out) before))
+                 (delete-file file)
+                 (uiop:delete-empty-directory (uiop:pathname-directory-pathname file)))
+               (multiple-value-bind (status output)
+                   (run-cli root "bundle" "--output" output-option)
+                 (ok (null status) output))
+               (ok (bundled-p out))))))
+
+(deftest bundle-keeps-local-sources-in-the-output-directory
+  (with-tmp-directory (root)
+    (make-bundle-project root "local foo ./out/local-projects/foo/")
+    (let* ((out (merge-pathnames "out/" root))
+           (foo (merge-pathnames "local-projects/foo/" out)))
+      (put-file foo "foo.asd" "(defsystem \"foo\")")
+      (put-file foo "src/foo.lisp" "mine")
+      (let ((before (directory-contents foo)))
+        (testing "not a bundle"
+          (ok (eql (run-cli root "bundle" "--output" "out") -1))
+          (ok (equal (directory-contents foo) before)))
+        (testing "an earlier bundle"
+          (put-file out "setup.lisp" "old")
+          (put-file out "system-index.txt" "software/old-1/old.asd")
+          (dotimes (i 2)
+            (multiple-value-bind (status output)
+                (run-cli root "bundle" "--output" "out")
+              (ok (null status) output))
+            (ok (bundled-p out))
+            (ok (equal (directory-contents foo) before))))
+        #-win32
+        (testing "another source of the same name"
+          (put-file root "other/foo/foo.asd" "(defsystem \"foo\")")
+          (put-file root "qlfile"
+                    "local foo ./out/local-projects/foo/"
+                    "local bar ./other/foo/")
+          (ok (null (run-cli root "bundle" "--output" "out")))
+          (ok (equal (directory-contents foo) before)))
+        (testing "a source in software/"
+          (put-file root "qlfile" "local old ./out/software/old/")
+          (put-file out "software/old/old.asd" "(defsystem \"old\")")
+          (let ((before (directory-contents out)))
+            (ok (eql (run-cli root "bundle" "--output" "out") -1))
+            (ok (equal (directory-contents out) before))))))))
+
+#-win32
+(deftest bundle-replaces-a-link-to-a-local-source
+  (with-tmp-directory (root)
+    (make-bundle-project root "local foo ./libs/foo/")
+    (put-file root "libs/foo/foo.asd" "(defsystem \"foo\")")
+    (let ((link (merge-pathnames "out/local-projects/foo" root)))
+      (ensure-directories-exist link)
+      (create-symlink (uiop:native-namestring (merge-pathnames "libs/foo/" root))
+                      (uiop:native-namestring link))
+      (ok (null (run-cli root "bundle" "--output" "out")))
+      (ok (symlink-p link))
+      (ok (uiop:file-exists-p (merge-pathnames "libs/foo/foo.asd" root))))))
+
+#-win32
+(deftest bundle-does-not-copy-asdf-into-a-local-source
+  (with-tmp-directory (root)
+    (make-bundle-project root "local asdf ./libs/asdf/")
+    (let ((mine (put-file root "libs/asdf/x.lisp" "mine")))
+      (flet ((bundle ()
+               (multiple-value-bind (status output)
+                   (run-cli root "bundle" "--output" "out")
+                 (ok (null status) output))
+               (ok (symlink-p (merge-pathnames "out/local-projects/asdf" root)))))
+        (bundle)
+        (put-file root ".qlot/local-projects/asdf/x.lisp" "installed for an asdf line")
+        (bundle))
+      (ok (equal (uiop:read-file-lines mine) '("mine"))))))

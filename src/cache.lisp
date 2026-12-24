@@ -58,6 +58,7 @@
            #:save-release-to-cache
            #:symlink-p
            #:create-symlink
+           #:remove-path
            #:remove-symlinks-in-directory))
 (in-package #:qlot/cache)
 

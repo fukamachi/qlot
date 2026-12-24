@@ -191,7 +191,7 @@ $ curl -sL https://api.github.com/repos/fukamachi/qlot/releases/latest | jq -rM 
 ```
 
 ```shell
-$ curl https://github.com/fukamachi/qlot/releases/download/1.3.5/qlot-1.3.5.tar.gz -o qlot.tar.gz
+$ curl -L https://github.com/fukamachi/qlot/releases/download/1.3.5/qlot-1.3.5.tar.gz -o qlot.tar.gz
 $ tar xfz qlot.tar.gz
 $ cd qlot
 $ scripts/setup.sh
@@ -256,7 +256,7 @@ Qlot sends requests through the proxy in `http_proxy` (or `HTTP_PROXY`). For HTT
 $ qlot init
 ```
 
-It creates 2 files "qlfile" and "qlfile.lock", and a directory ".qlot/" at the root of your project directory.
+It creates "qlfile" at the root of your project directory, and adds "/.qlot/" to ".gitignore" if the directory is a Git repository. Then run `qlot install`, which creates "qlfile.lock" and a directory ".qlot/".
 
 `qlfile` is a file clarifying the project dependencies. See [qlfile syntax](#qlfile-syntax) for the details.
 
@@ -352,7 +352,6 @@ $ qlot remove mito datafly   # can specify multiple names
 `qlot exec` does following:
 
 * configures ASDF's source registries;
-* adds Roswell's `bin` directory to the `PATH` environment variable;
 * executes given command with arguments.
 
 Here are few useful commands:
@@ -482,7 +481,7 @@ Qlot doesn't authenticate itself, but retrieving from private repository can be 
 
 `:github` also takes `:tag` and `:ref`. It is similar to `:git`, but it uses GitHub API and tarballs GitHub serves, so it doesn't require "git" command.
 
-GitHub API may return 401 Forbidden when exceeding the rate limit ([API docs](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api?apiVersion=2022-11-28)). It happens often because unauthenticated users can only make 60 requests per hour.
+GitHub API may return 403 Forbidden when exceeding the rate limit ([API docs](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api?apiVersion=2022-11-28)). It happens often because unauthenticated users can only make 60 requests per hour.
 
 Setting an environment variable `GITHUB_TOKEN` to use a custom token raises it to 5,000 requests per hour.
 
@@ -667,4 +666,4 @@ NOTE: `.bundle-libs/bundle.lisp` renamed to `setup.lisp` from v1.7.0. If it does
 
 See [LICENSE.txt](LICENSE.txt).
 
-The license of bundled Quicklisp installer can be found at [quicklisp/LICENSE.txt](quicklisp/LICENSE.txt).
+The license of bundled Quicklisp installer can be found at [quicklisp-client/LICENSE.txt](quicklisp-client/LICENSE.txt).
