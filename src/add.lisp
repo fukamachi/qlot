@@ -5,7 +5,6 @@
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
-                #:source=
                 #:prepare-source)
   (:import-from #:qlot/utils/file
                 #:replace-file-content)
@@ -36,21 +35,25 @@
              (let ((replaced nil))
                (prepare-source new-source)
                (loop for line in lines
-                     for source = (ignore-errors (parse-qlfile-line line))
+                     for source =
+                       ;; A line that doesn't parse, such as a comment, is kept as it is.
+                       ;; This also hides the error of a mistyped source line.
+                       #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+                       (ignore-errors (parse-qlfile-line line))
                      do (format out "~A~%"
-                                (if (and source
-                                         (progn
-                                           (prepare-source source)
-                                           (equal (source-project-name new-source)
-                                                  (source-project-name source))))
-                                    (progn
-                                      (setf replaced t)
-                                      (message "Update '~A' to '~A' in '~A'."
-                                               (source-identifier new-source)
-                                               new-line
-                                               qlfile)
-                                      new-line)
-                                    line)))
+                                (cond
+                                  ((when source
+                                     (prepare-source source)
+                                     (equal (source-project-name new-source)
+                                            (source-project-name source)))
+                                   (setf replaced t)
+                                   (message "Update '~A' to '~A' in '~A'."
+                                            (source-identifier new-source)
+                                            new-line
+                                            qlfile)
+                                   new-line)
+                                  (t
+                                   line))))
                (unless replaced
                  (message "Add '~A' to '~A'." new-line qlfile)
                  (format out "~A~%" new-line))))))
@@ -65,15 +68,18 @@
            (with-output-to-string (out)
              (dolist (line lines)
                (let ((source (ignore-errors (parse-qlfile-line line))))
-                 (if (and source
-                          (progn
-                            (prepare-source source)
-                            (find (source-project-name source) targets
-                                  :test 'equal)))
-                     (progn
-                       (message "Remove '~A'." (source-project-name source))
-                       (push (source-project-name source) removed-projects))
-                     (format out "~A~%" line)))))))
+                 ;; A line that doesn't parse, such as a comment, is kept as it is.
+                 ;; This also hides the error of a mistyped source line.
+                 #+mallet (declare (mallet:suppress :no-ignore-errors))
+                 (cond
+                   ((when source
+                      (prepare-source source)
+                      (find (source-project-name source) targets
+                            :test 'equal))
+                    (message "Remove '~A'." (source-project-name source))
+                    (push (source-project-name source) removed-projects))
+                   (t
+                    (format out "~A~%" line))))))))
     (let ((not-found (set-difference targets removed-projects
                                      :test 'string=)))
       (when not-found

@@ -92,5 +92,8 @@
   (print-unreadable-object (source stream :type t :identity t)
     (format stream "~A ~A"
             (source-github-repos source)
-            (or (ignore-errors (source-github-identifier source))
+            (or
+                ;; Printing must not fail when the identifier slots are unbound.
+                #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+                (ignore-errors (source-github-identifier source))
                 "<undetermined>"))))

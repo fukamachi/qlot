@@ -747,9 +747,9 @@
                                :if-does-not-exist :create)
               (write-line "; real" s)))
           ;; Create a symlink in software/ (simulating release-level cache)
-          (let* ((external-target (merge-pathnames "external-target/" cache-root))
-                 ;; Note: symlink path should not have trailing slash
-                 (symlink-dir (merge-pathnames "software/symlinked-lib" dist-path)))
+          (let ((external-target (merge-pathnames "external-target/" cache-root))
+                ;; Note: symlink path should not have trailing slash
+                (symlink-dir (merge-pathnames "software/symlinked-lib" dist-path)))
             #+win32 (declare (ignore symlink-dir))
             (ensure-directories-exist external-target)
             (with-open-file (s (merge-pathnames "external.asd" external-target)
@@ -1178,12 +1178,12 @@
 (deftest test-initialize-cache-keeps-foreign-directory
   (dolist (version (list (format nil "1.8.8~%") (format nil "2~%") "release-2"))
     (with-tmp-directory (tmp)
-      (let* ((root (uiop:ensure-directory-pathname tmp))
-             (files `(("VERSION" . ,version)
-                      ("notes.txt" . "notes")
-                      ("write-test" . "mine")
-                      ("sources/main.c" . "c")
-                      ("metadata/index.staging/a.txt" . "a"))))
+      (let ((root (uiop:ensure-directory-pathname tmp))
+            (files `(("VERSION" . ,version)
+                     ("notes.txt" . "notes")
+                     ("write-test" . "mine")
+                     ("sources/main.c" . "c")
+                     ("metadata/index.staging/a.txt" . "a"))))
         (loop for (name . content) in files
               do (write-test-file root name content))
         (ng (initialize-cache-at root)

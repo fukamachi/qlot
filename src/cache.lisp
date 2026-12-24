@@ -167,6 +167,8 @@
                             (uiop:subdirectories base)))))
     (dolist (dir (append (staging-directories (metadata-directory))
                          (staging-directories (sources-directory))))
+      ;; Cleanup is best effort. A staging directory that can't be deleted stays, unreported.
+      #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
       (ignore-errors
         (uiop:delete-directory-tree dir :validate t)))))
 
@@ -456,6 +458,9 @@ and unpacks a release into software/, through any link left there."
           (when (symlink-p path)
             (handler-case (remove-path path)
               (file-error () nil))))
+        ;; The restore already failed and was reported. This hides a failure to take the lock
+        ;; or to delete the unusable entry, which then stays in the cache.
+        #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
         (ignore-errors
           (with-cache-lock (:exclusive)
             (cleanup-incomplete-cache-entry (cache-metadata-path source) nil nil)))
@@ -551,8 +556,14 @@ Returns T unless one of them is left only in the cache."
             (replacing nil)
             (published nil)
             (restored t))
+        ;; A leftover staging directory may not exist. This also hides a failure to delete one,
+        ;; whose files would then be published with the new entry.
+        #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
         (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
         (when sources-staging
+          ;; A leftover staging directory may not exist. This also hides a failure to delete one,
+          ;; whose files would then be published with the new entry.
+          #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
           (ignore-errors (uiop:delete-directory-tree sources-staging :validate t)))
         (unwind-protect
              (progn
@@ -572,14 +583,15 @@ Returns T unless one of them is left only in the cache."
                        (stage-directory dir (reduce-cache-path sources-staging (list name)))))))
                ;; Publish whole directories unless they contain nested entries.
                (when sources-staging
-                 (if (uiop:directory-exists-p sources-cache)
-                     (dolist (name staged-dir-names)
-                       (let ((target (reduce-cache-path sources-cache (list name))))
-                         (rename-file (reduce-cache-path sources-staging (list name)) target)
-                         (make-directory-read-only target)))
-                     (progn
-                       (rename-file sources-staging sources-cache)
-                       (make-directory-read-only sources-cache)))
+                 (cond
+                   ((uiop:directory-exists-p sources-cache)
+                    (dolist (name staged-dir-names)
+                      (let ((target (reduce-cache-path sources-cache (list name))))
+                        (rename-file (reduce-cache-path sources-staging (list name)) target)
+                        (make-directory-read-only target))))
+                   (t
+                    (rename-file sources-staging sources-cache)
+                    (make-directory-read-only sources-cache)))
                  (ensure-directories-exist software-dir)
                  (setf replacing t)
                  (dolist (name staged-dir-names)
@@ -596,8 +608,14 @@ Returns T unless one of them is left only in the cache."
             (setf restored (restore-staged-libraries staged-dir-names software-dir
                                                      sources-staging sources-cache
                                                      replacing)))
+          ;; Cleanup must not replace the error being unwound. A directory that can't be
+          ;; deleted stays, unreported.
+          #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
           (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
           (when (and sources-staging restored)
+            ;; Cleanup must not replace the error being unwound. A directory that can't be
+            ;; deleted stays, unreported.
+            #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
             (ignore-errors (uiop:delete-directory-tree sources-staging :validate t))))))))
 
 (defun parse-releases-txt (dist-path)

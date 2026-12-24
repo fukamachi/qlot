@@ -21,7 +21,6 @@
   (:import-from #:qlot/http)
   (:import-from #:qlot/source
                 #:source-dist-name
-                #:source-distinfo-url
                 #:source-project-name
                 #:source-version)
   (:import-from #:ironclad)

@@ -20,6 +20,8 @@
       (declare (ignore status))
       (let* ((body-size (gethash "content-length" headers))
              (body-size (and body-size
+                             ;; An invalid Content-Length only disables the progress bar.
+                             #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
                              (ignore-errors
                                (parse-integer body-size))))
              (buffer (make-array 1024 :element-type '(unsigned-byte 8)))
@@ -38,7 +40,7 @@
                    (when (and body-size (not quietly))
                      (let ((new-progress (round
                                           (* width
-                                             (min 1.0
+                                             (min 1.0f0
                                                   (/ current-read-bytes body-size))))))
                        (loop repeat (- new-progress current-progress)
                              do (write-char #\#))

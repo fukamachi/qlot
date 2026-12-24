@@ -1,7 +1,6 @@
 (defpackage #:qlot/source/base
   (:use #:cl)
-  (:import-from #:qlot/utils
-                #:with-package-functions)
+  (:import-from #:qlot/utils)
   (:import-from #:qlot/errors
                 #:unknown-source
                 #:invalid-project-name

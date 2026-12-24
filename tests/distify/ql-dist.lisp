@@ -6,11 +6,8 @@
                 #:make-source
                 #:source-project-name
                 #:source-version
-                #:source-ql-dist
-                #:source-ql-dist-dist-name
                 #:source-distribution)
   (:import-from #:qlot/utils/ql
-                #:parse-distinfo-file
                 #:parse-space-delimited-file
                 #:quicklisp-distinfo-url)
   (:import-from #:qlot/utils/tmp

@@ -1,7 +1,6 @@
 (defpackage #:qlot/utils/qlot
   (:use #:cl)
   (:import-from #:qlot/source
-                #:source=
                 #:source-local
                 #:source-project-name
                 #:source-local-path

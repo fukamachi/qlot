@@ -6,7 +6,6 @@
         #:qlot/distify/github
         #:qlot/distify/dist)
   (:import-from #:qlot/source
-                #:source-project-name
                 #:source-git
                 #:source-github
                 #:source-http
@@ -14,8 +13,7 @@
                 #:source-dist-project)
   (:import-from #:qlot/progress
                 #:progress)
-  (:import-from #:qlot/errors
-                #:qlot-error)
+  (:import-from #:qlot/errors)
   (:export #:distify))
 (in-package #:qlot/distify)
 
