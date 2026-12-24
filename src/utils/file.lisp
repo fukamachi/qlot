@@ -18,8 +18,12 @@
     ;; PROBE-FILE doesn't follow a link whose target doesn't exist yet.
     #+(and sbcl (not win32))
     (loop repeat 40
-          for target = (ignore-errors
-                        (sb-posix:readlink (uiop:native-namestring path)))
+          for target =
+            ;; READLINK fails on a file that isn't a symbolic link, which ends the loop.
+            ;; Any other failure of it ends the loop too.
+            #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+            (ignore-errors
+              (sb-posix:readlink (uiop:native-namestring path)))
           while target
           do (setf path (merge-pathnames (uiop:parse-native-namestring target)
                                          (uiop:pathname-directory-pathname path))))

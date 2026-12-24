@@ -159,11 +159,12 @@
             for lock-source = (gethash (source-identifier source)
                                        lock-sources-map)
             collect
-            (if (source= source lock-source)
-                (progn
-                  (defrost-source lock-source)
-                  lock-source)
-                source)))))
+            (cond
+              ((source= source lock-source)
+               (defrost-source lock-source)
+               lock-source)
+              (t
+               source))))))
 
 (defun find-lock (qlfile)
   (make-pathname :defaults qlfile

@@ -51,7 +51,8 @@
                (case kind
                  (:block (push (subseq content pos next) comments))
                  (:line (push (string-right-trim '(#\Return) (subseq content pos (min next end)))
-                              comments)))
+                              comments))
+                 (otherwise nil))
                (setf pos next)))
     (nreverse comments)))
 
@@ -64,15 +65,15 @@ or at POS itself if something else follows on the line."
         (case kind
           ((nil) (return end))
           (:block (setf end next))
-          (t (let ((char (char content end)))
-               (cond
-                 ((member char '(#\Space #\Tab #\Return)) (setf end next))
-                 ((member char '(#\; #\Newline))
-                  (let ((newline (line-end content end)))
-                    (return (if (char= (char content (1- newline)) #\Return)
-                                (1- newline)
-                                newline))))
-                 (t (return pos))))))))))
+          (otherwise (let ((char (char content end)))
+                       (cond
+                         ((member char '(#\Space #\Tab #\Return)) (setf end next))
+                         ((member char '(#\; #\Newline))
+                          (let ((newline (line-end content end)))
+                            (return (if (char= (char content (1- newline)) #\Return)
+                                        (1- newline)
+                                        newline))))
+                         (t (return pos))))))))))
 
 (defun splice (content start end text)
   (concatenate 'string (subseq content 0 start) text (subseq content end)))
@@ -130,19 +131,18 @@ The comments inside of it are kept, above TEXT."
                (typep other 'source-asdf))
            (equal (source-project-name source)
                   (source-project-name other)))
-      (and (eq (eq section :dists) (eq other-section :dists))
-           (progn
-             ;; A dist given only by its URL gets its name from there.
-             (when (and (eq section :dists)
-                        (typep source 'source-dist))
-               (prepare-source source)
-               (prepare-source other))
-             (or (equal (source-project-name source)
-                        (source-project-name other))
-                 ;; There's only one Quicklisp.
-                 (and (eq section :dists)
-                      (quicklisp-source-p source)
-                      (quicklisp-source-p other)))))))
+      (when (eq (eq section :dists) (eq other-section :dists))
+        ;; A dist given only by its URL gets its name from there.
+        (when (and (eq section :dists)
+                   (typep source 'source-dist))
+          (prepare-source source)
+          (prepare-source other))
+        (or (equal (source-project-name source)
+                   (source-project-name other))
+            ;; There's only one Quicklisp.
+            (and (eq section :dists)
+                 (quicklisp-source-p source)
+                 (quicklisp-source-p other))))))
 
 (defun cut (content start end)
   "Delete the text between START and END, without gluing a '#|' comment to the word before."

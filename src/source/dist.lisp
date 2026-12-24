@@ -4,8 +4,7 @@
         #:qlot/source/base)
   (:import-from #:qlot/http)
   (:import-from #:qlot/utils/ql
-                #:parse-distinfo-file
-                #:make-versioned-distinfo-url)
+                #:parse-distinfo-file)
   (:import-from #:qlot/utils
                 #:https-of
                 #:starts-with)

@@ -89,7 +89,8 @@
         do (case (char content i)
              (#\\ (incf i))
              (#\Newline (setf kind :broken-string))
-             (#\" (return (values kind (1+ i)))))
+             (#\" (return (values kind (1+ i))))
+             (otherwise nil))
         finally (return (values :broken-string (length content)))))
 
 (defun scan (content pos)
@@ -150,7 +151,7 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           ((nil :open-block) (return nil))
           (:broken-string (return pos))
           (:sharp (setf pos (line-end content pos)))
-          (t (setf pos end)))))))
+          (otherwise (setf pos end)))))))
 
 (defun list-end (content start)
   "Return the position after the ')' closing the list at START, or NIL if there's none."
@@ -164,7 +165,9 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (:char (case (char content pos)
                    (#\( (incf depth))
                    (#\) (when (= (decf depth) 0)
-                          (return end))))))
+                          (return end)))
+                   (otherwise nil)))
+          (otherwise nil))
         (setf pos end)))))
 
 (defun comment-start (line)
@@ -177,7 +180,8 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (:broken-string (setf end (length line)))
           ;; The '#' of '|#' ends a block comment opened on a line above.
           (:sharp (unless (and (< 0 pos) (char= (char line (1- pos)) #\|))
-                    (return pos))))
+                    (return pos)))
+          (otherwise nil))
         (setf pos end)))))
 
 (defun line-to-write (line)
@@ -310,7 +314,8 @@ The ')'s which closed the section there are kept."
                      (append (list :dist)
                              (and name (list name))
                              (list url)
-                             (and (given-version) (list (version)))))))))))
+                             (and (given-version) (list (version))))))))
+      (otherwise nil))))
 
 (defun closes-p (text opened)
   "Whether TEXT can be read with OPENED and some ')' added."

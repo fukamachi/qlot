@@ -4,7 +4,6 @@
                 #:with-tmp-directory)
   (:import-from #:qlot/parser
                 #:parse-qlfile
-                #:parse-qlfile-lock
                 #:read-qlfile-for-install)
   (:import-from #:qlot/source
                 #:source-project-name

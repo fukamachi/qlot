@@ -1,7 +1,6 @@
 (defpackage #:qlot/utils/qlot
   (:use #:cl)
   (:import-from #:qlot/source
-                #:source=
                 #:source-local
                 #:source-project-name
                 #:source-local-path
@@ -56,6 +55,8 @@
 (defun locked-entries (file)
   "Return the name and the class of each entry in the lock FILE, or NIL if it can't be read."
   ;; `qlot update` writes over a lock it can't read.
+  ;; Any error from reading a broken lock counts, so don't narrow this.
+  #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
   (ignore-errors
     (loop for (name . args) in (uiop:with-safe-io-syntax ()
                                  (uiop:read-file-forms file))

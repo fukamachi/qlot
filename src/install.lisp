@@ -206,6 +206,8 @@ Should be called after Quicklisp is loaded."
       ;; Patch release-level uninstall to handle cache artifacts:
       ;; - Missing archive files (from cache restoration)
       ;; - Symlinked release directories (from release-level cache)
+      ;; The method is defined at load time, once the ql-dist package exists.
+      #+mallet (declaim (mallet:suppress-next :no-eval))
       (eval
        `(defmethod ,uninstall-sym :around ((release ,release-sym))
           (let ((archive-file (,local-archive-file-sym release)))
@@ -235,6 +237,8 @@ Should be called after Quicklisp is loaded."
       ;; We unconditionally sweep software/ for symlinks (including orphans not
       ;; tracked in provided-releases, which accumulate when the dist metadata
       ;; gets out of sync with the on-disk state).
+      ;; The method is defined at load time, once the ql-dist package exists.
+      #+mallet (declaim (mallet:suppress-next :no-eval))
       (eval
        `(defmethod ,uninstall-sym :around ((dist ,dist-class-sym))
           (let ((software-dir (merge-pathnames "software/" (,base-directory-sym dist))))
@@ -481,24 +485,24 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
   (with-package-functions #:ql-dist (find-dist update-in-place available-update version uninstall installed-releases)
     (let ((dist (find-dist (source-dist-name source))))
       (let ((new-dist (available-update dist)))
-        (if new-dist
-            (progn
-              (map nil #'uninstall (installed-releases dist))
-              (distify source tmp-dir)
-              (setf dist (find-dist (source-dist-name source))
-                    new-dist (available-update dist))
-              (let ((*trace-output* (make-broadcast-stream)))
-                (update-in-place dist new-dist))
-              (setf (source-version source) (version new-dist))
-              (install-all-releases source)
-              (progress :done "Updated dist ~S to version ~S."
-                        (source-project-name source)
-                        (source-version source)))
-            (progn
-              (setf (source-version source) (version (find-dist (source-dist-name source))))
-              (progress :done "No update on dist ~S version ~S"
-                        (source-dist-name source)
-                        (source-version source))))
+        (cond
+          (new-dist
+           (map nil #'uninstall (installed-releases dist))
+           (distify source tmp-dir)
+           (setf dist (find-dist (source-dist-name source))
+                 new-dist (available-update dist))
+           (let ((*trace-output* (make-broadcast-stream)))
+             (update-in-place dist new-dist))
+           (setf (source-version source) (version new-dist))
+           (install-all-releases source)
+           (progress :done "Updated dist ~S to version ~S."
+                     (source-project-name source)
+                     (source-version source)))
+          (t
+           (setf (source-version source) (version (find-dist (source-dist-name source))))
+           (progress :done "No update on dist ~S version ~S"
+                     (source-dist-name source)
+                     (source-version source))))
         new-dist))))
 
 (defun progress-indicator (current max &key label)
@@ -548,6 +552,8 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
     dist-path))
 
 (defun invalidate-broken-dist (dist-path)
+  ;; This hides a failure to delete the broken dist, which then stays on disk.
+  #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
   (ignore-errors
     (uiop:delete-directory-tree dist-path :validate t)))
 

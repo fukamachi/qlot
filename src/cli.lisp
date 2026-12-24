@@ -492,11 +492,11 @@ NOTE:
 (defun edit-qlfile-and-install (qlfile edit)
   "Call EDIT, which changes QLFILE, and install if it returns true.
 QLFILE is restored if the installation fails."
-  (let* ((qlfile.bak (and (uiop:file-exists-p qlfile)
-                          (merge-pathnames (format nil "qlfile-~A.bak" (generate-random-string))
-                                           (uiop:temporary-directory))))
-         ;; True while the backup is the only copy of the original qlfile
-         (keep-backup nil))
+  (let ((qlfile.bak (and (uiop:file-exists-p qlfile)
+                         (merge-pathnames (format nil "qlfile-~A.bak" (generate-random-string))
+                                          (uiop:temporary-directory))))
+        ;; True while the backup is the only copy of the original qlfile
+        (keep-backup nil))
     (unwind-protect
          (progn
            (when qlfile.bak
@@ -654,11 +654,12 @@ OPTIONS:
           (edit-qlfile-and-install
            qlfile
            (lambda ()
-             (if (uiop:symbol-call '#:qlot/add '#:remove-project names qlfile)
-                 (not no-install)
-                 (progn
-                   (message "Nothing to remove in '~A'." qlfile)
-                   nil)))))))))
+             (cond
+               ((uiop:symbol-call '#:qlot/add '#:remove-project names qlfile)
+                (not no-install))
+               (t
+                (message "Nothing to remove in '~A'." qlfile)
+                nil)))))))))
 
 (defun qlot-command-migrate (argv)
   (flet ((print-migrate-usage ()

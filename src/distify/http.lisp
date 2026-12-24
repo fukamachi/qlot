@@ -41,7 +41,10 @@
                                       :type "txt")
                        destination)))
 
-    (when (and (not (ignore-errors (source-version source)))
+    (when (and (not
+                    ;; The slot is unbound until the version is set.
+                    #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+                    (ignore-errors (source-version source)))
                (uiop:file-exists-p distinfo.txt))
       (let ((distinfo (parse-distinfo-file distinfo.txt)))
         (setf (source-version source)
@@ -50,7 +53,10 @@
               (subseq (source-version source)
                       (length (source-version-prefix source)))))))
 
-  (unless (and (ignore-errors (source-version source))
+  (unless (and
+               ;; The slot is unbound until the version is set.
+               #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+               (ignore-errors (source-version source))
                (uiop:file-exists-p (merge-pathnames "archive.tar.gz"
                                                     (source-metadata-destination source destination))))
     (uiop:with-temporary-file (:pathname tmp-archive :direction :io)

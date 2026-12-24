@@ -59,7 +59,8 @@
   (case source-key
     ((:github :git) '(:ref :tag :branch))
     (:http '(:md5))
-    (:ql-dist '(:version))))
+    (:ql-dist '(:version))
+    (otherwise nil)))
 
 (defun text-p (value)
   "Whether VALUE is a non-empty string on one line."
@@ -71,7 +72,8 @@
   (or (text-p value)
       (case key
         (:ql (member value '(:latest :upstream)))
-        ((:ultralisp :version) (eq value :latest)))))
+        ((:ultralisp :version) (eq value :latest))
+        (otherwise nil))))
 
 (defun proper-list-p* (value)
   (and (listp value)
@@ -167,7 +169,7 @@ A key written right wins over a mistyped one."
                    (and version (list version)))))
      (:asdf
       (list type (or (find-if #'text-p args) "TAG")))
-     (t
+     (otherwise
       (let* ((url (find-if #'url-p args))
              (name (find-if #'text-p args :end (position url args)))
              (version (and url (find-if #'version-p (rest (member url args))))))
@@ -216,7 +218,8 @@ A key written right wins over a mistyped one."
                 (:http (apply #'make-source :http name (value :http)
                               (and (value :md5) (list (value :md5)))))
                 (:ql-dist (apply #'make-source :ql-dist (value :ql-dist) name
-                                 (and (value :version) (list (value :version))))))
+                                 (and (value :version) (list (value :version)))))
+                (otherwise nil))
             (error (e)
               (refuse-entry (entry-suggestion (cons "NAME" plist)) "~A" e))))))))
 

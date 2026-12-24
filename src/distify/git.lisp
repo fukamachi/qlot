@@ -2,7 +2,6 @@
   (:use #:cl)
   (:import-from #:qlot/source/base
                 #:source-project-name
-                #:source-dist-name
                 #:source-version
                 #:source-version-prefix
                 #:source-published-at)
@@ -39,14 +38,20 @@
 (in-package #:qlot/distify/git)
 
 (defun load-source-git-version (source)
-  (unless (ignore-errors (source-git-ref source))
+  (unless
+          ;; The slot is unbound until the ref is resolved.
+          #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+          (ignore-errors (source-git-ref source))
     (let ((ref (git-ref (source-git-remote-access-url source)
                         (or (source-git-tag source)
                             (source-git-branch source)
                             "HEAD")
                         (and (source-git-tag source) t))))
       (setf (source-git-ref source) ref)))
-  (unless (ignore-errors (source-version source))
+  (unless
+          ;; The slot is unbound until the version is set.
+          #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
+          (ignore-errors (source-version source))
     (setf (source-version source)
           (format nil "~A~A"
                   (source-version-prefix source)

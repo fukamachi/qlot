@@ -13,8 +13,7 @@
                 #:source-project-name
                 #:source-identifier
                 #:source-initargs
-                #:source-dist
-                #:prepare-source)
+                #:source-dist)
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
   (:import-from #:qlot/utils/file
