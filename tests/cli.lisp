@@ -6,7 +6,14 @@
                 #:qlfile-lock-not-found
                 #:qlfile-parse-failed)
   (:import-from #:qlot/parser
-                #:parse-qlfile-lock)
+                #:parse-qlfile
+                #:parse-qlfile-lock
+                #:read-qlfile-for-install)
+  (:import-from #:qlot/source
+                #:source-project-name
+                #:source-version)
+  (:import-from #:qlot/install
+                #:apply-qlfile-to-qlhome)
   (:import-from #:qlot/check
                 #:check-project))
 (in-package #:qlot-tests/cli)
@@ -202,3 +209,78 @@
               (format nil "stdout: ~S stderr: ~A" stdout stderr))
           (ng (search "Loaded the released qlot.asd" stdout)
               "the other qlot.asd is not even read")))))
+
+(defun install-error-message (qlfile-lines &key lock ignore-lock)
+  "The message of the qlfile error signaled when a qlfile holding QLFILE-LINES is
+   installed (updated when IGNORE-LOCK), or NIL."
+  (with-tmp-directory (tmp)
+    (let ((qlfile (merge-pathnames "qlfile" tmp)))
+      (with-open-file (out qlfile :direction :output)
+        (format out "~{~A~%~}" qlfile-lines))
+      (when lock
+        (with-open-file (out (merge-pathnames "qlfile.lock" tmp) :direction :output)
+          (write-string lock out)))
+      (handler-case
+          (progn (apply-qlfile-to-qlhome qlfile (merge-pathnames ".qlot/" tmp)
+                                                       :ignore-lock ignore-lock)
+                 nil)
+        (qlfile-parse-failed (e)
+          (princ-to-string e))))))
+
+(deftest two-library-lines-for-one-project-are-rejected
+  (dolist (lines '(("github a/lsx" "github b/lsx")
+                   ("git lsx https://localhost/lsx.git" "local lsx ./lsx")
+                   ("ql lsx" "ultralisp lsx")
+                   ("ql-dist one lsx" "ql-dist two lsx")
+                   ("ql lsx" "ql lsx")))
+    (testing (format nil "~{~A~^ / ~}" lines)
+      (let ((message (install-error-message (list (first lines) "# comment" (second lines)))))
+        (ok (search (format nil "line 1: ~A" (first lines)) message))
+        (ok (search (format nil "line 3: ~A" (second lines)) message))
+        (ok (search "Remove one of them" message))))))
+
+(deftest lock-with-two-entries-for-one-project-states-the-reason
+  (let ((lines '("github a/lsx" "github b/lsx"))
+        (lock "(\"lsx\" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos \"a/lsx\" :ref nil :branch nil :tag nil)
+  :version \"github-1\"))
+(\"lsx\" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos \"b/lsx\" :ref nil :branch nil :tag nil)
+  :version \"github-2\"))"))
+    (dolist (ignore-lock '(nil t))
+      (testing (if ignore-lock "update" "install")
+        (let ((message (install-error-message lines :lock lock :ignore-lock ignore-lock)))
+          (ok (search "Duplicate project: lsx" message))
+          (ok (search "Remove one of them" message)))))
+  ;; Following the message is enough: the old lock may keep both entries
+  (loop for (line version) in '(("github a/lsx" "github-1")
+                                ("github b/lsx" "github-2"))
+        do (testing (format nil "only ~A is left" line)
+             (with-tmp-directory (tmp)
+               (let ((qlfile (merge-pathnames "qlfile" tmp)))
+                 (with-open-file (out qlfile :direction :output)
+                   (format out "~A~%" line))
+                 (with-open-file (out (merge-pathnames "qlfile.lock" tmp) :direction :output)
+                   (write-string lock out))
+                 (flet ((lsx-sources (&rest args)
+                          (remove "lsx" (apply #'read-qlfile-for-install qlfile args)
+                                  :key #'source-project-name
+                                  :test-not #'equal)))
+                   (let ((installed (lsx-sources)))
+                     (ok (= 1 (length installed)))
+                     (ok (equal (source-version (first installed)) version)))
+                   (ok (= 1 (length (lsx-sources :ignore-lock t))))
+                   (ok (= 1 (length (lsx-sources :ignore-lock t :projects '("lsx"))))))))))))
+
+(deftest lines-for-different-projects-are-read
+  (with-tmp-directory (tmp)
+    (let ((qlfile (merge-pathnames "qlfile" tmp)))
+      (with-open-file (out qlfile :direction :output)
+        ;; A dist and a library may share a name, and names are compared as derived
+        (format out "~{~A~%~}" '("dist lsx https://localhost/lsx.txt"
+                                 "github a/lsx"
+                                 "github b/LSX"
+                                 "github c/lsx.git")))
+      (ok (= 4 (length (parse-qlfile qlfile)))))))

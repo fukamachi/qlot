@@ -2,6 +2,8 @@
   (:use #:cl)
   (:import-from #:qlot/source
                 #:make-source
+                #:source-dist
+                #:source-project-name
                 #:source-identifier
                 #:source-dist-name
                 #:source-defrost-args
@@ -58,9 +60,19 @@
                            arg))
                      args)))))
 
+(defun same-project-p (source1 source2)
+  (or (string= (source-identifier source1) (source-identifier source2))
+      ;; Libraries from different places can share a project name.
+      ;; A dist can share its name with a library.
+      (and (not (typep source1 'source-dist))
+           (not (typep source2 'source-dist))
+           (string= (source-project-name source1)
+                    (source-project-name source2)))))
+
 (defun parse-qlfile (file)
   (with-open-file (in file)
-    (loop for lineno from 1
+    (loop with seen = '()
+          for lineno from 1
           for line = (read-line in nil nil)
           while line
           for source = (handler-bind ((error
@@ -73,19 +85,22 @@
                          (parse-qlfile-line line))
           when source
           collect
-             (if (find (source-identifier source) sources
-                       :test #'string=
-                       :key #'source-identifier)
-                 (error 'qlfile-parse-failed
-                        :file file
-                        :lineno lineno
-                        :line line
-                        :error
-                        (make-condition 'duplicate-project
-                                        :name (source-identifier source)))
-                 source)
-          into sources
-          finally (return sources))))
+             (let ((previous (find source seen :key #'first :test #'same-project-p)))
+               (when previous
+                 (destructuring-bind (previous-source previous-lineno previous-line)
+                     previous
+                   (error 'qlfile-parse-failed
+                          :file file
+                          :error
+                          (make-condition 'duplicate-project
+                                          :name (if (string= (source-identifier source)
+                                                             (source-identifier previous-source))
+                                                    (source-identifier source)
+                                                    (source-project-name source))
+                                          :lines (list (cons previous-lineno previous-line)
+                                                       (cons lineno line))))))
+               (push (list source lineno line) seen)
+               source))))
 
 (defmacro with-handling-parse-error ((file lineno) &body body)
   `(handler-bind ((error
