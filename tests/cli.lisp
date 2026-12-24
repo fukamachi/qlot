@@ -284,3 +284,59 @@
                                  "github b/LSX"
                                  "github c/lsx.git")))
       (ok (= 4 (length (parse-qlfile qlfile)))))))
+
+#-win32
+(defun run-failing-installer (dir setup-status install-status)
+  "Run scripts/qlot-installer.sh on an archive, made in DIR, whose setup.sh and
+   install.sh exit with the given statuses. Everything it writes stays in DIR.
+   Returns (values output exit-code)."
+  (flet ((path (name)
+           (uiop:native-namestring (merge-pathnames name dir)))
+         (write-script (name &rest lines)
+           (let ((file (merge-pathnames name dir)))
+             (ensure-directories-exist file)
+             (with-open-file (out file :direction :output)
+               (format out "#!/bin/sh~%~{~A~%~}" lines))
+             (uiop:run-program (list "chmod" "+x" (uiop:native-namestring file))))))
+    (write-script "release/qlot/scripts/setup.sh"
+                  "echo output of setup.sh >&2"
+                  (format nil "exit ~D" setup-status))
+    (write-script "release/qlot/scripts/install.sh"
+                  "echo output of install.sh >&2"
+                  (format nil "exit ~D" install-status))
+    ;; The installer only looks for sbcl before running the scripts.
+    (write-script "stubs/sbcl")
+    (write-script "stubs/id" "echo 1000")
+    (ensure-directories-exist (merge-pathnames "home/" dir))
+    (ensure-directories-exist (merge-pathnames "tmp/" dir))
+    (uiop:run-program (list "tar" "czf" (path "qlot.tar.gz") "-C" (path "release/") "qlot"))
+    (multiple-value-bind (output error-output status)
+        (uiop:run-program (list "env" "-i"
+                                (format nil "HOME=~A" (path "home"))
+                                (format nil "TMPDIR=~A" (path "tmp/"))
+                                (format nil "PATH=~A:/usr/bin:/bin" (path "stubs"))
+                                (format nil "QLOT_ARCHIVE=file://~A" (path "qlot.tar.gz"))
+                                "sh"
+                                (uiop:native-namestring
+                                 (asdf:system-relative-pathname :qlot "scripts/qlot-installer.sh")))
+                          :output :string
+                          :error-output :output
+                          :ignore-error-status t)
+      (declare (ignore error-output))
+      (values output status))))
+
+#-win32
+(deftest installer-names-the-log-file-on-failure
+  (loop for (script setup-status install-status) in '(("setup.sh" 3 0)
+                                                     ("install.sh" 0 4))
+        do (testing (format nil "~A fails" script)
+             (with-tmp-directory (tmp)
+               (multiple-value-bind (output status)
+                   (run-failing-installer tmp setup-status install-status)
+                 (ok (= status (max setup-status install-status)))
+                 (let ((logs (directory (merge-pathnames "home/.qlot/logs/install-*.log" tmp))))
+                   (ok (= 1 (length logs)))
+                   (when logs
+                     (ok (search (uiop:native-namestring (first logs)) output))
+                     (ok (search (format nil "output of ~A" script)
+                                 (uiop:read-file-string (first logs)))))))))))
