@@ -127,7 +127,7 @@
               (loop for project in exclude
                     append (list "--exclude" project)))))
 
-(defun add (name &rest args &key from no-install &allow-other-keys)
+(defun add (name &rest args &key from no-install dev &allow-other-keys)
   (check-type name project-name)
   (let ((name (string-downcase name)))
     (unless from
@@ -136,7 +136,7 @@
                      "ql")))
     (setf args
           (loop for (k v) on args by #'cddr
-                unless (member k '(:no-install :from))
+                unless (member k '(:no-install :from :dev))
                 append (cond
                          ((typep v 'boolean)
                           (and v (list k)))
@@ -144,6 +144,7 @@
     (run-qlot "add"
               (append
                (and no-install '("--no-install"))
+               (and dev '("--dev"))
                '("--")
                (list from name)
                args))))

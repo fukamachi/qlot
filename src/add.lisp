@@ -4,11 +4,15 @@
                 #:parse-qlfile-line)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
-                #:put-library-entry)
+                #:put-entry)
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
                 #:source=
+                #:source-dist
+                #:source-distribution
+                #:source-asdf
+                #:source-version
                 #:prepare-source
                 #:source-initargs
                 #:source-ql
@@ -33,6 +37,8 @@
                 #:source-local-path)
   (:import-from #:qlot/utils/file
                 #:replace-file-content)
+  (:import-from #:qlot/utils/ql
+                #:quicklisp-distinfo-url)
   (:import-from #:qlot/logger
                 #:message)
   (:import-from #:qlot/errors
@@ -63,21 +69,24 @@
     (parse-qlfile-line line)))
 
 (defun source-entry (source)
-  "Return the entry of a library SOURCE in a sectioned qlfile, or NIL if it's not a library."
-  (flet ((entry (&rest plist)
-           (cons (source-project-name source)
-                 ;; Keys with no value are left out.
-                 (loop for (key value) on plist by #'cddr
-                       when value
-                       append (list key value))))
-         (version ()
-           (getf (source-initargs source) :%version)))
+  "Return the section and the entry of SOURCE in a sectioned qlfile."
+  (labels ((entry (&rest plist)
+             (values :overrides
+                     (cons (source-project-name source)
+                           ;; Keys with no value are left out.
+                           (loop for (key value) on plist by #'cddr
+                                 when value
+                                 append (list key value)))))
+           (version ()
+             (getf (source-initargs source) :%version))
+           (given-version ()
+             (and (not (eq (version) :latest)) (version))))
     ;; Subclasses come before their superclasses.
     (typecase source
       (source-ultralisp (entry :ultralisp (version)))
       (source-ql-dist (entry :ql-dist (source-ql-dist-dist-name source)
-                             :version (and (not (eq (version) :latest)) (version))))
-      (source-ql (entry :ql (and (not (eq (version) :latest)) (version))))
+                             :version (given-version)))
+      (source-ql (entry :ql (given-version)))
       (source-ql-upstream (entry :ql :upstream))
       (source-git (entry :git (source-git-remote-url source)
                          :ref (source-git-ref source)
@@ -89,28 +98,48 @@
                             :tag (source-github-tag source)))
       (source-http (entry :http (source-http-url source)
                           :md5 (source-http-archive-md5 source)))
-      (source-local (entry :path (source-local-path source))))))
+      (source-local (entry :path (source-local-path source)))
+      (source-asdf (values :dists (list :asdf (source-version source))))
+      (source-dist
+       (let ((name (source-project-name source))
+             (url (source-distribution source)))
+         (values :dists
+                 (if (and (equal name "quicklisp")
+                          (equal url (quicklisp-distinfo-url)))
+                     (list :quicklisp (version))
+                     (append (list :dist)
+                             (and name (list name))
+                             (list url)
+                             (and (given-version) (list (version)))))))))))
 
 (defun definition-entry (words &optional qlfile)
   "Convert the WORDS of a definition, as in a line of qlfile, to a sectioned qlfile.
-Return the section and the entry, or NIL for a definition that isn't of a library."
-  (let ((entry (source-entry
-                (parse-definition (format nil "~{~A~^ ~}" words) qlfile))))
-    (when entry
-      (values :overrides entry))))
+Return the section, the entry and the source, or NIL if there's no definition."
+  (let ((source (parse-definition (format nil "~{~A~^ ~}" words) qlfile)))
+    (when source
+      (multiple-value-bind (section entry)
+          (source-entry source)
+        (when section
+          (values section entry source))))))
 
-(defun add-to-sections (words qlfile)
-  (multiple-value-bind (section entry)
+(defun add-to-sections (words qlfile dev)
+  (multiple-value-bind (section entry source)
       (definition-entry words qlfile)
     (unless section
       (error 'qlot-simple-error
-             :format-control "'~A' is written in sections, where this command can't add a dist yet. Edit the file by hand and run `qlot install`."
-             :format-arguments (list qlfile)))
+             :format-control "'~{~A~^ ~}' isn't a definition that can be added."
+             :format-arguments (list words)))
+    (when (and dev (eq section :dists))
+      (error 'qlot-simple-error
+             :format-control "--dev is for libraries, not for '~{~A~^ ~}'."
+             :format-arguments (list words)))
     (multiple-value-bind (content replaced)
-        (put-library-entry qlfile entry)
-      (if replaced
-          (message "Update '~A' in '~A'." (first entry) qlfile)
-          (message "Add '~A' to '~A'." (first entry) qlfile))
+        (put-entry qlfile section entry source :dev dev)
+      (let ((name (or (source-project-name source)
+                      (source-identifier source))))
+        (if replaced
+            (message "Update '~A' in '~A'." name qlfile)
+            (message "Add '~A' to '~A'." name qlfile)))
       (replace-file-content qlfile content))))
 
 (defun add-to-lines (new-definition qlfile)
@@ -143,12 +172,18 @@ Return the section and the entry, or NIL for a definition that isn't of a librar
                  (format out "~A~%" new-line))))))
     (replace-file-content qlfile content)))
 
-(defun add-project (new-definition qlfile)
+(defun add-project (new-definition qlfile &key dev)
   (check-type new-definition cons)
-  (if (and (uiop:file-exists-p qlfile)
-           (sectioned-qlfile-p qlfile))
-      (add-to-sections new-definition qlfile)
-      (add-to-lines new-definition qlfile)))
+  (cond
+    ((and (uiop:file-exists-p qlfile)
+          (sectioned-qlfile-p qlfile))
+     (add-to-sections new-definition qlfile dev))
+    (dev
+     (error 'qlot-simple-error
+            :format-control "--dev needs a qlfile written in sections, which '~A' isn't."
+            :format-arguments (list qlfile)))
+    (t
+     (add-to-lines new-definition qlfile))))
 
 (defun remove-project (targets qlfile)
   (check-type targets cons)

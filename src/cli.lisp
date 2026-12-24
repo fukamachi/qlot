@@ -519,12 +519,15 @@ EXAMPLES:
     qlot add git datafly https://github.com/fukamachi/datafly
 
 OPTIONS:
+    --dev
+        Add the library to :dev-dependencies of a qlfile written in sections.
+        It can stand before or after the definition.
     --no-install
         Don't invoke an installation after adding
 ")
            (uiop:quit -1)))
 
-    (let (no-install)
+    (let (no-install dev)
       ;; Parse options
       (when (and (first argv)
                  (starts-with "--" (first argv)))
@@ -536,6 +539,8 @@ OPTIONS:
              (qlot-option-debug))
             ("--no-install"
              (setf no-install t))
+            ("--dev"
+             (setf dev t))
             (otherwise
              (when (and (starts-with "--" option)
                         (not (equal "--" option)))
@@ -543,6 +548,11 @@ OPTIONS:
              (unless (equal "--" option)
                (push option argv))
              (return)))))
+
+      ;; --dev may also follow the definition
+      (when (member "--dev" argv :test 'equal)
+        (setf dev t
+              argv (remove "--dev" argv :test 'equal)))
 
       (unless argv
         (error-message "qlot: requires a new library information")
@@ -573,7 +583,7 @@ OPTIONS:
         (if qlfile.bak
             (uiop:copy-file qlfile qlfile.bak)
             (message "Creating ~A" qlfile))
-        (uiop:symbol-call '#:qlot/add '#:add-project argv qlfile)
+        (uiop:symbol-call '#:qlot/add '#:add-project argv qlfile :dev dev)
         (unless no-install
           (handler-bind ((error
                            (lambda (e)

@@ -2,6 +2,9 @@
   (:use #:cl)
   (:import-from #:qlot/source
                 #:make-source
+                #:prepare-source
+                #:source-dist
+                #:source-asdf
                 #:source-project-name
                 #:source-identifier)
   (:import-from #:qlot/errors
@@ -14,7 +17,7 @@
                 #:quicklisp-distinfo-url)
   (:export #:sectioned-qlfile-p
            #:read-sectioned-qlfile
-           #:put-library-entry))
+           #:put-entry))
 (defpackage #:qlot/sectioned/symbols
   (:documentation "Where symbols written in a qlfile are read.")
   (:use))
@@ -525,9 +528,34 @@ The comments inside of it are kept, above TEXT."
                 section
                 text))))
 
-(defun put-library-entry (file entry)
-  "Return the text of FILE with the library ENTRY in it, and whether it replaced one.
-An entry of the same name is replaced where it is; otherwise ENTRY goes to :overrides."
+(defun same-definition-p (section source other-section other)
+  "Whether SOURCE, going into SECTION, is another definition of what OTHER in OTHER-SECTION defines."
+  (or (and (eq section :dists)
+           (eq other-section :dists)
+           (string= (source-identifier source) (source-identifier other)))
+      ;; asdf is one thing, whether it's a library or a version of ASDF.
+      (and (or (typep source 'source-asdf)
+               (typep other 'source-asdf))
+           (equal (source-project-name source)
+                  (source-project-name other)))
+      (and (eq (eq section :dists) (eq other-section :dists))
+           (progn
+             ;; A dist given only by its URL gets its name from there.
+             (when (and (eq section :dists)
+                        (typep source 'source-dist))
+               (prepare-source source)
+               (prepare-source other))
+             (or (equal (source-project-name source)
+                        (source-project-name other))
+                 ;; There's only one Quicklisp.
+                 (and (eq section :dists)
+                      (quicklisp-source-p source)
+                      (quicklisp-source-p other)))))))
+
+(defun put-entry (file section entry source &key dev)
+  "Return the text of FILE with ENTRY, the definition of SOURCE, in it, and whether it replaced one.
+SECTION is where a new entry goes. A definition of the same thing is replaced where it is,
+except that with DEV a library entry goes into :dev-dependencies."
   (let* ((original (read-file-content file))
          (content (strip-bom original))
          (bom (subseq original 0 (- (length original) (length content))))
@@ -540,21 +568,28 @@ An entry of the same name is replaced where it is; otherwise ENTRY goes to :over
     (multiple-value-bind (reader items)
         (read-items file content)
       (let* ((same (remove-if-not (lambda (item)
-                                    (and (not (eq (first item) :dists))
-                                         (equal (source-project-name (third item))
-                                                (first entry))))
+                                    (same-definition-p section source (first item) (third item)))
                                   items))
-             (new-content
-               (if same
-                   ;; From the last one, so that the positions before stay right.
-                   (loop with result = content
-                         for item in (reverse same)
-                         do (setf result
-                                  (replace-entry result (second item) (fourth item)
-                                                 (and (eq item (first same)) text)
-                                                 eol))
-                         finally (return result))
-                   (insert-entry content reader items :overrides text eol))))
+             (target (cond
+                       (dev :dev-dependencies)
+                       ((eq section :dists) section)
+                       ((find :dists same :key #'first :test-not #'eq)
+                        (first (find :dists same :key #'first :test-not #'eq)))
+                       (t section)))
+             (kept (find target same :key #'first))
+             (new-content content))
+        ;; From the last one, so that the positions before stay right.
+        (dolist (item (reverse same))
+          (setf new-content
+                (replace-entry new-content (second item) (fourth item)
+                               (and (eq item kept) text)
+                               eol)))
+        (unless kept
+          (when same
+            (multiple-value-setq (reader items)
+              (read-items file new-content)))
+          (setf new-content
+                (insert-entry new-content reader items target text eol)))
         ;; Never write what can't be read back.
         (read-items file new-content)
         (values (concatenate 'string bom new-content)

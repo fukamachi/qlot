@@ -194,17 +194,14 @@
 (deftest read-eval-is-off
   (ok (refusal (lines "(:qlot-version \"2.0\")" "(:overrides (#.(error \"evaluated\")))"))))
 
-;; Dists can't be added yet, nor can anything be removed.
-(deftest add-and-remove-stop
+;; Nothing can be removed yet.
+(deftest remove-stops
   (with-tmp-directory (tmp)
     (let ((qlfile (merge-pathnames "qlfile" tmp)))
       (write-file qlfile (with-bom (crlf (sectioned "(:overrides" "  (\"alexandria\"))"))))
       (let ((before (read-bytes qlfile)))
         (uiop:with-current-directory (tmp)
           (let ((*default-pathname-defaults* tmp))
-            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "dist" "https://example.invalid/d.txt")) 'qlot-error))
-            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "asdf" "3.3.5")) 'qlot-error))
-            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "ql" "--all")) 'qlot-error))
             (ok (signals (qlot/cli::qlot-command-remove '("--no-install" "alexandria")) 'qlot-error))
             (ok (signals (qlot/cli::qlot-command-remove '("nothing")) 'qlot-error))))
         (ok (equalp (read-bytes qlfile) before))))))
@@ -328,6 +325,122 @@
       (with-tmp-directory (tmp)
         (let ((file (merge-pathnames "qlfile" tmp)))
           (write-file file (sectioned "(:overrides" (format nil "  ~A)" entry)))
+          (let ((before (read-bytes file)))
+            (uiop:with-current-directory (tmp)
+              (let ((*default-pathname-defaults* tmp))
+                (ok (signals (qlot/cli::qlot-command-add
+                              (cons "--no-install" (uiop:split-string definition)))
+                             'qlot-error)
+                    definition)))
+            (ok (equalp (read-bytes file) before))))))))
+
+(defmacro with-distinfo (&body body)
+  "Run BODY with every fetch answering with a distinfo of the name in the URL's file name."
+  `(let ((original (fdefinition 'qlot/http:fetch)))
+     (unwind-protect
+          (progn
+            (setf (fdefinition 'qlot/http:fetch)
+                  (lambda (url file &rest args)
+                    (declare (ignore args))
+                    (write-file file (format nil "name: ~A~%"
+                                             (if (search "quicklisp" url)
+                                                 "quicklisp"
+                                                 (pathname-name (subseq url (1+ (position #\/ url :from-end t)))))))))
+            ,@body)
+       (setf (fdefinition 'qlot/http:fetch) original))))
+
+(defun quicklisp-count (sources)
+  (count "quicklisp" sources :test #'equal :key #'second))
+
+;; What `qlot add` takes into :dists, and the old line of the same meaning.
+(defparameter *dist-definitions*
+  '(("dist https://example.com/d.txt" "dist https://example.com/d.txt")
+    ("dist http://example.com/d.txt 1" "dist http://example.com/d.txt 1")
+    ("dist d https://example.com/d.txt" "dist d https://example.com/d.txt")
+    ("dist d https://example.com/d.txt 1" "dist d https://example.com/d.txt 1")
+    ("asdf 3.3.5" "asdf 3.3.5")
+    ("ql :all" "ql :all")
+    ("ql --all --latest" "ql :all :latest")
+    ("ql :all 2020-01-01" "ql :all 2020-01-01")))
+
+(deftest add-dist
+  (with-distinfo
+    (loop for (definition old) in *dist-definitions*
+          do (dolist (variant (list #'identity (lambda (c) (with-bom (crlf c)))))
+               (dolist (body '(() ("(:dists)") ("(:overrides" "  (\"a\"))")))
+                 (let ((sources (nth-value 1 (add-to (funcall variant (apply #'sectioned body))
+                                                     definition))))
+                   (ok (equal (remove "a" sources :test #'equal :key #'second)
+                              (read-content old))
+                       definition)))))))
+
+(deftest add-dist-replaces
+  (with-distinfo
+    (flet ((check (before definitions after)
+             (dolist (variant (list #'identity (lambda (c) (with-bom (crlf c)))))
+               (ok (equalp (apply #'add-to (funcall variant before) definitions)
+                           (utf-8 (funcall variant after)))
+                   (format nil "~S ~S" before definitions)))))
+      (check (sectioned "(:dists" "  (:quicklisp \"2019-01-01\") ; pinned" "  (:asdf \"3.3.1\"))")
+             '("ql :all 2020-01-01" "asdf 3.3.5")
+             (sectioned "(:dists" "  (:quicklisp \"2020-01-01\") ; pinned" "  (:asdf \"3.3.5\"))"))
+      ;; Twice
+      (check (sectioned) '("ql :all" "ql :all")
+             (sectioned "(:dists" "  (:quicklisp :latest))"))
+      ;; Quicklisp written as a dist
+      (dolist (entry '("(:dist \"quicklisp\" \"https://example.com/mirror.txt\")"
+                       "(:dist \"https://beta.quicklisp.org/dist/quicklisp.txt\")"
+                       "(:dist \"https://beta.quicklisp.org/dist/quicklisp/2019-01-01/distinfo.txt\")"))
+        (check (sectioned "(:dists" (format nil "  ~A)" entry))
+               '("ql :all 2020-01-01")
+               (sectioned "(:dists" "  (:quicklisp \"2020-01-01\"))")))
+      (check (sectioned "(:dists" "  (:quicklisp))")
+             '("dist http://beta.quicklisp.org/dist/quicklisp.txt")
+             (sectioned "(:dists" "  (:dist \"https://beta.quicklisp.org/dist/quicklisp.txt\"))"))
+      ;; The same name or the same URL
+      (check (sectioned "(:dists" "  (:dist \"d\" \"https://example.com/d.txt\"))")
+             '("dist https://example.org/d.txt 2")
+             (sectioned "(:dists" "  (:dist \"https://example.org/d.txt\" \"2\"))"))
+      (check (sectioned "(:dists" "  (:dist \"https://example.com/d.txt\"))")
+             '("dist e https://example.com/d.txt")
+             (sectioned "(:dists" "  (:dist \"e\" \"https://example.com/d.txt\"))"))
+      ;; A library of a dist's name is another thing, but asdf is one
+      (check (sectioned "(:overrides" "  (\"d\"))")
+             '("dist d https://example.com/d.txt")
+             (sectioned "(:overrides" "  (\"d\"))" "(:dists" "  (:dist \"d\" \"https://example.com/d.txt\"))"))
+      (check (sectioned "(:overrides" "  (\"asdf\" :github \"o/asdf\")" ")")
+             '("asdf 3.3.5")
+             (sectioned "(:overrides" ")" "(:dists" "  (:asdf \"3.3.5\"))"))
+      (check (sectioned "(:dists" "  (:asdf \"3.3.5\")" ")")
+             '("github asdf o/asdf")
+             (sectioned "(:dists" ")" "(:overrides" "  (\"asdf\" :github \"o/asdf\"))")))))
+
+(deftest add-dev
+  (let ((dev (sectioned "(:dev-dependencies" "  (\"new\"))")))
+    (dolist (definition '("--dev new" "new --dev" "--dev -- ql new" "--dev new --dev"))
+      (ok (equalp (add-to (sectioned) definition) (utf-8 dev)) definition))
+    (ok (equalp (add-to (sectioned) "owner/new --dev --branch b")
+                (utf-8 (sectioned "(:dev-dependencies" "  (\"new\" :github \"owner/new\" :branch \"b\"))"))))
+    ;; Moved from :overrides
+    (dolist (definition '("--dev new" "new --dev"))
+      (ok (equalp (add-to (sectioned "(:overrides" "  (\"new\" :ql \"1\")" "  (\"a\"))"
+                                     "(:dev-dependencies" "  (\"b\"))")
+                          definition)
+                  (utf-8 (sectioned "(:overrides" "  (\"a\"))"
+                                    "(:dev-dependencies" "  (\"b\")" "  (\"new\"))")))
+          definition))
+    ;; Already there, and then added again without --dev
+    (ok (equalp (add-to dev "new --dev" "ql new 2")
+                (utf-8 (sectioned "(:dev-dependencies" "  (\"new\" :ql \"2\"))")))))
+  ;; Refused: a dist, and a qlfile without sections
+  (dolist (case (list (list (sectioned) "--dev asdf 3.3.5")
+                      (list (sectioned) "ql :all --dev")
+                      (list (lines "ql a") "new --dev")
+                      (list "" "--dev new")))
+    (destructuring-bind (content definition) case
+      (with-tmp-directory (tmp)
+        (let ((file (merge-pathnames "qlfile" tmp)))
+          (write-file file content)
           (let ((before (read-bytes file)))
             (uiop:with-current-directory (tmp)
               (let ((*default-pathname-defaults* tmp))
