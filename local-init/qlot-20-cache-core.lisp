@@ -292,21 +292,50 @@ with trailing slashes are handled correctly."
   #-(or (and sbcl (not win32)) ccl ecl)
   (declare (ignore stream)))
 
+;; An fcntl lock belongs to the process, and closing any stream on the file drops it. So only one
+;; thread at a time may have cache.lock open.
+(defvar *cache-mutex*
+  #+(and sbcl (not win32)) (sb-thread:make-mutex :name "qlot cache lock")
+  #+ccl (ccl:make-lock "qlot cache lock")
+  #+(and ecl threads) (mp:make-lock :name "qlot cache lock" :recursive t)
+  #-(or (and sbcl (not win32)) ccl (and ecl threads)) nil)
+
+(defvar *held-lock-files* '()
+  "The lock files that the current thread has open. Only ever bound, never set.")
+
+(defmacro with-cache-mutex (() &body body)
+  "Evaluate BODY in one thread at a time. The same thread may nest it."
+  #+(and sbcl (not win32)) `(sb-thread:with-recursive-lock (*cache-mutex*) ,@body)
+  #+ccl `(ccl:with-lock-grabbed (*cache-mutex*) ,@body)
+  #+(and ecl threads) `(mp:with-lock (*cache-mutex*) ,@body)
+  #-(or (and sbcl (not win32)) ccl (and ecl threads)) `(progn ,@body))
+
+(defun call-with-cache-lock (cache-directory mode function)
+  (let ((lock-file (cache-lock-file cache-directory)))
+    (ensure-directories-exist lock-file)
+    ;; The directory may be known by several names.
+    (let ((held-name (merge-pathnames (file-namestring lock-file)
+                                      (truename (uiop:pathname-directory-pathname lock-file)))))
+      (if (member held-name *held-lock-files* :test #'equal)
+          (funcall function)
+          (with-cache-mutex ()
+            (let ((stream (open lock-file
+                                :direction :io
+                                :if-does-not-exist :create
+                                :if-exists :overwrite))
+                  (*held-lock-files* (cons held-name *held-lock-files*)))
+              (unwind-protect
+                   (progn
+                     (acquire-lock stream mode)
+                     (funcall function))
+                (release-lock stream)
+                (close stream))))))))
+
 (defmacro with-cache-lock ((cache-directory mode) &body body)
-  (let ((lock-stream (gensym "LOCK-STREAM")))
-    `(let* ((lock-file (cache-lock-file ,cache-directory))
-            (,lock-stream (progn
-                            (ensure-directories-exist lock-file)
-                            (open lock-file
-                                  :direction :io
-                                  :if-does-not-exist :create
-                                  :if-exists :overwrite))))
-       (unwind-protect
-            (progn
-              (acquire-lock ,lock-stream ,mode)
-              ,@body)
-         (release-lock ,lock-stream)
-         (close ,lock-stream)))))
+  "Evaluate BODY with the cache locked in MODE, :SHARED or :EXCLUSIVE, against other processes.
+Other threads of this process wait in either mode.
+Nested in the same thread, it only evaluates BODY, under the lock the outer one took."
+  `(call-with-cache-lock ,cache-directory ,mode (lambda () ,@body)))
 
 ;;;
 ;;; Releases

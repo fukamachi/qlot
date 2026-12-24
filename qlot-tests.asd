@@ -22,6 +22,7 @@
                "qlot-tests/prefetch"
                "qlot-tests/archive-md5"
                "qlot-tests/cache"
+               "qlot-tests/cache-core"
                "qlot-tests/cache-releases"
                "qlot-tests/utils"
                "qlot-tests/utils/ql"
