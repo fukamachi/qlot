@@ -93,12 +93,13 @@
 
 (defun install (&key no-deps cache jobs init)
   (check-type jobs (or null (integer 1)))
+  (when init
+    (run-qlot "init" nil))
   (run-qlot "install"
             (append
              (and no-deps '("--no-deps"))
              (and cache `("--cache" ,(uiop:native-namestring cache)))
-             (and jobs `("--jobs" ,jobs))
-             (and init '("--init")))))
+             (and jobs `("--jobs" ,jobs)))))
 
 (defun project-name-p (value)
   (stringp value))

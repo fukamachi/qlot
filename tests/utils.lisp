@@ -19,6 +19,8 @@
   (:import-from #:qlot/progress)
   (:import-from #:qlot/cli)
   (:import-from #:qlot/utils/qlot)
+  (:import-from #:qlot/utils/project
+                #:project-dependencies)
   (:import-from #:qlot/utils/git
                 #:git-ref)
   (:import-from #:qlot/utils/file
@@ -34,6 +36,32 @@
   (ok (eq (make-keyword :|foo|) :foo))
   (ok (eq (make-keyword '|foo|) :foo))
   (ok (signals (make-keyword 1))))
+
+(deftest exclude-rule-tests
+  (loop for (rule name expected) in '(("*-test" "x-test" t)
+                                      ("*-test" "x-test-test" t)
+                                      ("*-test" "x-tests" nil)
+                                      ("*-test" "-test" t)
+                                      ("*-test" "test" nil)
+                                      ("a*a" "a" nil)
+                                      ("a*a" "aa" t)
+                                      ("a*a" "abaa" t)
+                                      ("a*-test*-t" "a-test-x-t" t)
+                                      ("*-test*" "x-tests" t)
+                                      ("x-test" "x-test" t)
+                                      ("x-test" "x-test-test" nil)
+                                      ("*" "x" t))
+        do (with-tmp-directory (tmp)
+             ;; A system that the rule excludes adds no dependency
+             (with-open-file (out (merge-pathnames (format nil "~A.asd" name) tmp)
+                                  :direction :output)
+               (format out "(defsystem ~S :depends-on (\"alexandria\"))~%" name))
+             (unwind-protect
+                  (ok (eq (null (let ((qlot/logger:*logger-message-stream* (make-broadcast-stream)))
+                                  (project-dependencies tmp :exclude (list rule))))
+                          expected)
+                      (format nil "~S ~:[does not match~;matches~] ~S" rule expected name))
+               (asdf:clear-system name)))))
 
 (deftest split-with-tests
   (ok (equal (split-with #\Space "a b c")
