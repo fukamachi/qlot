@@ -17,7 +17,8 @@
                 #:quicklisp-distinfo-url)
   (:export #:sectioned-qlfile-p
            #:read-sectioned-qlfile
-           #:put-entry))
+           #:put-entry
+           #:remove-entries))
 (defpackage #:qlot/sectioned/symbols
   (:documentation "Where symbols written in a qlfile are read.")
   (:use))
@@ -551,6 +552,103 @@ The comments inside of it are kept, above TEXT."
                  (and (eq section :dists)
                       (quicklisp-source-p source)
                       (quicklisp-source-p other)))))))
+
+(defun cut (content start end)
+  "Delete the text between START and END, without gluing a '#|' comment to the word before."
+  (splice content start end
+          (if (and (< 0 start)
+                   (< end (length content))
+                   (char= (char content end) #\#)
+                   (not (find (char content (1- start)) *whitespaces*))
+                   (not (find (char content (1- start)) "()")))
+              " "
+              "")))
+
+(defun delete-entry (content start end previous-on-line-p)
+  "Delete the entry between START and END, with the comments on its lines
+unless another entry is on them."
+  (let ((pos end)
+        (parens '()))
+    ;; Look for the end of the line, over comments and closing parens.
+    (loop
+      (let ((comment-end (block-comment-end content pos)))
+        (cond
+          (comment-end (setf pos comment-end))
+          ((<= (length content) pos) (return))
+          ((member (char content pos) '(#\Space #\Tab #\Return)) (incf pos))
+          ((char= (char content pos) #\))
+           (push ")" parens)
+           (incf pos))
+          (t (return)))))
+    (let ((newline (position #\Newline content :start pos))
+          (indented (= (skip-blank content (line-start content start) :line-comments '())
+                       start))
+          (first-column (or (position-if-not (lambda (char) (member char '(#\Space #\Tab)))
+                                             content
+                                             :start (line-start content start))
+                            start)))
+      (flet ((blank-start ()
+               (1+ (or (position-if-not (lambda (char) (member char '(#\Space #\Tab)))
+                                        content
+                                        :end start :from-end t)
+                       -1))))
+        (cond
+          ;; Something else is on the line: only the entry goes.
+          ((or previous-on-line-p
+               (and (< pos (length content))
+                    (not (member (char content pos) '(#\; #\Newline)))))
+           (if (indentation content start)
+               (cut content start
+                    (or (position-if-not (lambda (char) (member char '(#\Space #\Tab)))
+                                         content :start end)
+                        (length content)))
+               (cut content (blank-start) end)))
+          (t
+           (let ((line-end (cond
+                             ((< pos (length content))
+                              (or newline (length content)))
+                             (t pos))))
+             (when (and (< 0 line-end)
+                        (< line-end (length content))
+                        (char= (char content (1- line-end)) #\Return))
+               (decf line-end))
+             (cond
+               (parens
+                (splice content (if indented first-column (blank-start)) line-end
+                        (format nil "~{~A~}" parens)))
+               (indented
+                (splice content (line-start content start)
+                        (if newline (1+ newline) (length content))
+                        ""))
+               (t
+                (cut content (blank-start) line-end))))))))))
+
+(defun remove-entries (file names)
+  "Return the text of FILE without the entries of NAMES, and the names of those removed."
+  (let* ((original (read-file-content file))
+         (content (strip-bom original))
+         (items (nth-value 1 (read-items file content)))
+         (new-content content)
+         (removed '()))
+    ;; From the last one, so that the positions before stay right.
+    (loop for (item . previous) on (reverse items)
+          do (destructuring-bind (section pos source end) item
+               (declare (ignore section end))
+               ;; A dist given only by its URL gets its name from there.
+               (prepare-source source)
+               (when (member (source-project-name source) names :test #'equal)
+                 (push (source-project-name source) removed)
+                 (setf new-content
+                       (delete-entry new-content pos (fourth item)
+                                     (and previous
+                                          (< (line-start content pos)
+                                             (fourth (first previous)))))))))
+    ;; Never write what can't be read back.
+    (read-items file new-content)
+    (values (concatenate 'string
+                       (subseq original 0 (- (length original) (length content)))
+                       new-content)
+            removed)))
 
 (defun put-entry (file section entry source &key dev)
   "Return the text of FILE with ENTRY, the definition of SOURCE, in it, and whether it replaced one.

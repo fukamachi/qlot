@@ -4,7 +4,8 @@
                 #:parse-qlfile-line)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
-                #:put-entry)
+                #:put-entry
+                #:remove-entries)
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
@@ -49,14 +50,6 @@
            #:definition-entry
            #:remove-project))
 (in-package #:qlot/add)
-
-(defun check-editable (qlfile)
-  "Signal an error if QLFILE is written in sections, whose entries can't be removed yet."
-  (when (and (uiop:file-exists-p qlfile)
-             (sectioned-qlfile-p qlfile))
-    (error 'qlot-simple-error
-           :format-control "'~A' is written in sections, which this command can't edit yet. Edit the file by hand and run `qlot install`."
-           :format-arguments (list qlfile))))
 
 (defun parse-definition (line qlfile)
   (handler-bind ((error
@@ -185,10 +178,8 @@ Return the section, the entry and the source, or NIL if there's no definition."
     (t
      (add-to-lines new-definition qlfile))))
 
-(defun remove-project (targets qlfile)
-  (check-type targets cons)
-  (assert (every #'stringp targets))
-  (check-editable qlfile)
+(defun remove-from-lines (targets qlfile)
+  "Return the content of QLFILE without the lines of TARGETS, and the names of those removed."
   (let* ((lines (uiop:read-file-lines qlfile))
          (removed-projects '())
          (content
@@ -200,14 +191,23 @@ Return the section, the entry and the source, or NIL if there's no definition."
                             (prepare-source source)
                             (find (source-project-name source) targets
                                   :test 'equal)))
-                     (progn
-                       (message "Remove '~A'." (source-project-name source))
-                       (push (source-project-name source) removed-projects))
+                     (push (source-project-name source) removed-projects)
                      (format out "~A~%" line)))))))
+    (values content (nreverse removed-projects))))
+
+(defun remove-project (targets qlfile)
+  (check-type targets cons)
+  (assert (every #'stringp targets))
+  (multiple-value-bind (content removed-projects)
+      (if (sectioned-qlfile-p qlfile)
+          (remove-entries qlfile targets)
+          (remove-from-lines targets qlfile))
+    (dolist (name removed-projects)
+      (message "Remove '~A'." name))
     (let ((not-found (set-difference targets removed-projects
                                      :test 'string=)))
       (when not-found
         (error 'missing-projects
                :projects not-found)))
     (replace-file-content qlfile content)
-    (nreverse removed-projects)))
+    removed-projects))

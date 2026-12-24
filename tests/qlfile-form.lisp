@@ -194,18 +194,6 @@
 (deftest read-eval-is-off
   (ok (refusal (lines "(:qlot-version \"2.0\")" "(:overrides (#.(error \"evaluated\")))"))))
 
-;; Nothing can be removed yet.
-(deftest remove-stops
-  (with-tmp-directory (tmp)
-    (let ((qlfile (merge-pathnames "qlfile" tmp)))
-      (write-file qlfile (with-bom (crlf (sectioned "(:overrides" "  (\"alexandria\"))"))))
-      (let ((before (read-bytes qlfile)))
-        (uiop:with-current-directory (tmp)
-          (let ((*default-pathname-defaults* tmp))
-            (ok (signals (qlot/cli::qlot-command-remove '("--no-install" "alexandria")) 'qlot-error))
-            (ok (signals (qlot/cli::qlot-command-remove '("nothing")) 'qlot-error))))
-        (ok (equalp (read-bytes qlfile) before))))))
-
 (defun add-to (content &rest definitions)
   "Run `qlot add` for each of DEFINITIONS on a qlfile of CONTENT. Return the new bytes of it and its sources."
   (with-tmp-directory (tmp)
@@ -449,3 +437,91 @@
                              'qlot-error)
                     definition)))
             (ok (equalp (read-bytes file) before))))))))
+
+(defun remove-from (content &rest names)
+  "Run `qlot remove` for NAMES on a qlfile of CONTENT.
+Return the new bytes of it and whether the command failed."
+  (with-tmp-directory (tmp)
+    (let ((file (merge-pathnames "qlfile" tmp))
+          (failed nil))
+      (write-file file content)
+      (uiop:with-current-directory (tmp)
+        (let ((*default-pathname-defaults* tmp))
+          (handler-case
+              (qlot/cli::qlot-command-remove (cons "--no-install" names))
+            (qlot-error () (setf failed t)))))
+      (values (read-bytes file) failed))))
+
+(defun check-removed (before names after)
+  (dolist (variant (list #'identity #'crlf #'with-bom (lambda (c) (with-bom (crlf c)))))
+    (multiple-value-bind (bytes failed)
+        (apply #'remove-from (funcall variant before) names)
+      (ok (not failed))
+      (ok (equalp bytes (utf-8 (funcall variant after)))
+          (format nil "~S ~S: ~S" before names (map 'string #'code-char bytes)))
+      (ok (null (refusal (funcall variant after))) "reads back"))))
+
+(deftest remove-entries
+  (dolist (section '("(:overrides" "(:dev-dependencies"))
+    ;; The entry's own lines go, with their comments. A comment line above stays.
+    (check-removed (sectioned section "  ;; above a" "  (\"a\" ; why" "   :ql \"1\") ; pinned"
+                              "  (\"b\") ; keep" "  #| c |# (\"c\") #| one" "  two |#" "  (\"d\"))")
+                   '("a" "c")
+                   (sectioned section "  ;; above a" "  (\"b\") ; keep" "  (\"d\"))")))
+  ;; The last entry of a section, and the only one
+  (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\")) ; about b" "#| end |#")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\") ; keep" "  )" "#| end |#"))
+  (check-removed (sectioned "(:overrides (\"a\")) ; about a" "(:dists (:quicklisp))")
+                 '("a")
+                 (sectioned "(:overrides)" "(:dists (:quicklisp))"))
+  (check-removed (sectioned "(:overrides (\"a\") ; about a" ")")
+                 '("a")
+                 (sectioned "(:overrides" ")"))
+  ;; Entries sharing a line keep the comment while one of them stays
+  (let ((shared (sectioned "(:overrides" "  (\"a\") (\"b\") (\"c\") ; all" ")")))
+    (check-removed shared '("a") (sectioned "(:overrides" "  (\"b\") (\"c\") ; all" ")"))
+    (check-removed shared '("b") (sectioned "(:overrides" "  (\"a\") (\"c\") ; all" ")"))
+    (check-removed shared '("c") (sectioned "(:overrides" "  (\"a\") (\"b\") ; all" ")"))
+    (check-removed shared '("c" "a" "b") (sectioned "(:overrides" ")")))
+  (check-removed (sectioned "(:overrides (\"a\") (\"b\")) (:dists (:quicklisp)) ; end")
+                 '("b")
+                 (sectioned "(:overrides (\"a\")) (:dists (:quicklisp)) ; end"))
+  ;; A comment ending on the entry's line stays
+  (check-removed (sectioned "(:overrides" "#| above" "|# (\"a\")" "  (\"b\"))")
+                 '("a")
+                 (sectioned "(:overrides" "#| above" "|#" "  (\"b\"))"))
+  ;; A block comment is not glued to the section's name
+  (check-removed (sectioned "(:overrides (\"a\") #| b |# (\"b\"))")
+                 '("a")
+                 (sectioned "(:overrides #| b |# (\"b\"))"))
+  (check-removed (sectioned "(:overrides(\"a\")#| b |# (\"b\"))")
+                 '("a")
+                 (sectioned "(:overrides #| b |# (\"b\"))"))
+  ;; A name given twice
+  (check-removed (sectioned "(:overrides" "  (\"a\")" "  (\"b\"))")
+                 '("a" "a")
+                 (sectioned "(:overrides" "  (\"b\"))")))
+
+(deftest remove-dists
+  (with-distinfo
+    (let ((content (sectioned "(:overrides" "  (\"a\"))"
+                              "(:dists" "  (:quicklisp) ; q"
+                              "  (:dist \"d\" \"https://example.com/x.txt\")"
+                              "  (:dist \"https://example.com/e.txt\")"
+                              "  (:asdf \"3.3.5\")" "  )")))
+      (check-removed content '("quicklisp" "d" "e" "asdf")
+                     (sectioned "(:overrides" "  (\"a\"))" "(:dists" "  )"))
+      (check-removed content '("e" "a")
+                     (sectioned "(:overrides" "  )"
+                                "(:dists" "  (:quicklisp) ; q"
+                                "  (:dist \"d\" \"https://example.com/x.txt\")"
+                                "  (:asdf \"3.3.5\")" "  )")))))
+
+(deftest remove-unknown
+  (let ((content (with-bom (crlf (sectioned "(:overrides" "  (\"a\"))")))))
+    (dolist (names '(("nothing") ("a" "nothing") ("A")))
+      (multiple-value-bind (bytes failed)
+          (apply #'remove-from content names)
+        (ok failed names)
+        (ok (equalp bytes (utf-8 content)) names)))))
