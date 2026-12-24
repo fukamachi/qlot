@@ -13,7 +13,8 @@
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
   (:export #:sectioned-qlfile-p
-           #:read-sectioned-qlfile))
+           #:read-sectioned-qlfile
+           #:put-library-entry))
 (defpackage #:qlot/sectioned/symbols
   (:documentation "Where symbols written in a qlfile are read.")
   (:use))
@@ -83,7 +84,9 @@
 (defstruct (reader (:constructor %make-reader))
   file
   content
-  stream)
+  stream
+  ;; (name position-after-the-name position-of-the-close-paren) lists
+  (sections '()))
 
 (defun line-number (reader pos)
   (1+ (count #\Newline (reader-content reader)
@@ -273,7 +276,8 @@ START is where the list holding it opens."
                   "This isn't a list. A line of the old syntax can't stand in a qlfile written as sections.")))))
 
 (defun read-section (reader name start pos)
-  "Read the entries of the section NAME from POS. Return (name position entry) lists and the position after it.
+  "Read the entries of the section NAME from POS.
+Return (name position entry position-after-it) lists and the position after the section.
 START is where the section opens."
   (let ((content (reader-content reader))
         (entries '()))
@@ -289,13 +293,13 @@ START is where the section opens."
            (when (and (consp entry)
                       (member (first entry) (cons :qlot-version *section-names*)))
              (refuse-at reader pos "The ~(~S~) section is not closed." name))
-           (push (list name pos entry) entries)
+           (push (list name pos entry end) entries)
            (setf pos end)))
         (otherwise
          (refuse-not-a-list reader pos))))))
 
 (defun read-sections (reader)
-  "Return the (section position entry) lists of the file."
+  "Return the (section position entry end) lists of the file, and keep where the sections are in READER."
   (let ((content (reader-content reader))
         (pos 0)
         (header nil)
@@ -322,6 +326,7 @@ START is where the section opens."
                    ((member head *section-names*)
                     (multiple-value-bind (section-entries end)
                         (read-section reader head pos head-end)
+                      (push (list head head-end (1- end)) (reader-sections reader))
                       (setf entries (append entries section-entries)
                             pos end)))
                    ((eq head :qlot-version)
@@ -339,14 +344,15 @@ START is where the section opens."
          (refuse-not-a-list reader pos))))))
 
 (defun check-duplicates (reader items)
-  "Refuse a source listed twice. ITEMS are (section position source) lists."
+  "Refuse a source listed twice. ITEMS are (section position source end) lists."
   (loop with seen = '()
         for item in items
-        do (destructuring-bind (section pos source) item
+        do (destructuring-bind (section pos source end) item
+             (declare (ignore end))
              (let ((same (find-if
                           (lambda (other)
-                            (destructuring-bind (other-section other-pos other-source) other
-                              (declare (ignore other-pos))
+                            (destructuring-bind (other-section other-pos other-source other-end) other
+                              (declare (ignore other-pos other-end))
                               (or (string= (source-identifier source)
                                            (source-identifier other-source))
                                   (and (not (eq section :dists))
@@ -366,28 +372,190 @@ START is where the section opens."
   (or (equal (source-project-name source) "quicklisp")
       (equal (source-identifier source) (quicklisp-distinfo-url))))
 
+;; The byte order mark is not a part of the text.
+(defun strip-bom (content)
+  (string-left-trim (list (code-char #xFEFF)) content))
+
+(defun read-file-content (file)
+  (uiop:read-file-string file :external-format :utf-8))
+
+(defun read-items (file content)
+  "Read and check CONTENT, the text of FILE without a BOM.
+Return the reader and the (section position source end) lists of the entries."
+  (with-input-from-string (stream content)
+    (let* ((reader (%make-reader :file file
+                                 :content content
+                                 :stream stream))
+           (items (loop for (section pos entry end) in (read-sections reader)
+                        collect (list section pos
+                                      (if (eq section :dists)
+                                          (dist-source reader pos entry)
+                                          (entry-source reader pos entry))
+                                      end))))
+      (check-duplicates reader items)
+      (values reader items))))
+
 (defun read-sectioned-qlfile (file)
   "Return the sources of FILE: the dists (Quicklisp first), the development dependencies, then the overrides.
 The later source wins on install."
-  (let ((content (string-left-trim (list (code-char #xFEFF))
-                                   (uiop:read-file-string file :external-format :utf-8))))
-    (with-input-from-string (stream content)
-      (let* ((reader (%make-reader :file file
-                                   :content content
-                                   :stream stream))
-             (items (loop for (section pos entry) in (read-sections reader)
-                          collect (list section pos
-                                        (if (eq section :dists)
-                                            (dist-source reader pos entry)
-                                            (entry-source reader pos entry))))))
-        (check-duplicates reader items)
-        (flet ((sources-of (section)
-                 (loop for (item-section nil source) in items
-                       when (eq item-section section)
-                       collect source)))
-          (append (stable-sort (sources-of :dists)
-                               (lambda (a b)
-                                 (and (quicklisp-source-p a)
-                                      (not (quicklisp-source-p b)))))
-                  (sources-of :dev-dependencies)
-                  (sources-of :overrides)))))))
+  (let ((items (nth-value 1 (read-items file (strip-bom (read-file-content file))))))
+    (flet ((sources-of (section)
+             (loop for (item-section nil source) in items
+                   when (eq item-section section)
+                   collect source)))
+      (append (stable-sort (sources-of :dists)
+                           (lambda (a b)
+                             (and (quicklisp-source-p a)
+                                  (not (quicklisp-source-p b)))))
+              (sources-of :dev-dependencies)
+              (sources-of :overrides)))))
+
+;;
+;; Editing
+;;
+;; Only the text of the entry concerned changes, so that comments and layout stay.
+
+(defun entry-string (entry)
+  "Return ENTRY written on one line."
+  (with-standard-io-syntax
+    (let ((*print-readably* nil)
+          (*print-case* :downcase))
+      (format nil "(~{~S~^ ~})" entry))))
+
+(defun comments-in (content start end)
+  "Return the comments between START and END."
+  (let ((comments '())
+        (pos start))
+    (loop while (< pos end)
+          do (let ((comment-end (block-comment-end content pos)))
+               (cond
+                 (comment-end
+                  (push (subseq content pos comment-end) comments)
+                  (setf pos comment-end))
+                 ((char= (char content pos) #\;)
+                  (let ((newline (position #\Newline content :start pos :end end)))
+                    (push (string-right-trim '(#\Return) (subseq content pos newline))
+                          comments)
+                    (setf pos (or newline end))))
+                 ((char= (char content pos) #\")
+                  (loop do (incf pos)
+                        while (and (< pos end) (char/= (char content pos) #\"))
+                        when (char= (char content pos) #\\)
+                        do (incf pos))
+                  (incf pos))
+                 ((char= (char content pos) #\\)
+                  (incf pos 2))
+                 (t
+                  (incf pos)))))
+    (nreverse comments)))
+
+(defun line-start (content pos)
+  (let ((newline (position #\Newline content :end pos :from-end t)))
+    (if newline (1+ newline) 0)))
+
+(defun indentation (content pos)
+  "Return the blanks before POS on its line, or NIL if something else is there."
+  (let ((indent (subseq content (line-start content pos) pos)))
+    (and (every (lambda (char) (member char '(#\Space #\Tab))) indent)
+         indent)))
+
+(defun insertion-point (content pos)
+  "Return where to start a new line after POS: at the end of its line, after any comments,
+or at POS itself if something else follows on the line."
+  (let ((end pos))
+    (loop
+      (when (<= (length content) end)
+        (return end))
+      (let ((char (char content end))
+            (comment-end (block-comment-end content end)))
+        (cond
+          (comment-end (setf end comment-end))
+          ((member char '(#\Space #\Tab #\Return)) (incf end))
+          ((member char '(#\; #\Newline))
+           (let ((newline (or (position #\Newline content :start end)
+                              (length content))))
+             (return (if (char= (char content (1- newline)) #\Return)
+                         (1- newline)
+                         newline))))
+          (t (return pos)))))))
+
+(defun splice (content start end text)
+  (concatenate 'string (subseq content 0 start) text (subseq content end)))
+
+(defun replace-entry (content start end text eol)
+  "Replace the entry between START and END with TEXT, or delete it if TEXT is NIL.
+The comments inside of it are kept, above TEXT."
+  (let* ((indent (or (indentation content start) "  "))
+         (lines (append (comments-in content start end)
+                        (and text (list text))))
+         (new (format nil (concatenate 'string "~{~A~^" eol indent "~}") lines)))
+    ;; A ';' comment must not swallow what follows.
+    (when (and (not text) lines (char= (char (first (last lines)) 0) #\;))
+      (setf new (concatenate 'string new eol indent)))
+    (if (and (not lines)
+             (indentation content start))
+        (let ((newline (position #\Newline content :start end)))
+          (if (and newline
+                   (every (lambda (char) (member char '(#\Space #\Tab #\Return)))
+                          (subseq content end newline)))
+              (splice content (line-start content start) (1+ newline) "")
+              (splice content start end new)))
+        (splice content start end new))))
+
+(defun insert-entry (content reader items section text eol)
+  "Add TEXT as the last entry of SECTION, appending the section if there's none."
+  (let ((place (assoc section (reverse (reader-sections reader)))))
+    (if place
+        (destructuring-bind (head-end close) (rest place)
+          (let* ((last-item (find-if (lambda (item)
+                                       (< head-end (second item) close))
+                                     items
+                                     :from-end t))
+                 (pos (insertion-point content (if last-item
+                                                   (fourth last-item)
+                                                   head-end)))
+                 (indent (or (and last-item
+                                  (indentation content (second last-item)))
+                             "  ")))
+            (splice content pos pos (concatenate 'string eol indent text))))
+        (format nil (concatenate 'string "~A~:[" eol "~;~](~(~S~)" eol "  ~A)" eol)
+                content
+                (or (string= content "")
+                    (char= (char content (1- (length content))) #\Newline))
+                section
+                text))))
+
+(defun put-library-entry (file entry)
+  "Return the text of FILE with the library ENTRY in it, and whether it replaced one.
+An entry of the same name is replaced where it is; otherwise ENTRY goes to :overrides."
+  (let* ((original (read-file-content file))
+         (content (strip-bom original))
+         (bom (subseq original 0 (- (length original) (length content))))
+         (newline (position #\Newline content))
+         (eol (if (and newline (< 0 newline)
+                       (char= (char content (1- newline)) #\Return))
+                  (coerce '(#\Return #\Newline) 'string)
+                  (string #\Newline)))
+         (text (entry-string entry)))
+    (multiple-value-bind (reader items)
+        (read-items file content)
+      (let* ((same (remove-if-not (lambda (item)
+                                    (and (not (eq (first item) :dists))
+                                         (equal (source-project-name (third item))
+                                                (first entry))))
+                                  items))
+             (new-content
+               (if same
+                   ;; From the last one, so that the positions before stay right.
+                   (loop with result = content
+                         for item in (reverse same)
+                         do (setf result
+                                  (replace-entry result (second item) (fourth item)
+                                                 (and (eq item (first same)) text)
+                                                 eol))
+                         finally (return result))
+                   (insert-entry content reader items :overrides text eol))))
+        ;; Never write what can't be read back.
+        (read-items file new-content)
+        (values (concatenate 'string bom new-content)
+                (not (null same)))))))

@@ -194,6 +194,7 @@
 (deftest read-eval-is-off
   (ok (refusal (lines "(:qlot-version \"2.0\")" "(:overrides (#.(error \"evaluated\")))"))))
 
+;; Dists can't be added yet, nor can anything be removed.
 (deftest add-and-remove-stop
   (with-tmp-directory (tmp)
     (let ((qlfile (merge-pathnames "qlfile" tmp)))
@@ -201,9 +202,137 @@
       (let ((before (read-bytes qlfile)))
         (uiop:with-current-directory (tmp)
           (let ((*default-pathname-defaults* tmp))
-            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "split-sequence")) 'qlot-error))
-            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "alexandria")) 'qlot-error))
-            (ok (signals (qlot/cli::qlot-command-add '("split-sequence")) 'qlot-error))
+            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "dist" "https://example.invalid/d.txt")) 'qlot-error))
+            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "asdf" "3.3.5")) 'qlot-error))
+            (ok (signals (qlot/cli::qlot-command-add '("--no-install" "ql" "--all")) 'qlot-error))
             (ok (signals (qlot/cli::qlot-command-remove '("--no-install" "alexandria")) 'qlot-error))
             (ok (signals (qlot/cli::qlot-command-remove '("nothing")) 'qlot-error))))
         (ok (equalp (read-bytes qlfile) before))))))
+
+(defun add-to (content &rest definitions)
+  "Run `qlot add` for each of DEFINITIONS on a qlfile of CONTENT. Return the new bytes of it and its sources."
+  (with-tmp-directory (tmp)
+    (let ((file (merge-pathnames "qlfile" tmp)))
+      (write-file file content)
+      (uiop:with-current-directory (tmp)
+        (let ((*default-pathname-defaults* tmp))
+          (dolist (definition definitions)
+            (qlot/cli::qlot-command-add (cons "--no-install" (uiop:split-string definition))))))
+      (values (read-bytes file)
+              (mapcar #'describe-source (parse-qlfile file))))))
+
+(defun utf-8 (content)
+  (with-tmp-directory (tmp)
+    (let ((file (merge-pathnames "expected" tmp)))
+      (write-file file content)
+      (read-bytes file))))
+
+;; What `qlot add` takes, and the old line of the same meaning.
+(defparameter *definitions*
+  '(("new" "ql new")
+    ("new --upstream" "ql new :upstream")
+    ("owner/new" "github owner/new")
+    ("github owner/new --ref abc" "github owner/new :ref abc")
+    ("github new owner/repo --branch dev" "github new owner/repo :branch dev")
+    ("github new owner/repo --tag v1" "github new owner/repo :tag v1")
+    ("git new https://example.com/new" "git new https://example.com/new")
+    ("git new https://example.com/new --ref abc" "git new https://example.com/new :ref abc")
+    ("git new https://example.com/new --tag v1" "git new https://example.com/new :tag v1")
+    ("git new https://example.com/new --branch b" "git new https://example.com/new :branch b")
+    ("http new https://example.com/n.tar.gz" "http new https://example.com/n.tar.gz")
+    ("http new https://example.com/n.tar.gz 0123" "http new https://example.com/n.tar.gz 0123")
+    ("local new ../new/" "local new ../new/")
+    ("ql new 2020-01-01" "ql new 2020-01-01")
+    ("ql new --latest" "ql new :latest")
+    ("ultralisp new" "ultralisp new")
+    ("ultralisp new 20200101" "ultralisp new 20200101")
+    ("ql-dist shirakumo new" "ql-dist shirakumo new")
+    ("ql-dist shirakumo new 2020" "ql-dist shirakumo new 2020")))
+
+(deftest add-library
+  (let* ((content (sectioned "(:overrides" "  ;; about a" "  (\"a\") ; keep" ")"
+                             "#| the end |#"))
+         (kept (read-content content)))
+    (loop for (definition old) in *definitions*
+          do (dolist (variant (list #'identity #'crlf #'with-bom
+                                    (lambda (c) (with-bom (crlf c)))))
+               (multiple-value-bind (bytes sources)
+                   (add-to (funcall variant content) definition)
+                 (ok (equal sources (append kept (read-content old))) definition)
+                 ;; One new line, after the last entry's
+                 (let* ((text (map 'string #'code-char bytes))
+                        (before (map 'string #'code-char (utf-8 (funcall variant content))))
+                        (start (mismatch text before))
+                        (added (- (length text) (length before))))
+                   (ok (and start
+                            (< 0 added)
+                            (string= (subseq text (+ start added)) (subseq before start))
+                            (= 1 (count #\Newline text :start start :end (+ start added)))
+                            (eql (not (find #\Return before))
+                                 (not (find #\Return text :start start :end (+ start added)))))
+                       definition)))))))
+
+(deftest add-places-the-entry
+  (flet ((check (before definition after)
+           (dolist (variant (list #'identity #'crlf (lambda (c) (with-bom (crlf c)))))
+             (ok (equalp (add-to (funcall variant before) definition)
+                         (utf-8 (funcall variant after)))
+                 (format nil "~S" before)))))
+    (check (sectioned "(:overrides" "  (\"a\"))") "new"
+           (sectioned "(:overrides" "  (\"a\")" "  (\"new\"))"))
+    (check (sectioned "(:overrides)") "new"
+           (sectioned "(:overrides" "  (\"new\"))"))
+    (check (sectioned "(:overrides ; mine" "    ;; none yet" "    )") "new"
+           (sectioned "(:overrides ; mine" "  (\"new\")" "    ;; none yet" "    )"))
+    (check (sectioned "(:overrides" "    (\"a\") #| one" "    two |#" "    )") "new"
+           (sectioned "(:overrides" "    (\"a\") #| one" "    two |#" "    (\"new\")" "    )"))
+    ;; A missing section is appended
+    (check (sectioned) "new"
+           (sectioned "(:overrides" "  (\"new\"))"))
+    (check (sectioned "(:dev-dependencies" "  (\"a\"))") "new"
+           (sectioned "(:dev-dependencies" "  (\"a\"))" "(:overrides" "  (\"new\"))")))
+  ;; No line end at the end of the file
+  (ok (equalp (add-to "(:qlot-version \"2.0\") ; é" "new")
+              (utf-8 (lines "(:qlot-version \"2.0\") ; é" "(:overrides" "  (\"new\"))")))))
+
+(deftest add-replaces-the-entry
+  (flet ((check (before definitions after)
+           (dolist (variant (list #'identity (lambda (c) (with-bom (crlf c)))))
+             (ok (equalp (apply #'add-to (funcall variant before) definitions)
+                         (utf-8 (funcall variant after)))
+                 (format nil "~S ~S" before definitions)))))
+    (dolist (section '("(:overrides" "(:dev-dependencies"))
+      (check (sectioned section "  (\"a\")" "  (\"new\" :ql \"1\") ; pinned" "  (\"b\"))")
+             '("owner/new")
+             (sectioned section "  (\"a\")" "  (\"new\" :github \"owner/new\") ; pinned" "  (\"b\"))")))
+    ;; Twice
+    (check (sectioned "(:dev-dependencies" "  (\"new\"))")
+           '("ql new 1" "ql new 2")
+           (sectioned "(:dev-dependencies" "  (\"new\" :ql \"2\"))"))
+    (check (sectioned) '("new" "new")
+           (sectioned "(:overrides" "  (\"new\"))"))
+    ;; Comments inside the entry are kept, above it
+    (check (sectioned "(:overrides" "  (\"new\" ; why ) \"" "   :ql #| old |# \"1;\"))")
+           '("new")
+           (sectioned "(:overrides" "  ; why ) \"" "  #| old |#" "  (\"new\"))"))
+    ;; Two entries of the name in one section
+    (check (sectioned "(:overrides" "  (\"new\")" "  (\"a\")" "  (\"new\" :ql-dist \"d\"))")
+           '("ql new 1")
+           (sectioned "(:overrides" "  (\"new\" :ql \"1\")" "  (\"a\")" "  )"))))
+
+(deftest add-refuses
+  (dolist (case '(("(\"other\" :github \"owner/new\")" "owner/new")
+                  ("(\"a\")" "github a b/c --svn x")
+                  ("(\"a\")" "git a")))
+    (destructuring-bind (entry definition) case
+      (with-tmp-directory (tmp)
+        (let ((file (merge-pathnames "qlfile" tmp)))
+          (write-file file (sectioned "(:overrides" (format nil "  ~A)" entry)))
+          (let ((before (read-bytes file)))
+            (uiop:with-current-directory (tmp)
+              (let ((*default-pathname-defaults* tmp))
+                (ok (signals (qlot/cli::qlot-command-add
+                              (cons "--no-install" (uiop:split-string definition)))
+                             'qlot-error)
+                    definition)))
+            (ok (equalp (read-bytes file) before))))))))

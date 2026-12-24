@@ -551,7 +551,7 @@ OPTIONS:
 
       ;; Complete the source type
       (unless (member (first argv)
-                      '("dist" "git" "github" "http" "local" "ql" "ultralisp" "asdf")
+                      '("dist" "git" "github" "http" "local" "ql" "ql-dist" "ultralisp" "asdf")
                       :test 'equal)
         (setf argv
               (if (find #\/ (first argv) :test 'char=)
