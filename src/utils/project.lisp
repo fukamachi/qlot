@@ -45,10 +45,16 @@
           (when (< 0 (length str))
             (let ((current 0))
               (loop with initial = t
-                    for part in rule-parts
+                    for (part . rest) on rule-parts
                     do (when (or (null initial)
                                  starts-with-star)
-                         (let ((pos (search part str :start2 current)))
+                         ;; The part that ends the rule must end the name,
+                         ;; wherever else it occurs
+                         (let ((pos (if (or rest ends-with-star)
+                                        (search part str :start2 current)
+                                        (let ((end (- (length str) (length part))))
+                                          (and (<= current end)
+                                               end)))))
                            (unless pos
                              (return-from out nil))
                            (setf current pos)))

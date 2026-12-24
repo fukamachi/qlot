@@ -647,7 +647,6 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                          (source-version source)))
                              (progress :done "Already have dist ~S version ~S."
                                        (source-project-name source)
-                                       (source-project-name source)
                                        (source-version source)))
                             ((typep source 'source-dist)
                              (with-package-functions #:ql-dist (uninstall version)

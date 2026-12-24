@@ -29,10 +29,11 @@
 (defun init-project (object &key dist)
   (etypecase object
     ((or symbol string)
-     (init-project (asdf:find-system object)))
+     (init-project (asdf:find-system object) :dist dist))
     (asdf:system
      (init-project
-      (asdf:component-pathname object)))
+      (asdf:component-pathname object)
+      :dist dist))
     (pathname
      (unless (uiop:directory-exists-p object)
        (error 'qlot-simple-error

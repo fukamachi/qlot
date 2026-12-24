@@ -168,55 +168,56 @@ Non-existent paths are skipped."
                               :key #'name
                               :test 'equal))))
         (ensure-directories-exist bundle-directory)
-        (when dep-releases
-          (message "Bundling ~D ~:*dependenc~[ies~;y~:;ies~]..."
-                   (length dep-releases))
-          (with-package-functions #:ql-dist (name)
-            (let ((dependency-names (mapcar #'name dependencies))
-                  (omitted '()))
-              (with-package-functions #:ql (bundle-systems)
-                (with-source-registry (`(:source-registry :ignore-inherited-configuration
-                                         (:tree ,project-root)
-                                         ,@(mapcar (lambda (path) `(:tree ,path)) local-project-paths)
-                                         (:also-exclude ".qlot")
-                                         (:also-exclude ,(uiop:native-namestring bundle-directory))))
-                  (with-qlot-unpack-release
-                    (handler-bind ((error
-                                     (lambda (e)
-                                       (when (eq (class-name (class-of e))
-                                                 (uiop:intern* '#:system-not-found '#:ql-bundle))
-                                         (let ((name (uiop:symbol-call '#:ql-bundle '#:system-not-found-system e)))
-                                           (when (or (asdf:find-system name nil)
-                                                     (member name omitted :test #'string=)
-                                                     (when (only-feature-conditional-p name dependencies)
-                                                       (message "Omitting '~A': no dist has it, and it is only required under a feature condition."
-                                                                name)
-                                                       (push name omitted)))
-                                             (invoke-restart (find-restart (uiop:intern* '#:omit '#:ql-bundle) e))))))))
-                      (bundle-systems dependency-names
-                                      :to bundle-directory
-                                      :overwrite t)))))))
-          ;; Delete bundle-info.sexp.
-          (let ((bundle-info.sexp (merge-pathnames #P"bundle-info.sexp" bundle-directory)))
-            (when (uiop:file-exists-p bundle-info.sexp)
-              (delete-file bundle-info.sexp)))
-          ;; Rename bundle.lisp -> setup.lisp.
-          (rename-file (merge-pathnames #P"bundle.lisp" bundle-directory)
-                       (merge-pathnames #P"setup.lisp" bundle-directory))
-          ;; Copy local-projects/asdf.
-          (let ((asdf-directory (merge-pathnames #P"local-projects/asdf/" quicklisp-home)))
-            (when (uiop:directory-exists-p asdf-directory)
-              (uiop:symbol-call '#:ql-bundle '#:copy-directory-tree
-                                asdf-directory
-                                (merge-pathnames #P"local-projects/asdf/" bundle-directory))))
-          ;; Keep local-projects/.
-          (ensure-directories-exist (merge-pathnames #P"local-projects/" bundle-directory))
-          (with-open-file (out (merge-pathnames #P"local-projects/.keep" bundle-directory)
-                               :if-exists :overwrite
-                               :if-does-not-exist :create
-                               :direction :output))
-          (create-local-project-symlinks local-project-paths bundle-directory)
-          (message "Successfully bundled at '~A'." bundle-directory))))))
+        (if dep-releases
+            (message "Bundling ~D ~:*dependenc~[ies~;y~:;ies~]..."
+                     (length dep-releases))
+            (message "Nothing to bundle: no dependencies from a dist."))
+        (with-package-functions #:ql-dist (name)
+          (let ((dependency-names (mapcar #'name dependencies))
+                (omitted '()))
+            (with-package-functions #:ql (bundle-systems)
+              (with-source-registry (`(:source-registry :ignore-inherited-configuration
+                                       (:tree ,project-root)
+                                       ,@(mapcar (lambda (path) `(:tree ,path)) local-project-paths)
+                                       (:also-exclude ".qlot")
+                                       (:also-exclude ,(uiop:native-namestring bundle-directory))))
+                (with-qlot-unpack-release
+                  (handler-bind ((error
+                                   (lambda (e)
+                                     (when (eq (class-name (class-of e))
+                                               (uiop:intern* '#:system-not-found '#:ql-bundle))
+                                       (let ((name (uiop:symbol-call '#:ql-bundle '#:system-not-found-system e)))
+                                         (when (or (asdf:find-system name nil)
+                                                   (member name omitted :test #'string=)
+                                                   (when (only-feature-conditional-p name dependencies)
+                                                     (message "Omitting '~A': no dist has it, and it is only required under a feature condition."
+                                                              name)
+                                                     (push name omitted)))
+                                           (invoke-restart (find-restart (uiop:intern* '#:omit '#:ql-bundle) e))))))))
+                    (bundle-systems dependency-names
+                                    :to bundle-directory
+                                    :overwrite t)))))))
+        ;; Delete bundle-info.sexp.
+        (let ((bundle-info.sexp (merge-pathnames #P"bundle-info.sexp" bundle-directory)))
+          (when (uiop:file-exists-p bundle-info.sexp)
+            (delete-file bundle-info.sexp)))
+        ;; Rename bundle.lisp -> setup.lisp.
+        (rename-file (merge-pathnames #P"bundle.lisp" bundle-directory)
+                     (merge-pathnames #P"setup.lisp" bundle-directory))
+        ;; Copy local-projects/asdf.
+        (let ((asdf-directory (merge-pathnames #P"local-projects/asdf/" quicklisp-home)))
+          (when (uiop:directory-exists-p asdf-directory)
+            (uiop:symbol-call '#:ql-bundle '#:copy-directory-tree
+                              asdf-directory
+                              (merge-pathnames #P"local-projects/asdf/" bundle-directory))))
+        ;; Keep local-projects/.
+        (ensure-directories-exist (merge-pathnames #P"local-projects/" bundle-directory))
+        (with-open-file (out (merge-pathnames #P"local-projects/.keep" bundle-directory)
+                             :if-exists :overwrite
+                             :if-does-not-exist :create
+                             :direction :output))
+        (create-local-project-symlinks local-project-paths bundle-directory)
+        (message "Successfully bundled at '~A'." bundle-directory)))))
 
 (defun bundle-project (object &key exclude output)
   (etypecase object
