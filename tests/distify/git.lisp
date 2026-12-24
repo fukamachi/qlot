@@ -58,8 +58,8 @@
       (testing "releases.txt"
         (ok (uiop:file-exists-p releases.txt))
         (let ((data (parse-space-delimited-file releases.txt)))
-          (equal data
-                 '(("cl-dbi" "qlot://localhost/cl-dbi/git-64941e1848354767e08e57aca90d7c40350bb6b3/archive.tar.gz"
-                    "14465" "9bf32509e09b89333630f6ac39a054b8" "e163fc7a0f899f06c20b2f0aab141e76a37be832"
-                    "cl-dbi-ref-64941e1848354767e08e57aca90d7c40350bb6b3"
-                    "dbi.asd" "dbi-test.asd" "dbd-sqlite3.asd" "dbd-postgres.asd" "dbd-mysql.asd" "cl-dbi.asd"))))))))
+          (ok (equal data
+                     '(("cl-dbi" "qlot://localhost/cl-dbi/git-64941e1848354767e08e57aca90d7c40350bb6b3/archive.tar.gz"
+                        "14465" "9bf32509e09b89333630f6ac39a054b8" "e163fc7a0f899f06c20b2f0aab141e76a37be832"
+                        "cl-dbi-ref-64941e1848354767e08e57aca90d7c40350bb6b3"
+                        "dbi.asd" "dbi-test.asd" "dbd-sqlite3.asd" "dbd-postgres.asd" "dbd-mysql.asd" "cl-dbi.asd")))))))))
