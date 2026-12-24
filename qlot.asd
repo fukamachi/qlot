@@ -28,6 +28,11 @@
   :build-pathname "qlot"
   :entry-point "qlot/cli::main")
 
+;; The file is also copied to .qlot/local-init/, so it doesn't follow the inferred layout.
+(defsystem "qlot/local-init/cache-core"
+  :pathname "local-init"
+  :components ((:file "qlot-20-cache-core")))
+
 (defsystem "qlot/tests"
   :depends-on ("qlot-tests")
   :in-order-to ((test-op (test-op "qlot-tests"))))

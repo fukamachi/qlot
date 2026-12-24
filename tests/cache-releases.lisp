@@ -106,7 +106,7 @@
       (flet ((in (name) (find-symbol (string name) package)))
         (let* ((directory-var (in '#:*cache-directory*))
                (enabled-var (in '#:*cache-enabled*))
-               (copy (in '#:copy-directory))
+               (copy 'qlot/local-init/cache-core::copy-directory)
                (original (fdefinition copy))
                (root (uiop:ensure-directory-pathname software))
                (asd (merge-pathnames "lib-1/lib.asd" root))
