@@ -382,3 +382,168 @@
                                       same-method *existing-wrapper-calls* *primary-calls*)))"
                      *release-install-method-form* local-init *release-install-method-form*))
        :no-cache t))))
+
+(defun write-lines (path &rest lines)
+  (uiop:with-output-file (out (ensure-directories-exist path) :if-exists :supersede)
+    (format out "~{~A~%~}" lines)))
+
+(defun seed-switch-cache (tmp source version &key archive (prefix (format nil "mylib-~A" version)))
+  "Cache VERSION of SOURCE's dist and of its only release, without the network.
+With ARCHIVE, the release is left out of the cache and the dist lists that file."
+  (let* ((name (qlot/source/base:source-dist-name source))
+         (url (format nil "http://example.invalid/~A.txt" name))
+         (md5 (if archive
+                  (ironclad:byte-array-to-hex-string (ironclad:digest-file :md5 archive))
+                  (format nil "md5-~A" version)))
+         (size (if archive
+                   (with-open-file (in archive :element-type '(unsigned-byte 8))
+                     (file-length in))
+                   1))
+         (dist-path (merge-pathnames (format nil "seed-~A/" version) tmp)))
+    (setf (qlot/source/base:source-version source) version)
+    (write-lines (merge-pathnames "distinfo.txt" dist-path)
+                 (format nil "name: ~A" name)
+                 (format nil "version: ~A" version)
+                 (format nil "distinfo-subscription-url: ~A" url)
+                 (format nil "canonical-distinfo-url: ~A" url)
+                 "release-index-url: http://example.invalid/releases.txt"
+                 "system-index-url: http://example.invalid/systems.txt")
+    (write-lines (merge-pathnames "releases.txt" dist-path)
+                 "# project url size file-md5 content-sha1 prefix [system-file1..]"
+                 (format nil "mylib http://example.invalid/mylib-~A.tgz ~A ~A sha1 ~A mylib.asd"
+                         version size md5 prefix))
+    (write-lines (merge-pathnames "systems.txt" dist-path)
+                 "# project system-file system-name [dependency1..dependencyN]"
+                 "mylib mylib mylib")
+    (qlot/cache:save-to-cache source dist-path)
+    (let ((release-path (qlot/cache:release-cache-path (qlot/cache:canonicalize-dist-url url)
+                                                       "mylib" md5)))
+      (unless archive
+        (write-lines (merge-pathnames (format nil "~A/mylib.asd" prefix) release-path)
+                     (format nil "(defsystem \"mylib\" :version \"~A\")" version)))
+      release-path)))
+
+(defun seed-empty-quicklisp-cache (tmp)
+  "Cache an empty \"quicklisp\" dist, which every qlfile includes, and return its source."
+  (let ((source (make-source :dist "quicklisp" "http://example.invalid/quicklisp.txt"))
+        (dist-path (merge-pathnames "seed-quicklisp/" tmp)))
+    (setf (qlot/source/base:source-version source) "2000-01-01")
+    (write-lines (merge-pathnames "distinfo.txt" dist-path)
+                 "name: quicklisp"
+                 "version: 2000-01-01"
+                 "distinfo-subscription-url: http://example.invalid/quicklisp.txt"
+                 "release-index-url: http://example.invalid/releases.txt"
+                 "system-index-url: http://example.invalid/systems.txt")
+    (write-lines (merge-pathnames "releases.txt" dist-path) "#")
+    (write-lines (merge-pathnames "systems.txt" dist-path) "#")
+    (qlot/cache:save-to-cache source dist-path)
+    source))
+
+(deftest switch-to-cached-version
+  (dolist (arguments '((:dist "example" "http://example.invalid/example.txt")
+                       (:ql "mylib" :latest)
+                       (:ultralisp "mylib")))
+    (testing (format nil "~(~A~) source" (first arguments))
+      (with-tmp-directory (tmp)
+        (let* ((qlot/cache:*cache-directory* (merge-pathnames "cache/" tmp))
+               (qlot/cache:*cache-enabled* t)
+               (source (apply #'make-source arguments))
+               (quicklisp (seed-empty-quicklisp-cache tmp))
+               (qlfile (merge-pathnames "project/qlfile" tmp))
+               (home (merge-pathnames "project/.qlot/" tmp)))
+          (dolist (version '("2001-01-01" "2002-02-02"))
+            (seed-switch-cache tmp source version))
+          (write-lines qlfile
+                       "dist quicklisp http://example.invalid/quicklisp.txt"
+                       (format nil "~(~A~) ~{~A~^ ~}"
+                                      (first arguments)
+                                      (remove :latest (rest arguments))))
+          (call-without-http-fetches
+           (lambda ()
+             ;; A, then B, then back to the cached A
+             (dolist (version '("2001-01-01" "2002-02-02" "2001-01-01"))
+               (setf (qlot/source/base:source-version source) version)
+               (qlot/utils/qlot:dump-qlfile-lock
+                (merge-pathnames "qlfile.lock" (uiop:pathname-directory-pathname qlfile))
+                (list quicklisp source))
+               (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                                   :install-deps nil :concurrency 1)
+               (qlot/utils/ql:with-quicklisp-home home
+                 ;; What `ql:quickload` does for a system that is not installed yet
+                 (qlot/install:with-release-cache
+                   (uiop:symbol-call :ql-dist :ensure-installed
+                                     (uiop:symbol-call :ql-dist :find-system "mylib")))
+                 (let* ((system (uiop:symbol-call :ql-dist :find-system "mylib"))
+                        (asd (uiop:symbol-call :ql-dist :installed-asdf-system-file system)))
+                   (ok (and asd (search version (uiop:read-file-string asd)))
+                       (format nil "Loads version ~A" version))))))))))))
+
+(defun call-with-local-download (archive function)
+  "Call FUNCTION with every download answered by ARCHIVE."
+  (call-without-http-fetches
+   (lambda ()
+     (flet ((copy-archive (url file &rest args)
+              (declare (ignore url args))
+              (uiop:copy-file archive file)
+              (values nil (probe-file file))))
+       (let ((fetch-schemes (uiop:intern* '#:*fetch-scheme-functions* '#:ql-http)))
+         ;; CALL-WITHOUT-HTTP-FETCHES puts the original function back
+         (setf (symbol-function 'qlot/http:fetch) #'copy-archive)
+         (progv (list fetch-schemes)
+             (list (mapcar (lambda (entry) (cons (car entry) #'copy-archive))
+                           (symbol-value fetch-schemes)))
+           (funcall function)))))))
+
+(deftest switch-to-cached-version-sharing-a-directory-name
+  (dolist (arguments '((:dist "example" "http://example.invalid/example.txt")
+                       (:ql "mylib" :latest)
+                       (:ultralisp "mylib")))
+    (testing (format nil "~(~A~) source, only the metadata of the older version cached"
+                     (first arguments))
+      (with-tmp-directory (tmp)
+        (let* ((qlot/cache:*cache-directory* (merge-pathnames "cache/" tmp))
+               (qlot/cache:*cache-enabled* t)
+               (source (apply #'make-source arguments))
+               (quicklisp (seed-empty-quicklisp-cache tmp))
+               (qlfile (merge-pathnames "project/qlfile" tmp))
+               (home (merge-pathnames "project/.qlot/" tmp))
+               (archive (merge-pathnames "mylib.tgz" tmp))
+               (newer nil))
+          (write-lines (merge-pathnames "archive/mylib/mylib.asd" tmp)
+                       "(defsystem \"mylib\" :version \"2001-01-01\")")
+          (write-lines (merge-pathnames "archive/mylib/older-only.lisp" tmp) ";; older")
+          (uiop:run-program (list "tar" "czf" (uiop:native-namestring archive)
+                                  "-C" (uiop:native-namestring (merge-pathnames "archive/" tmp))
+                                  "mylib"))
+          (seed-switch-cache tmp source "2001-01-01" :prefix "mylib" :archive archive)
+          (setf newer (seed-switch-cache tmp source "2002-02-02" :prefix "mylib"))
+          ;; As a release saved to the cache is
+          (qlot/cache::make-directory-read-only newer)
+          (write-lines qlfile
+                       "dist quicklisp http://example.invalid/quicklisp.txt"
+                       (format nil "~(~A~) ~{~A~^ ~}"
+                               (first arguments)
+                               (remove :latest (rest arguments))))
+          (call-with-local-download
+           archive
+           (lambda ()
+             (dolist (version '("2002-02-02" "2001-01-01"))
+               (setf (qlot/source/base:source-version source) version)
+               (qlot/utils/qlot:dump-qlfile-lock
+                (merge-pathnames "qlfile.lock" (uiop:pathname-directory-pathname qlfile))
+                (list quicklisp source))
+               (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                                   :install-deps nil :concurrency 1)
+               (qlot/utils/ql:with-quicklisp-home home
+                 (qlot/install:with-release-cache
+                   (uiop:symbol-call :ql-dist :ensure-installed
+                                     (uiop:symbol-call :ql-dist :find-system "mylib")))
+                 (let* ((system (uiop:symbol-call :ql-dist :find-system "mylib"))
+                        (asd (uiop:symbol-call :ql-dist :installed-asdf-system-file system)))
+                   (ok (and asd (search version (uiop:read-file-string asd)))
+                       (format nil "Loads version ~A" version)))))))
+          (ok (search "2002-02-02"
+                      (uiop:read-file-string (merge-pathnames "mylib/mylib.asd" newer)))
+              "The newer version's cached release keeps its content")
+          (ng (uiop:file-exists-p (merge-pathnames "mylib/older-only.lisp" newer))
+              "Nothing is added to the newer version's cached release"))))))
