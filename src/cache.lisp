@@ -571,6 +571,21 @@ embedded newlines."
               when (uiop:directory-exists-p dir) collect dir)
         (uiop:subdirectories sources-cache))))
 
+(defun discard-installed-state (dist-path)
+  "Delete what Quicklisp derived from the version of the dist in DIST-PATH.
+It reads the cdb files and installed markers in preference to the metadata,
+and unpacks a release into software/, through any link left there."
+  (dolist (file '("releases.cdb" "systems.cdb"))
+    (uiop:delete-file-if-exists (merge-pathnames file dist-path)))
+  (let ((installed (merge-pathnames "installed/" dist-path))
+        (software (merge-pathnames "software/" dist-path)))
+    (when (uiop:directory-exists-p installed)
+      (uiop:delete-directory-tree installed :validate t))
+    (when (uiop:directory-exists-p software)
+      ;; Unlink first: the targets are shared with other projects.
+      (remove-symlinks-in-directory software)
+      (uiop:delete-directory-tree software :validate t))))
+
 (defun restore-from-cache (source dist-path)
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
   (let ((restored-paths nil))
@@ -579,6 +594,7 @@ embedded newlines."
           (let ((metadata-cache (cache-metadata-path source))
                 (sources-cache (cache-sources-path source)))
             (ensure-directories-exist dist-path)
+            (discard-installed-state dist-path)
             ;; copy metadata files
             (dolist (file +metadata-files+)
               (let ((src (merge-pathnames file metadata-cache))
