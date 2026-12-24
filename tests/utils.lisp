@@ -18,6 +18,8 @@
   (:import-from #:qlot/utils/qlot)
   (:import-from #:qlot/utils/git
                 #:git-ref)
+  (:import-from #:qlot/utils/file
+                #:replace-file-content)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory))
 (in-package #:qlot-tests/utils)
@@ -196,3 +198,28 @@
     (let ((*default-pathname-defaults* *default-pathname-defaults*))
       (ok (search "a~~b" (qlot-command-output "check" "--dir" (uiop:native-namestring dir)))
           "the list of missing projects"))))
+
+#+(and sbcl (not win32))
+(deftest replace-file-content-mode-tests
+  (with-tmp-directory (dir)
+    (flet ((mode (file)
+             (logand (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring file)))
+                     #o7777)))
+      (dolist (name '("qlfile" "qlfile.lock"))
+        (let ((file (merge-pathnames name dir)))
+          (dolist (bits '(#o600 #o664 #o400))
+            (uiop:delete-file-if-exists file)
+            (with-open-file (out file :direction :output)
+              (write-string "old" out))
+            (sb-posix:chmod (uiop:native-namestring file) bits)
+            (replace-file-content file "new")
+            (ok (= (mode file) bits)
+                (format nil "~A stays ~O" name bits))
+            (ok (equal (uiop:read-file-string file) "new")))))
+      (let ((plain (merge-pathnames "plain" dir))
+            (new (merge-pathnames "new" dir)))
+        (with-open-file (out plain :direction :output)
+          (write-string "x" out))
+        (replace-file-content new "x")
+        (ok (= (mode new) (mode plain))
+            "a new file gets the mode of any new file")))))
