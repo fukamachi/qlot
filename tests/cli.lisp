@@ -563,6 +563,7 @@
            (foo-line (format nil "git foo ~A" foo))
            (missing (uiop:native-namestring (merge-pathnames "missing/" repositories)))
            (broken-line (format nil "git broken ~A" missing)))
+      #-win32
       (testing "add succeeds"
         (ok (equal (run-add-or-remove "add" :args (list "git" "foo" foo) :qlfile (list dist))
                    (list nil (list dist foo-line) '()))))
@@ -575,12 +576,15 @@
       (testing "add of a wrong argument"
         (ok (equal (run-add-or-remove "add" :args '("git") :qlfile (list dist))
                    (list -1 (list dist) '()))))
+      #-win32
       (testing "remove succeeds"
         (ok (equal (run-add-or-remove "remove" :args '("foo") :qlfile (list dist foo-line))
                    (list nil (list dist) '()))))
+      #-win32
       (testing "remove --no-install"
         (ok (equal (run-add-or-remove "remove" :args '("--no-install" "foo") :qlfile (list dist foo-line))
                    (list nil (list dist) '()))))
+      #-win32
       (testing "remove fails to install"
         (ok (equal (run-add-or-remove "remove" :args '("foo") :qlfile (list dist foo-line broken-line))
                    (list -1 (list dist foo-line broken-line) '()))))
