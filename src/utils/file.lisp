@@ -1,5 +1,7 @@
 (defpackage #:qlot/utils/file
   (:use #:cl)
+  (:import-from #:qlot/local-init/cache-core
+                #:copy-directory)
   (:import-from #:qlot/utils
                 #:generate-random-string)
   (:export #:copy-directory
@@ -9,19 +11,6 @@
 #+(and sbcl (not win32))
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-posix))
-
-(defun copy-directory (dir destination &key exclude)
-  (let ((files
-          (remove-if (or exclude (constantly nil)) (uiop:directory-files dir))))
-    (when files
-      (ensure-directories-exist destination)
-      (dolist (file files)
-        (uiop:copy-file file
-                        (merge-pathnames (file-namestring file) destination)))))
-  (dolist (subdir (uiop:subdirectories dir))
-    (copy-directory subdir
-                    (merge-pathnames (enough-namestring subdir dir) destination)
-                    :exclude exclude)))
 
 (defun link-target (file)
   "Return the file that writing to FILE would change, following symbolic links."
