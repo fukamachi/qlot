@@ -5,6 +5,7 @@ on:
   pull_request:
   schedule:
     - cron: '0 15 * * *'
+  workflow_dispatch:
 
 jobs:
   test-unix:
@@ -111,15 +112,18 @@ jobs:
         run: |
           ros -e '(sb-ext:disable-debugger)' -s rove -s qlot-tests -e '(unless (rove:run :qlot-tests) (uiop:quit 1))'
 
-  # setup.sh segfaulted under MSYS2 on `next`; running it for both branches shows
-  # whether `next` alone has the fault. The result is read from the log.
+  # setup.sh segfaults under MSYS2; running it over releases, branches and SBCL
+  # versions shows whether it ever worked. The result is read from the log, so it
+  # runs only by hand (and on a push to t261-msys2, to run it once now).
   test-setup-msys2:
-    name: setup.sh of ${{ matrix.branch }} under MSYS2
+    name: setup.sh of ${{ matrix.ref }} with SBCL ${{ matrix.sbcl }} under MSYS2
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/t261-msys2'
     runs-on: windows-latest
     continue-on-error: true
     strategy:
       matrix:
-        branch: [master, next]
+        ref: ['1.7.5', '1.8.0', '1.8.8', master, next]
+        sbcl: ['2.4.0', '2.6.11']
       fail-fast: false
 
     defaults:
@@ -135,8 +139,12 @@ jobs:
             mingw-w64-ucrt-x86_64-roswell
       - name: Set up Roswell
         run: ros setup
-      - name: Clone ${{ matrix.branch }}
-        run: git clone -c core.autocrlf=input --branch ${{ matrix.branch }} https://github.com/fukamachi/qlot ~/qlot-under-test
+      - name: Install SBCL ${{ matrix.sbcl }}
+        run: ros install sbcl-bin/${{ matrix.sbcl }}
+      - name: Clone ${{ matrix.ref }}
+        run: git clone -c core.autocrlf=input --branch ${{ matrix.ref }} https://github.com/fukamachi/qlot ~/qlot-under-test
+      - name: Print the SBCL version in use
+        run: ros run -- --version
       - name: Run setup.sh
         # A step that times out fails, which continue-on-error covers
         timeout-minutes: 30
