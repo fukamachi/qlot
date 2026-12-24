@@ -2,9 +2,11 @@
   (:use #:cl)
   (:import-from #:qlot/add
                 #:definition-entry)
+  (:import-from #:qlot/line
+                #:trim-comment
+                #:comment-text)
   (:import-from #:qlot/parser
-                #:parse-qlfile
-                #:trim-comment)
+                #:parse-qlfile)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
                 #:check-content
@@ -37,16 +39,11 @@
   section
   entry
   source
+  lineno
+  line      ; the old line
   text      ; the old line without its comment
   comments  ; of the lines above
   comment)  ; of the line itself
-
-(defun comment-text (comment)
-  "Return the old COMMENT, which starts with its '#' or ';', as a ';;' comment."
-  (format nil ";;~@[ ~A~]"
-          (let ((text (string-trim '(#\Space #\Tab)
-                                   (string-left-trim '(#\# #\;) comment))))
-            (and (string/= text "") text))))
 
 (defun convert-line (text qlfile)
   "Return the section, the entry and the source of the old line TEXT."
@@ -98,6 +95,8 @@
                       (push (make-item :section section
                                              :entry entry
                                              :source source
+                                             :lineno lineno
+                                             :line line
                                              :text text
                                              :comments (nreverse pending)
                                              :comment comment)
@@ -120,6 +119,30 @@
   "Whether DEFINITION is a library that dists compete with."
   (not (typep (item-source definition)
               '(or source-dist source-asdf source-local))))
+
+;; Sections give Quicklisp no other name, and qlfile.lock is read by the names in it.
+(defun refuse-renamed-quicklisp (definitions qlfile)
+  "Refuse a ql-dist line which refers to Quicklisp by another name, telling what to write."
+  (let ((names (loop for definition in definitions
+                     for name = (and (quicklisp-p definition)
+                                     (source-project-name (item-source definition)))
+                     ;; A dist given only by the official URL has no name.
+                     when (and name (string/= name "quicklisp"))
+                     collect name)))
+    (dolist (definition definitions)
+      (destructuring-bind (project &key ql-dist version &allow-other-keys)
+          (if (eq (item-section definition) :overrides)
+              (item-entry definition)
+              '(nil))
+        (when (member ql-dist names :test #'equal)
+          (error 'qlfile-parse-failed
+                 :file qlfile
+                 :lineno (item-lineno definition)
+                 :line (item-line definition)
+                 :error (make-condition
+                         'qlot-simple-error
+                         :format-control "Sections give the Quicklisp dist no other name than 'quicklisp'. Write `ql-dist quicklisp ~A~@[ ~A~]` instead."
+                         :format-arguments (list project version))))))))
 
 (defun warn-priorities (definitions)
   "Warn about the priorities of the old form which sections can't express."
@@ -183,6 +206,7 @@
   (let ((content (uiop:read-file-string qlfile :external-format :utf-8)))
     (multiple-value-bind (definitions head tail)
         (read-definitions content qlfile)
+      (refuse-renamed-quicklisp definitions qlfile)
       (let ((new-content
               (format nil (if (find #\Return content)
                               "~{~A~C~%~}"

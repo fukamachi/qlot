@@ -142,63 +142,149 @@
                    (princ-to-string e)))
           (assert (equalp before (read-bytes file))))))))
 
-;; Each case: the lines after the header, the line number, and texts the message holds.
-;; The header is line 1.
+;; Each case: the lines after the header, the line number, what to write (NIL when the entry only has
+;; to go) and texts the message holds. The header is line 1.
 (defparameter *refused*
-  '((("(:extras)") 2 "Unknown section" "newer Qlot")
-    (("(:overrides" "  (\"a\" :svn \"u\"))") 3 "Unknown key :svn" "newer Qlot")
-    (("(:overrides" "  (\"a\" foo 1))") 3 "Unknown key foo" "newer Qlot")
-    (("(:overrides" "  (\"a\" :github \"o/a\" :md5 \"1\"))") 3 "Invalid keys or values")
-    (("(:overrides" "  (\"a\" :git \"u\" :path \"p\"))") 3 "Invalid keys or values")
-    (("(:overrides" "  (\"a\" :github))") 3 "Invalid keys or values")
-    (("(:overrides" "  (\"a/b\"))") 3 "name")
-    (("(:overrides" "  (a))") 3 "library name")
-    (("(:dists" "  (:extra \"u\"))") 3 "Unknown entry" "newer Qlot")
-    (("(:dists" "  (:asdf))") 3 "Invalid ASDF tag")
-    (("(:dists" "  (:quicklisp 1))") 3 "Invalid Quicklisp version")
-    (("(:dists" "  (:dist \"d\"))") 3 "Invalid dist")
-    (("ql alexandria") 2 "old syntax")
-    (("dist http://example.com/d.txt") 2 "old syntax")
-    (("(:overrides" "  git a https://example.com/a)") 3 "old syntax")
-    (("(:overrides" "  (\"b\")" "  ql a 2020-01-01" ")") 4 "old syntax")
-    (("(:dists" "  ql :all 2020-01-01)") 3 "old syntax")
-    (("local rove ~/Programs/lib/rove") 2 "old syntax" "~/Programs/lib/rove")
-    (("# note") 2 "Comments start with ';'")
-    (("(:overrides" "  (\"a\") # note" ")") 3 "Comments start with ';'")
-    (("(:overrides" "  (\"a\" # note" "  ))") 3 "Comments start with ';'")
-    (("(\"a\")") 2 "outside of any section")
-    (("(:overrides" "  (\"a\"))" "(:dev-dependencies" "  (\"a\" :ql \"1\"))") 5 "'a' is already listed at line 3")
-    (("(:overrides" "  (\"a\")" "  (\"a\" :ql \"1\"))") 4 "'a' is already listed at line 3")
-    (("(:overrides" "  (\"a\")") 2 "not closed")
-    (("(:overrides" "  (\"a\")" "(:dists)") 4 "section is not closed")
-    (("(:overrides))") 2 "extra ')'")
-    (("(:overrides" "  (\"a\" :git \"u))") 3 "not closed")
-    (("(:qlot-version \"2.0\")") 2 "written twice")
-    (("(") 2 "not closed")
-    (("(:overrides" "#| open") 3 "not closed")))
+  '((("(:extras)") 2 "(:overrides" "Unknown section" "newer Qlot")
+    (("(:overrides" "  (\"a\" :svn \"u\"))") 3 "(\"a\")" "Unknown key :svn" "newer Qlot")
+    (("(:overrides" "  (\"a\" foo 1))") 3 "(\"a\")" "Unknown key foo" "newer Qlot")
+    (("(:overrides" "  (\"a\" :github \"o/a\" :md5 \"1\"))") 3 "(\"a\" :github \"o/a\")" "Invalid keys or values")
+    (("(:overrides" "  (\"a\" :git \"u\" :path \"p\"))") 3 "(\"a\" :git \"u\")" "Invalid keys or values")
+    (("(:overrides" "  (\"a\" :github))") 3 "(\"a\" :github \"OWNER/REPO\")" "Invalid keys or values")
+    (("(:overrides" "  (\"a\" :ql 1 :ql \"2\"))") 3 "(\"a\" :ql :latest)" "Invalid keys or values")
+    (("(:overrides" "  (\"a/b\"))") 3 "(\"NAME\")" "name")
+    (("(:overrides" "  (\"a/b\" :git \"u\"))") 3 "(\"NAME\" :git \"u\")" "name")
+    (("(:overrides" "  (a :git \"u\"))") 3 "(\"a\" :git \"u\")" "library name")
+    (("(:overrides" "  (:git \"u\"))") 3 "(\"NAME\")" "library name")
+    (("(:overrides" "  (\"a\" . \"b\"))") 3 "(\"a\")" "library name")
+    (("(:dists" "  (:extra \"https://example.com/d.txt\"))") 3 "(:dist \"https://example.com/d.txt\")" "Unknown entry" "newer Qlot")
+    (("(:dists" "  (:asdf))") 3 "(:asdf \"TAG\")" "Invalid ASDF tag")
+    (("(:dists" "  (:asdf \"3.3.5\" \"x\"))") 3 "(:asdf \"3.3.5\")" "Invalid ASDF tag")
+    (("(:dists" "  (:quicklisp 1))") 3 "(:quicklisp)" "Invalid Quicklisp version")
+    (("(:dists" "  (:quicklisp \"2020-01-01\" 1))") 3 "(:quicklisp \"2020-01-01\")" "Invalid Quicklisp version")
+    (("(:dists" "  (:dist \"d\"))") 3 "(:dist \"d\" \"https://URL\")" "Invalid dist")
+    (("(:dists" "  (:dist \"d\" \"https://example.com/d.txt\" 1))") 3 "(:dist \"d\" \"https://example.com/d.txt\")" "Invalid dist")
+    (("(:dists" "  (:dist \"a/b\" \"https://example.com/d.txt\"))") 3 "(:dist \"NAME\" \"https://example.com/d.txt\")" "name")
+    (("ql alexandria") 2 "(:overrides (\"alexandria\"))" "old syntax")
+    (("dist http://example.com/d.txt") 2 "(:dists (:dist \"https://example.com/d.txt\"))" "old syntax")
+    (("(:overrides" "  git a https://example.com/a)") 3 "(\"a\" :git \"https://example.com/a\")" "old syntax")
+    (("(:overrides" "  (\"b\")" "  ql a 2020-01-01 # why" ")") 4 "(\"a\" :ql \"2020-01-01\") ;; why" "old syntax")
+    (("(:dists" "  ql :all 2020-01-01)") 3 "(:quicklisp \"2020-01-01\")" "old syntax")
+    (("(:overrides" "  asdf 3.3.5)") 3 "(:dists (:asdf \"3.3.5\"))" "old syntax" "outside of")
+    (("(:overrides" "  asdf 3.3.5" ")") 3 "(:dists (:asdf \"3.3.5\"))" "old syntax" "outside of")
+    (("local rove ~/Programs/lib/rove") 2 "(:overrides (\"rove\" :path \"~/Programs/lib/rove\"))" "old syntax")
+    (("local rove C:\\lib\\rove\\") 2 "(:overrides (\"rove\" :path \"C:\\\\lib\\\\rove\\\\\"))" "old syntax")
+    (("(:overrides" "  \"a\")") 3 "(\"a\")" "An entry is a list")
+    (("(:overrides" "  what is this)") 3 "(\"NAME\")" "Not an entry")
+    (("(:dists" "  what is this)") 3 "(:dist \"https://URL\")" "Not an entry")
+    (("# note") 2 ";; note" "Comments start with ';'")
+    (("(:overrides" "  (\"a\") # note" ")") 3 ";; note" "Comments start with ';'")
+    (("(:overrides" "  (\"a\" # note" "  ))") 3 ";; note" "Comments start with ';'")
+    ;; A '#' in a string is not a comment.
+    (("(:overrides" "  (\"a\" :git \"https://x/a#b\" # c" "  ))") 3 ";; c" "Comments start with ';'")
+    (("(:overrides" "  (#.foo))") 3 "(\"NAME\")")
+    (("(\"a\")") 2 "(:overrides (\"a\"))" "outside of any section")
+    (("(:quicklisp)") 2 "(:dists (:quicklisp))" "outside of :dists")
+    (("(:overrides" "  (\"a\"))" "(:dev-dependencies" "  (\"a\" :ql \"1\"))") 5 nil "'a' is already listed at line 3" "Delete `(\"a\" :ql \"1\")`")
+    (("(:overrides" "  (\"a\")" "  (\"a\" :ql \"1\"))") 4 nil "'a' is already listed at line 3" "Delete `(\"a\" :ql \"1\")`")
+    (("(:overrides" "  (\"a\")" "  (\"a\" :ql \"1\")" ")") 4 nil "'a' is already listed at line 3" "Delete `(\"a\" :ql \"1\")`")
+    (("(:overrides" "  (\"a\")") 2 ")" "not closed")
+    (("(:overrides" "  (\"a\")" "(:dists)") 4 ")" "section is not closed")
+    (("(:overrides))") 2 nil "extra ')'" "Delete `)`")
+    (("(:overrides)" ")") 3 nil "extra ')'" "Delete `)`")
+    (("(:overrides" "  (\"a\" :git \"u))") 3 "(\"a\" :git \"u\")" "not closed")
+    (("(:overrides (\"a))") 2 "(\"a\")" "not closed")
+    (("(:overrides" "  (alexandria\")" "  (\"lsx\" :git \"https://github.com/f/lsx\"))") 3 "(\"alexandria\")" "not closed")
+    (("(:overrides" "  (alexandria\" :ql \"1\"))") 3 "(\"alexandria\" :ql \"1\")" "not closed")
+    (("(:overrides" "  (\"lsx :git \"https://github.com/f/lsx\"))") 3 "(\"lsx\" :git \"https://github.com/f/lsx\")" "not closed")
+    (("(:overrides" "  (\"x\" :path my dir/\"))") 3 "(\"x\" :path \"my dir/\")" "not closed")
+    (("(:overrides" "  (\"x\" :path \"my dir/))") 3 "(\"x\" :path \"my dir/\")" "not closed")
+    (("(:overrides" "  (\"a\"" "   :git \"u))") 4 ":git \"u\")" "not closed")
+    (("(:qlot-version \"2.0\")") 2 nil "written twice" "Delete `(:qlot-version \"2.0\")`")
+    (("(") 2 ")" "not closed")
+    (("(:overrides" "#| open") 3 "|#" "not closed")
+    (("(:overrides)" "#| open") 3 "|#" "not closed")
+    (("(:overrides (#| x") 2 "|#" "not closed")
+    (("(:overrides" "  (\"a\" :ql \"1\"" "  (\"b\"))") 3 "(\"a\" :ql \"1\")" "not closed")
+    (("(:overrides (\"a\" :ql \"1\"" "  (\"b\"))") 2 "(\"a\" :ql \"1\")" "not closed")
+    (("(:dists" "  ())") 3 "(:dist \"https://URL\")" "Unknown entry")
+    (("(:overrides" "  (\"a\" :ql \"1\" ; why" "  (\"b\"))") 3 "(\"a\" :ql \"1\")" "not closed")
+    ;; An entry over several lines is closed, not replaced: the entry after it stays.
+    (("(:overrides" "  (\"a\"" "   :github \"o/a\" ; why" "  ;; b" "  (\"b\")" "))")
+     4 ":github \"o/a\")" "not closed")
+    (("(:overrides" "  (" "  (\"b\")))") 3 "()" "not closed")
+    (("(\"a\" :ql \"1\"" "(:dists))") 2 "(\"a\" :ql \"1\")" "not closed")
+    ;; An entry over several lines is replaced as a whole.
+    (("(:overrides" "  (\"a\"" "   :svn \"u\"))") 3 "(\"a\")" "instead of the entry on lines 3 to 4")))
+
+(defun suggestion (message)
+  "Return the line which MESSAGE tells to write."
+  (let ((start (and message (search "Write `" message :from-end t))))
+    (when start
+      (incf start (length "Write `"))
+      (subseq message start (position #\` message :start start)))))
 
 (deftest refused
-  (loop for (body lineno . texts) in *refused*
+  (loop for (body lineno line . texts) in *refused*
         for message = (refusal (apply #'lines "(:qlot-version \"2.0\")" body))
         do (ok message (format nil "~S" body))
            (ok (and message (search (format nil "line ~A" lineno) message)) message)
            (ok (and message (search "qlfile" message)))
-           (ok (and message (not (search "Write `" message))) "suggests no line")
+           (ok (equal (suggestion message) line) message)
            (dolist (text texts)
              (ok (and message (search text message)) text))))
 
+(deftest refused-old-line-suggests-the-same-entry
+  (loop for (nil old) in (append *library-entries* *dist-entries*)
+        for dists = (find old *dist-entries* :key #'second :test #'equal)
+        do (dolist (section (list nil (if dists "(:dists" "(:overrides")
+                                 (if dists "(:dists" "(:dev-dependencies")))
+             (let* ((body (if section
+                              (list section (format nil "  ~A" old) ")")
+                              (list old)))
+                    (line (suggestion (refusal (apply #'sectioned body))))
+                    (fixed (substitute (or line "") (if section (second body) old)
+                                       body :test #'equal :count 1)))
+               (ok (equal (read-content (apply #'sectioned fixed))
+                          (read-content (lines old)))
+                   (format nil "~A in ~A: ~A" old section line))))))
+
+(deftest refused-missing-quote
+  (let ((body '("(:overrides"
+                "  (\"alexandria\")"
+                "  (\"lsx\" :git \"https://github.com/f/lsx\")"
+                "  (\"a\" :github \"o/a\" :tag \"v1\"))")))
+    (loop for line in (rest body)
+          for lineno from 3
+          do (loop for pos = (position #\" line) then (position #\" line :start (1+ pos))
+                   while pos
+                   do (let* ((broken (substitute (remove #\" line :start pos :count 1) line
+                                                 body :test #'equal))
+                             (message (refusal (apply #'sectioned broken)))
+                             ;; sectioned puts a comment and a blank line above the header
+                             (place (format nil "line ~A" (+ lineno 2))))
+                        (ok (and message (search place message)
+                                 (suggestion message)
+                                 (equal (string-right-trim ")" (suggestion message))
+                                        (string-right-trim ")" (string-trim " " line))))
+                            message))))))
+
 (deftest refused-header
-  (dolist (content (list (lines "; c" "(:overrides)")
-                         (lines "; c" "(:qlot-version 2)")
-                         (lines "; c" "(:qlot-version \"1.0\")")))
-    (let ((message (refusal content)))
-      (ok (and message (search "line 2" message)) message)
-      (ok (and message (search "header" message)))
-      (ok (and message (not (search "Write `" message))))))
+  (loop for (content line) in (list (list (lines "; c" "(:overrides)") "(:qlot-version \"2.0\")")
+                                    (list (lines "; c" "(:qlot-version 2)") "(:qlot-version \"2.0\")")
+                                    (list (lines "; c" "(:qlot-version \"1.0\")") "(:qlot-version \"2.0\")"))
+        do (let ((message (refusal content)))
+             (ok (and message (search "line 2" message)) message)
+             (ok (and message (search "header" message)))
+             (ok (equal (suggestion message) line))))
+  ;; The header without its ')' holds the whole file: only its line changes.
+  (let ((message (refusal (lines "(:qlot-version \"2.0\"" "(:overrides" "  (\"a\")" "  (\"b\")))"))))
+    (ok (and message (search "line 1" message)) message)
+    (ok (equal (suggestion message) "(:qlot-version \"2.0\")") message))
   (let ((message (refusal (lines "(:qlot-version \"3.1\")" "(:new-section)"))))
     (ok (and message (search "3.1" message) (search "2.0" message)) message)
     (ok (and message (search "line 1" message)))
-    (ok (and message (not (search "Write `" message))))))
+    (ok (equal (suggestion message) "(:qlot-version \"2.0\")"))))
 
 (deftest read-eval-is-off
   (ok (refusal (lines "(:qlot-version \"2.0\")" "(:overrides (#.(error \"evaluated\")))"))))
@@ -816,3 +902,29 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
           (ok (equal (locked-names (uiop:read-file-string (merge-pathnames "qlfile.lock" tmp)))
                      '("quicklisp" "a"))
               broken))))))
+
+(deftest migrate-renamed-quicklisp
+  (with-distinfo
+    (loop for (reference written) in '(("ql-dist myql foo" "ql-dist quicklisp foo")
+                                       ("ql-dist myql bar 2020 # why" "ql-dist quicklisp bar 2020"))
+          do (let ((old (lines "dist myql https://beta.quicklisp.org/dist/quicklisp.txt"
+                               "ql a" reference)))
+               (with-tmp-directory (tmp)
+                 (let ((file (merge-pathnames "qlfile" tmp)))
+                   (write-file file old)
+                   (let ((message (handler-case
+                                      (uiop:with-current-directory (tmp)
+                                        (let ((*default-pathname-defaults* tmp))
+                                          (qlot/cli::qlot-command-migrate '())
+                                          nil))
+                                    (qlot-error (e) (princ-to-string e)))))
+                     (ok (and message (search "line 3" message)) message)
+                     (ok (equal (suggestion message) written) message)
+                     (ok (equal (uiop:read-file-string file) old) "left as it was"))))))))
+
+(deftest migrate-url-only-quicklisp
+  (with-distinfo
+    (let ((content (migrate (lines "dist http://beta.quicklisp.org/dist/quicklisp.txt"
+                                   "github fukamachi/rove"))))
+      (ok (search "(\"rove\" :github \"fukamachi/rove\")" content) content)
+      (ok (search "(:quicklisp :latest)" content) content))))

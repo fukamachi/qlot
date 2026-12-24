@@ -1,45 +1,18 @@
 (defpackage #:qlot/add
   (:use #:cl)
-  (:import-from #:qlot/parser
+  (:import-from #:qlot/line
                 #:parse-qlfile-line)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
+                #:source-entry
                 #:put-entry
                 #:remove-entries)
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
-                #:source=
-                #:source-dist
-                #:source-distribution
-                #:source-asdf
-                #:source-version
-                #:prepare-source
-                #:source-initargs
-                #:source-ql
-                #:source-ql-upstream
-                #:source-ultralisp
-                #:source-ql-dist
-                #:source-ql-dist-dist-name
-                #:source-git
-                #:source-git-remote-url
-                #:source-git-ref
-                #:source-git-branch
-                #:source-git-tag
-                #:source-github
-                #:source-github-repos
-                #:source-github-ref
-                #:source-github-branch
-                #:source-github-tag
-                #:source-http
-                #:source-http-url
-                #:source-http-archive-md5
-                #:source-local
-                #:source-local-path)
+                #:prepare-source)
   (:import-from #:qlot/utils/file
                 #:replace-file-content)
-  (:import-from #:qlot/utils/ql
-                #:quicklisp-distinfo-url)
   (:import-from #:qlot/logger
                 #:message)
   (:import-from #:qlot/errors
@@ -60,50 +33,6 @@
                             :line line
                             :error e))))
     (parse-qlfile-line line)))
-
-(defun source-entry (source)
-  "Return the section and the entry of SOURCE in a sectioned qlfile."
-  (labels ((entry (&rest plist)
-             (values :overrides
-                     (cons (source-project-name source)
-                           ;; Keys with no value are left out.
-                           (loop for (key value) on plist by #'cddr
-                                 when value
-                                 append (list key value)))))
-           (version ()
-             (getf (source-initargs source) :%version))
-           (given-version ()
-             (and (not (eq (version) :latest)) (version))))
-    ;; Subclasses come before their superclasses.
-    (typecase source
-      (source-ultralisp (entry :ultralisp (version)))
-      (source-ql-dist (entry :ql-dist (source-ql-dist-dist-name source)
-                             :version (given-version)))
-      (source-ql (entry :ql (given-version)))
-      (source-ql-upstream (entry :ql :upstream))
-      (source-git (entry :git (source-git-remote-url source)
-                         :ref (source-git-ref source)
-                         :branch (source-git-branch source)
-                         :tag (source-git-tag source)))
-      (source-github (entry :github (source-github-repos source)
-                            :ref (source-github-ref source)
-                            :branch (source-github-branch source)
-                            :tag (source-github-tag source)))
-      (source-http (entry :http (source-http-url source)
-                          :md5 (source-http-archive-md5 source)))
-      (source-local (entry :path (source-local-path source)))
-      (source-asdf (values :dists (list :asdf (source-version source))))
-      (source-dist
-       (let ((name (source-project-name source))
-             (url (source-distribution source)))
-         (values :dists
-                 (if (and (equal name "quicklisp")
-                          (equal url (quicklisp-distinfo-url)))
-                     (list :quicklisp (version))
-                     (append (list :dist)
-                             (and name (list name))
-                             (list url)
-                             (and (given-version) (list (version)))))))))))
 
 (defun definition-entry (words &optional qlfile)
   "Convert the WORDS of a definition, as in a line of qlfile, to a sectioned qlfile.

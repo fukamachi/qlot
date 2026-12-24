@@ -9,6 +9,9 @@
                 #:source-defrost-args
                 #:defrost-source
                 #:source=)
+  (:import-from #:qlot/line
+                #:trim-comment
+                #:parse-qlfile-line)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
                 #:read-sectioned-qlfile)
@@ -19,9 +22,6 @@
   (:import-from #:qlot/errors
                 #:qlfile-parse-failed
                 #:duplicate-project)
-  (:import-from #:qlot/utils
-                #:make-keyword
-                #:split-with)
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
   (:export #:parse-qlfile
@@ -32,37 +32,6 @@
            #:read-qlfile-for-install
            #:read-qlfile-for-outdated))
 (in-package #:qlot/parser)
-
-(defun trim-comment (value)
-  (check-type value string)
-  (do ((i 0 (1+ i)))
-      ((= i (length value)) value)
-    (let ((char (aref value i)))
-      (cond
-        ((char= char #\\)
-         ;; Skip the next char
-         (incf i))
-        ((or (char= char #\#)
-             (char= char #\;))
-         (return (subseq value 0 i)))))))
-
-(defun parse-qlfile-line (line)
-  (flet ((canonical-line (line)
-           (string-trim '(#\Space #\Tab #\Newline #\Return)
-                        (trim-comment line))))
-    (setf line (canonical-line line))
-    (when (string= line "")
-      (return-from parse-qlfile-line))
-
-    (destructuring-bind (source-type &rest args)
-        (split-with #\Space line)
-      (apply #'make-source
-             (make-keyword source-type)
-             (mapcar (lambda (arg)
-                       (if (char= (aref arg 0) #\:)
-                           (make-keyword (subseq arg 1))
-                           arg))
-                     args)))))
 
 (defun same-project-p (source1 source2)
   (or (string= (source-identifier source1) (source-identifier source2))
