@@ -55,14 +55,24 @@
        (let ((git-dir (merge-pathnames #P".git/" object)))
          (when (uiop:directory-exists-p git-dir)
            (let* ((gitignore (merge-pathnames #P".gitignore" object))
-                  (ignore-entries
-                    (when (uiop:file-exists-p gitignore)
-                      (uiop:read-file-lines gitignore))))
-             (unless (member ".qlot/" ignore-entries :test 'equal)
+                  (content
+                    (if (uiop:file-exists-p gitignore)
+                        (uiop:read-file-string gitignore)
+                        "")))
+             (unless (with-input-from-string (in content)
+                       (loop for line = (read-line in nil)
+                             while line
+                             ;; git ignores trailing spaces, and CR before LF
+                             thereis (member (string-right-trim '(#\Space #\Return) line)
+                                             '(".qlot/" "/.qlot/")
+                                             :test 'equal)))
                (message "Adding /.qlot/ to .gitignore")
-               (with-open-file (out (merge-pathnames ".gitignore" object)
+               (with-open-file (out gitignore
                                     :direction :output
                                     :if-does-not-exist :create
                                     :if-exists :append)
-                 (format out "~&/.qlot/~%"))))))
+                 (unless (or (string= content "")
+                             (uiop:string-suffix-p content #.(string #\Newline)))
+                   (terpri out))
+                 (write-line "/.qlot/" out))))))
        (values qlfile (not qlfile-exists))))))
