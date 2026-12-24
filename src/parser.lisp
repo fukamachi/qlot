@@ -106,26 +106,29 @@
      ,@body))
 
 (defun read-qlfile-lock (file)
-  (with-handling-parse-error (file 1)   ;; Can't tell the right lineno
+  (with-handling-parse-error (file nil)   ;; Can't tell the right lineno
     (uiop:with-safe-io-syntax ()
       (uiop:read-file-forms file))))
 
 (defun parse-qlfile-lock (file &key (test #'identity))
   (loop with lineno = 1
-        for (project-name . args) in (read-qlfile-lock file)
-        when (funcall test project-name)
-        collect
-        (let ((source (with-handling-parse-error (file lineno)
-                        (apply #'make-instance (getf args :class)
-                               :project-name project-name
-                               (getf args :initargs)))))
-          (setf (source-defrost-args source)
-                (loop for (k v) on args by #'cddr
-                      unless (member k '(:class :initargs))
-                      append (list k v)))
-          source)
-        ;; XXX: It could be wrong if the lock file is modified manually
-        do (incf lineno (1+ (/ (length args) 2)))))
+        for entry in (read-qlfile-lock file)
+        for source = (with-handling-parse-error (file lineno)
+                       (destructuring-bind (project-name . args) entry
+                         (prog1
+                             (when (funcall test project-name)
+                               (let ((source (apply #'make-instance (getf args :class)
+                                                    :project-name project-name
+                                                    (getf args :initargs))))
+                                 (setf (source-defrost-args source)
+                                       (loop for (k v) on args by #'cddr
+                                             unless (member k '(:class :initargs))
+                                             append (list k v)))
+                                 source))
+                           ;; XXX: It could be wrong if the lock file is modified manually
+                           (incf lineno (1+ (ceiling (length args) 2))))))
+        when source
+        collect source))
 
 (defun merging-lock-sources (sources lock-sources)
   (flet ((make-sources-map (sources)

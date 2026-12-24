@@ -82,21 +82,20 @@
   (when (uiop:getenvp "QLOT_NO_CACHE")
     (setf *cache-enabled* nil))
   (when *cache-enabled*
-    (ensure-cache-writable)
-    (check-cache-version)
+    (ensure-cache-writable))
+  (when *cache-enabled*
+    (check-cache-version))
+  (when *cache-enabled*
     (cleanup-orphaned-staging)))
 
 (defun ensure-cache-writable ()
   (handler-case
-      (let ((test-file (merge-pathnames "write-test" *cache-directory*)))
-        (uiop:ensure-directory-pathname *cache-directory*)
-        (ensure-directories-exist test-file)
-        (with-open-file (stream test-file
-                                :direction :output
-                                :if-does-not-exist :create
-                                :if-exists :supersede)
-          (write-line "ok" stream))
-        (uiop:delete-file-if-exists test-file)
+      (progn
+        (ensure-directories-exist *cache-directory*)
+        ;; A unique name, not to overwrite a file which is already there.
+        (uiop:with-temporary-file (:pathname test-file
+                                   :directory *cache-directory*)
+          test-file)
         t)
     (error (condition)
       (warn "Cache directory ~A is not writable: ~A. Disabling cache."
@@ -104,33 +103,46 @@
       (setf *cache-enabled* nil)
       nil)))
 
-(defun check-cache-version ()
+(defun write-cache-version ()
   (let ((version-file (cache-version-file)))
+    (ensure-directories-exist version-file)
+    (with-open-file (stream version-file
+                            :direction :output
+                            :if-exists :supersede
+                            :if-does-not-exist :create)
+      (write *cache-format-version* :stream stream :base 10 :radix nil))))
+
+(defun check-cache-version ()
+  (let* ((version-file (cache-version-file))
+         (content (if (uiop:file-exists-p version-file)
+                      (uiop:read-file-string version-file)
+                      ""))
+         (version (string-trim '(#\Space #\Tab #\Return #\Newline) content)))
     (cond
-      ((not (uiop:file-exists-p version-file))
-       (ensure-directories-exist version-file)
-       (with-open-file (stream version-file
-                               :direction :output
-                               :if-exists :supersede
-                               :if-does-not-exist :create)
-         (write *cache-format-version* :stream stream)))
+      ((string= version "")
+       (write-cache-version))
+      ((string= version (princ-to-string *cache-format-version*)))
+      ;; Qlot writes only digits, without a newline.
+      ((every #'digit-char-p content)
+       (warn "Cache version mismatch (~A vs ~A). Clearing cache."
+             content *cache-format-version*)
+       (clear-cache)
+       (write-cache-version))
       (t
-       (let ((stored (with-open-file (stream version-file)
-                       (read stream nil nil))))
-         (unless (eql stored *cache-format-version*)
-           (warn "Cache version mismatch (~A vs ~A). Clearing cache."
-                 stored *cache-format-version*)
-           (clear-cache)
-           (ensure-directories-exist version-file)
-           (with-open-file (stream version-file
-                                   :direction :output
-                                   :if-exists :supersede
-                                   :if-does-not-exist :create)
-             (write *cache-format-version* :stream stream))))))))
+       (warn "~A was not written by Qlot. Disabling cache."
+             (uiop:native-namestring version-file))
+       (setf *cache-enabled* nil)))))
 
 (defun clear-cache ()
-  (when (uiop:directory-exists-p *cache-directory*)
-    (uiop:delete-directory-tree *cache-directory* :validate t)))
+  "Delete what Qlot caches. Other files in the cache directory are kept."
+  (dolist (directory (list (metadata-directory)
+                           (sources-directory)
+                           (releases-directory)))
+    (cond
+      ((symlink-p directory)
+       (remove-path directory))
+      ((uiop:directory-exists-p directory)
+       (uiop:delete-directory-tree directory :validate t)))))
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
@@ -273,15 +285,25 @@ and dist sources do not install releases during dist installation."
     (make-pathname :directory (append (butlast directory) (list staging-name))
                    :defaults target)))
 
+(defun http-url-has-userinfo-p (url)
+  "Return T if URL is an HTTP(S) URL with userinfo, such as a token without a colon."
+  (let ((scheme (search "://" url)))
+    (when (and scheme
+               (member (subseq url 0 scheme) '("http" "https") :test #'string-equal))
+      (let* ((start (+ scheme 3))
+             (end (position-if (lambda (char) (find char "/?#")) url :start start)))
+        (not (null (position #\@ url :start start :end end)))))))
+
 (defun url-has-credentials-p (url)
+  "Return T if URL carries credentials: any userinfo over HTTP(S), or a password
+otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
   (when (stringp url)
-    (let ((at (position #\@ url))
-          (scheme (search "://" url)))
-      (and at scheme
-           (< scheme at)
-           (let* ((auth (subseq url (+ scheme 3) at))
-                  (colon (position #\: auth)))
-             colon)))))
+    (or (http-url-has-userinfo-p url)
+        (let ((at (position #\@ url))
+              (scheme (search "://" url)))
+          (and at scheme
+               (< scheme at)
+               (not (null (position #\: url :start (+ scheme 3) :end at))))))))
 
 (defun source-has-credentials-p (source)
   (cond
@@ -331,20 +353,42 @@ and dist sources do not install releases during dist installation."
                                  prefixes)
                           (uiop:subdirectories sources)))))))))
 
-(defun move-directory (from to)
+(defun stage-directory (from to)
+  "Rename FROM to TO, or copy it if it can't be renamed, keeping FROM."
   (handler-case
       (progn
         (ensure-directories-exist to)
-        (rename-file from to)
-        to)
+        (rename-file from to))
     (file-error ()
-      (copy-directory-tree from to)
-      (uiop:delete-directory-tree from :validate t)
-      to)))
+      (copy-directory-tree from to))))
+
+(defun move-directory (from to)
+  (stage-directory from to)
+  (when (uiop:directory-exists-p from)
+    (uiop:delete-directory-tree from :validate t))
+  to)
 
 (defun copy-directory-tree (from to)
   (ensure-directories-exist to)
-  (copy-directory from to))
+  (copy-directory from to)
+  (copy-execute-bits from to))
+
+(defun copy-execute-bits (from to)
+  "Give the files copied from FROM to TO the execute bits, which copying drops."
+  #-(and sbcl (not win32))
+  (declare (ignore from to))
+  #+(and sbcl (not win32))
+  (progn
+    (dolist (file (uiop:directory-files from))
+      (let ((bits (logand (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring file)))
+                          #o111)))
+        (unless (zerop bits)
+          (let ((copy (uiop:native-namestring
+                       (merge-pathnames (file-namestring file) to))))
+            (sb-posix:chmod copy (logior bits (logand (sb-posix:stat-mode (sb-posix:stat copy))
+                                                      #o7777)))))))
+    (dolist (subdir (uiop:subdirectories from))
+      (copy-execute-bits subdir (merge-pathnames (enough-namestring subdir from) to)))))
 
 (defun strip-trailing-slash (path)
   "Remove trailing slash from a path string."
@@ -468,7 +512,11 @@ embedded newlines."
   #+(and sbcl (not win32))
   (progn
     (dolist (file (uiop:directory-files path))
-      (sb-posix:chmod (namestring file) #o444))
+      (sb-posix:chmod (namestring file)
+                      (if (logtest (sb-posix:stat-mode (sb-posix:stat (namestring file)))
+                                   #o111)
+                          #o555
+                          #o444)))
     (dolist (subdir (uiop:subdirectories path))
       (make-directory-read-only subdir))
     (sb-posix:chmod (namestring path) #o755))
@@ -601,7 +649,7 @@ embedded newlines."
       (save-to-cache-impl source dist-path)
     (storage-condition (e)
       (warn "Failed to cache ~A: storage error ~A" (source-project-name source) e))
-    (file-error (e)
+    (error (e)
       (warn "Failed to cache ~A: ~A" (source-project-name source) e))))
 
 (defun owned-source-dir-names (dist-path)
@@ -631,6 +679,29 @@ embedded newlines."
           (remove-path child))))
     (delete-directory-if-empty sources-cache)))
 
+(defun restore-staged-libraries (names software-dir sources-staging sources-cache replacing)
+  "Put the libraries NAMES, staged by a failed save, back into SOFTWARE-DIR.
+Returns T unless one of them is left only in the cache."
+  (let ((restored t))
+    (dolist (name names restored)
+      (let ((library (reduce-cache-path software-dir (list name)))
+            (staged (reduce-cache-path sources-staging (list name))))
+        ;; A library which was copied is still there until it is replaced with a link.
+        (when (or replacing
+                  (symlink-p library)
+                  (not (uiop:directory-exists-p library)))
+          (let ((from (if (uiop:directory-exists-p staged)
+                          staged
+                          (reduce-cache-path sources-cache (list name)))))
+            (handler-case
+                (progn
+                  (remove-path library)
+                  (move-directory from library))
+              (error (e)
+                (setf restored nil)
+                (warn "Failed to restore ~A, which is left in ~A: ~A"
+                      name (uiop:native-namestring from) e)))))))))
+
 (defun save-to-cache-impl (source dist-path)
   (let ((metadata-cache (cache-metadata-path source))
         (sources-cache (unless (source-metadata-only-cache-p source)
@@ -654,7 +725,11 @@ embedded newlines."
                                         (owned-source-dir-names dist-path)))
       (let ((metadata-staging (staging-path metadata-cache))
             (sources-staging (when sources-cache (staging-path sources-cache)))
-            (staged-dir-names nil))
+            (software-dir (merge-pathnames "software/" dist-path))
+            (staged-dir-names nil)
+            (replacing nil)
+            (published nil)
+            (restored t))
         (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
         (when sources-staging
           (ignore-errors (uiop:delete-directory-tree sources-staging :validate t)))
@@ -669,11 +744,11 @@ embedded newlines."
                    (uiop:copy-file src dst)))
                (when sources-staging
                  (ensure-directories-exist sources-staging)
-                 (dolist (dir (uiop:subdirectories (merge-pathnames "software/" dist-path)))
+                 (dolist (dir (uiop:subdirectories software-dir))
                    (unless (symlink-p dir)
                      (let ((name (car (last (pathname-directory dir)))))
-                       (move-directory dir (reduce-cache-path sources-staging (list name)))
-                       (push name staged-dir-names)))))
+                       (push name staged-dir-names)
+                       (stage-directory dir (reduce-cache-path sources-staging (list name)))))))
                ;; Publish whole directories unless they contain nested entries.
                (when sources-staging
                  (if (uiop:directory-exists-p sources-cache)
@@ -684,19 +759,24 @@ embedded newlines."
                      (progn
                        (rename-file sources-staging sources-cache)
                        (make-directory-read-only sources-cache)))
-                 (let ((software-dir (merge-pathnames "software/" dist-path)))
-                   (ensure-directories-exist software-dir)
-                   (dolist (name staged-dir-names)
-                     (create-symlink (reduce-cache-path sources-cache (list name))
-                                     (reduce-cache-path software-dir (list name))))))
+                 (ensure-directories-exist software-dir)
+                 (setf replacing t)
+                 (dolist (name staged-dir-names)
+                   (create-symlink (reduce-cache-path sources-cache (list name))
+                                   (reduce-cache-path software-dir (list name)))))
                ;; Publish metadata last, after local software links are usable.
                (if (uiop:directory-exists-p metadata-cache)
                    (dolist (file +metadata-files+)
                      (rename-file (merge-pathnames file metadata-staging)
                                   (merge-pathnames file metadata-cache)))
-                   (rename-file metadata-staging metadata-cache)))
+                   (rename-file metadata-staging metadata-cache))
+               (setf published t))
+          (unless (or published (null sources-staging))
+            (setf restored (restore-staged-libraries staged-dir-names software-dir
+                                                     sources-staging sources-cache
+                                                     replacing)))
           (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
-          (when sources-staging
+          (when (and sources-staging restored)
             (ignore-errors (uiop:delete-directory-tree sources-staging :validate t))))))))
 
 (defun parse-releases-txt (dist-path)
@@ -831,6 +911,26 @@ Returns T on success."
       (create-symlink cached-prefix-dir link-path)
       t)))
 
+(defun publish-release (source staging target)
+  "Put SOURCE at TARGET by way of STAGING, so that TARGET is never partial.
+On failure, SOURCE stays where it was."
+  (let ((staging-root (uiop:pathname-parent-directory-pathname staging))
+        (published nil))
+    (when (uiop:directory-exists-p staging-root)
+      (uiop:delete-directory-tree staging-root :validate t))
+    (unwind-protect
+         (progn
+           (stage-directory source staging)
+           (make-directory-read-only staging)
+           (ensure-directories-exist (uiop:pathname-parent-directory-pathname target))
+           (rename-file staging target)
+           (setf published t))
+      ;; SOURCE is gone if it was renamed rather than copied.
+      (unless (or published (uiop:directory-exists-p source))
+        (move-directory staging source))
+      (when (uiop:directory-exists-p staging-root)
+        (uiop:delete-directory-tree staging-root :validate t)))))
+
 (defun save-release-to-cache (dist-canonical-url release-name archive-md5 source-dir prefix)
   "Move installed release to cache and create symlink back."
   (with-cache-lock (:exclusive)
@@ -841,9 +941,10 @@ Returns T on success."
                                                source-dir)))
       ;; Check if already cached (maybe by concurrent process)
       (unless (release-cache-exists-p dist-canonical-url release-name archive-md5)
-        (ensure-directories-exist cache-path)
-        (move-directory source-prefix-dir cached-prefix-dir)
-        (make-directory-read-only cached-prefix-dir))
+        (publish-release source-prefix-dir
+                         (merge-pathnames (make-pathname :directory (list :relative prefix))
+                                          (staging-path cache-path))
+                         cached-prefix-dir))
       ;; Create symlink back (whether we just cached or it already existed)
       (remove-path source-prefix-dir)
       (create-symlink cached-prefix-dir source-prefix-dir))))

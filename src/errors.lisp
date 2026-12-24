@@ -66,12 +66,14 @@
 
 (define-condition qlfile-parse-failed (qlot-error)
   ((file :initarg :file)
-   (lineno :initarg :lineno)
-   (line :initarg :line)
+   (lineno :initarg :lineno
+           :initform nil)
+   (line :initarg :line
+         :initform nil)
    (error :initarg :error))
   (:report (lambda (condition stream)
              (with-slots (file lineno line error) condition
-               (format stream "Error raised while parsing '~A' at line ~A:~2%  ~A~2%~A"
+               (format stream "Error raised while parsing '~A'~@[ at line ~A~]:~2%~@[  ~A~2%~]~A"
                        file lineno line error)))))
 
 (define-condition missing-projects (qlot-error)

@@ -4,6 +4,7 @@
   (:import-from #:qlot/cache
                 #:*cache-directory*
                 #:*cache-enabled*
+                #:initialize-cache
                 #:cache-key
                 #:cache-exists-p
                 #:restore-from-cache
@@ -84,11 +85,51 @@
     (ok (url-has-credentials-p "https://user:token@github.com/foo/bar"))
     (ok (url-has-credentials-p "https://user:pass@gitlab.com/foo/bar.git"))
     (ok (url-has-credentials-p "https://oauth2:token@github.com/foo/bar")))
+  (testing "HTTP(S) userinfo without a colon"
+    (ok (url-has-credentials-p "https://TOKEN@github.com/foo/bar"))
+    (ok (url-has-credentials-p "http://TOKEN@example.com/dist.txt"))
+    (ok (url-has-credentials-p "HTTPS://TOKEN@github.com/foo/bar"))
+    (ok (url-has-credentials-p "https://TOKEN@example.com:8443")))
+  (testing "@ outside the authority"
+    (ng (url-has-credentials-p "https://github.com/foo/bar@v1"))
+    (ng (url-has-credentials-p "https://example.com/dist.txt?e=a@b.com"))
+    (ng (url-has-credentials-p "https://example.com#a@b")))
   (testing "URLs without credentials"
     (ng (url-has-credentials-p "https://github.com/foo/bar"))
     (ng (url-has-credentials-p "git@github.com:foo/bar.git"))
     (ng (url-has-credentials-p "ssh://git@github.com/foo/bar"))
     (ng (url-has-credentials-p nil))))
+
+(deftest test-source-with-token-url-is-not-cached
+  (with-tmp-directory (tmp)
+    (let ((*cache-directory* (merge-pathnames "cache/" tmp))
+          (*cache-enabled* t))
+      (flet ((cached-after-save-p (source dist-name)
+               (let ((dist-path (merge-pathnames (format nil "~A/" dist-name) tmp)))
+                 (dolist (file '("distinfo.txt" "systems.txt" "releases.txt"))
+                   (with-open-file (out (ensure-directories-exist
+                                         (merge-pathnames file dist-path))
+                                        :direction :output)
+                     (write-line "#" out)))
+                 (ensure-directories-exist (merge-pathnames "software/lib/" dist-path))
+                 (setf (source-version source) "1")
+                 (handler-bind ((warning #'muffle-warning))
+                   (save-to-cache source dist-path))
+                 (cache-exists-p source))))
+        (ng (cached-after-save-p
+             (make-source :git "lib" "https://TOKEN@example.com/user/lib.git" :ref "abc")
+             "git"))
+        (ng (cached-after-save-p
+             (make-source :dist "lib" "https://TOKEN@example.com/dist.txt")
+             "dist"))
+        (ng (uiop:directory-exists-p *cache-directory*)
+            "Nothing is written to the cache")
+        (ok (cached-after-save-p
+             (make-source :git "lib" "ssh://git@example.com/user/lib.git" :ref "abc")
+             "ssh"))
+        (ok (cached-after-save-p
+             (make-source :git "lib" "git@example.org:user/lib.git" :ref "abc")
+             "scp"))))))
 
 (deftest test-staging-path
   (let ((path #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622/"))
@@ -1100,3 +1141,198 @@
                  (ok warned)
                  (ok (uiop:file-exists-p asd)))
             (sb-posix:chmod (uiop:native-namestring metadata) #o755)))))))
+
+(defun write-test-file (root name content)
+  (let ((file (merge-pathnames name root)))
+    (ensure-directories-exist file)
+    (with-open-file (stream file :direction :output :if-exists :supersede)
+      (write-string content stream))
+    file))
+
+(defun test-file-content (root name)
+  (let ((file (merge-pathnames name root)))
+    (and (uiop:file-exists-p file)
+         (uiop:read-file-string file))))
+
+(defun initialize-cache-at (root)
+  "Initialize the cache at ROOT the way --cache does, and return *CACHE-ENABLED*."
+  (let ((original (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+        (no-cache (uiop:getenv "QLOT_NO_CACHE"))
+        (*cache-directory* *cache-directory*)
+        (*cache-enabled* t))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (uiop:native-namestring root)
+                 (uiop:getenv "QLOT_NO_CACHE") "")
+           (handler-bind ((warning #'muffle-warning))
+             (initialize-cache))
+           *cache-enabled*)
+      (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original "")
+            (uiop:getenv "QLOT_NO_CACHE") (or no-cache "")))))
+
+(deftest test-initialize-cache-keeps-foreign-directory
+  (dolist (version (list (format nil "1.8.8~%") (format nil "2~%") "release-2"))
+    (with-tmp-directory (tmp)
+      (let* ((root (uiop:ensure-directory-pathname tmp))
+             (files `(("VERSION" . ,version)
+                      ("notes.txt" . "notes")
+                      ("write-test" . "mine")
+                      ("sources/main.c" . "c")
+                      ("metadata/index.staging/a.txt" . "a"))))
+        (loop for (name . content) in files
+              do (write-test-file root name content))
+        (ng (initialize-cache-at root)
+            (format nil "the cache is disabled for VERSION ~S" version))
+        (loop for (name . content) in files
+              do (ok (equal content (test-file-content root name))
+                     (format nil "~A is kept for VERSION ~S" name version)))))))
+
+(deftest test-initialize-cache-clears-old-format-cache
+  (with-tmp-directory (tmp)
+    (let ((root (uiop:ensure-directory-pathname tmp))
+          (entries '("metadata/ql/a/distinfo.txt"
+                     "sources/ql/a/a.asd"
+                     "releases/dist/a/md5/a/a.asd")))
+      (write-test-file root "VERSION" "0")
+      (write-test-file root "notes.txt" "notes")
+      (dolist (entry entries)
+        (write-test-file root entry "x"))
+      (ok (initialize-cache-at root))
+      (dolist (entry entries)
+        (ng (test-file-content root entry)))
+      (ok (equal "notes" (test-file-content root "notes.txt")))
+      (ok (equal "1" (test-file-content root "VERSION")))
+      (ok (initialize-cache-at root) "a second run uses the cleared cache"))))
+
+#-win32
+(deftest test-initialize-cache-removes-only-symlinked-cache-directory
+  (dolist (name '("sources" "metadata" "releases"))
+    (testing name
+      (with-tmp-directory (tmp)
+        (let* ((tmp (uiop:ensure-directory-pathname tmp))
+               (root (merge-pathnames "cache/" tmp))
+               (target (merge-pathnames "target/" tmp))
+               (link (merge-pathnames name root)))
+          (write-test-file root "VERSION" "0")
+          (write-test-file target "a/b/keep.txt" "keep")
+          (make-symlink target link)
+          (ok (initialize-cache-at root))
+          (ng (qlot/cache:symlink-p link) "the link is removed")
+          (ok (equal "keep" (test-file-content target "a/b/keep.txt")))
+          (ok (equal "1" (test-file-content root "VERSION"))))))))
+
+
+#+(and sbcl (not win32))
+(defmacro with-stubbed-function ((name lambda) &body body)
+  (let ((original (gensym "ORIGINAL")))
+    `(let ((,original (fdefinition ',name)))
+       (unwind-protect
+            (progn
+              (setf (fdefinition ',name) ,lambda)
+              ,@body)
+         (setf (fdefinition ',name) ,original)))))
+
+#+(and sbcl (not win32))
+(defun syscall-failure (&rest args)
+  (declare (ignore args))
+  (sb-posix:chmod "/nonexistent/qlot" 0))
+
+#+(and sbcl (not win32))
+(defun file-mode (file)
+  (logand (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring file))) #o777))
+
+(defmacro with-git-dist ((source dist-path) &body body)
+  (let ((root (gensym "ROOT"))
+        (dist (gensym "DIST")))
+    `(with-tmp-directory (,root)
+       (with-tmp-directory (,dist)
+         (let* ((*cache-directory* (uiop:ensure-directory-pathname ,root))
+                (*cache-enabled* t)
+                (,dist-path (uiop:ensure-directory-pathname ,dist))
+                (,source (prepare-git-dist ,dist-path)))
+           ,@body)))))
+
+(defun save-and-collect-warnings (source dist-path)
+  (let ((warnings '()))
+    (handler-bind ((warning (lambda (condition)
+                              (push condition warnings)
+                              (muffle-warning condition))))
+      (save-to-cache source dist-path))
+    warnings))
+
+(defun project-has-library-p (dist-path)
+  (let ((directory (merge-pathnames "software/mylib-abc123/" dist-path)))
+    (and (not (qlot/cache:symlink-p directory))
+         (uiop:file-exists-p (merge-pathnames "mylib.asd" directory)))))
+
+#+(and sbcl (not win32))
+(deftest test-failed-save-keeps-libraries
+  (testing "failing to protect the cached files"
+    (with-git-dist (source dist-path)
+      (with-stubbed-function (qlot/cache:make-directory-read-only #'syscall-failure)
+        (ok (save-and-collect-warnings source dist-path)))
+      (ok (project-has-library-p dist-path))
+      (ng (cache-exists-p source))
+      (save-to-cache source dist-path)
+      (ok (cache-exists-p source) "a later save succeeds")))
+  (testing "failing after the project got links to the cache"
+    (with-git-dist (source dist-path)
+      (let ((metadata (cache-metadata-path source)))
+        ;; A directory where a metadata file goes makes the last step fail.
+        (ensure-directories-exist (merge-pathnames "nested/" metadata))
+        (ensure-directories-exist (merge-pathnames "releases.txt/x" metadata))
+        (ok (save-and-collect-warnings source dist-path))
+        (ok (project-has-library-p dist-path))))))
+
+#+(and sbcl (not win32))
+(deftest test-save-errors-are-warnings
+  (testing "system call error from the lock"
+    (with-git-dist (source dist-path)
+      (with-stubbed-function (qlot/cache::acquire-lock #'syscall-failure)
+        (with-stubbed-function (qlot/cache::release-lock (constantly nil))
+          (ok (save-and-collect-warnings source dist-path))))
+      (ok (project-has-library-p dist-path))))
+  (testing "stream and storage errors"
+    (dolist (type '(stream-error storage-condition))
+      (with-git-dist (source dist-path)
+        (with-stubbed-function (qlot/cache:make-directory-read-only
+                                (lambda (path)
+                                  (declare (ignore path))
+                                  (error type)))
+          (ok (save-and-collect-warnings source dist-path)))
+        (ok (project-has-library-p dist-path)))))
+  (testing "keyboard interrupt"
+    (with-git-dist (source dist-path)
+      (with-stubbed-function (qlot/cache:make-directory-read-only
+                              (lambda (path)
+                                (declare (ignore path))
+                                (error 'sb-sys:interactive-interrupt)))
+        (ok (signals (save-to-cache source dist-path) 'sb-sys:interactive-interrupt)))
+      (ok (project-has-library-p dist-path)))))
+
+#+(and sbcl (not win32))
+(deftest test-cached-executable-stays-executable
+  (dolist (cross-device '(nil t))
+    (unless (and cross-device (zerop (sb-posix:geteuid)))
+      (testing (if cross-device "copied to another file system" "renamed")
+        (with-git-dist (source dist-path)
+          (let* ((software (merge-pathnames "software/" dist-path))
+                 (script (write-test-file software "mylib-abc123/bin/run" "#!/bin/sh"))
+                 (cached (merge-pathnames "mylib-abc123/" (cache-sources-path source))))
+            (sb-posix:chmod (uiop:native-namestring script) #o755)
+            (unwind-protect
+                 (progn
+                   (when cross-device
+                     (sb-posix:chmod (uiop:native-namestring software) #o555))
+                   (handler-bind ((warning #'muffle-warning))
+                     (if cross-device
+                         ;; The original can't be removed from a read-only
+                         ;; directory, so only the copy is checked.
+                         (qlot/cache::copy-directory-tree
+                          (merge-pathnames "mylib-abc123/" software) cached)
+                         (save-to-cache source dist-path)))
+                   (when cross-device
+                     (qlot/cache:make-directory-read-only cached)))
+              (sb-posix:chmod (uiop:native-namestring software) #o755))
+            (ok (= #o555 (file-mode (merge-pathnames "bin/run" cached))))
+            (ok (= #o444 (file-mode (merge-pathnames "mylib.asd" cached))))))))))
