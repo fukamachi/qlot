@@ -173,25 +173,27 @@
        (with-quicklisp-home quicklisp-home
          (with-tmp-directory (tmp-dir)
            (dolist (source sources)
-             (with-package-functions #:ql-dist (find-dist version available-update)
-               (let ((dist (find-dist (source-dist-name source))))
-                 (if dist
-                     (progn
-                       (whisper "Checking update of ~S..." (source-project-name source))
-                       (with-qlot-server (source :destination tmp-dir
-                                                 :distinfo-only t
-                                                 :silent t)
-                         (let ((new-dist (available-update dist)))
-                           (if new-dist
-                               (progn
-                                 (push (source-project-name source) new-update-projects)
-                                 (message "New version of ~S is available.~%  Current: ~A~%  Latest:  ~A"
-                                          (source-project-name source)
-                                          (version dist)
-                                          (version new-dist)))
-                               (clear-whisper)))))
-                     (message "~S is not installed yet. Skipped."
-                              (source-project-name source))))))
+             ;; A local source has no dist and nothing to update
+             (unless (typep source 'source-local)
+               (with-package-functions #:ql-dist (find-dist version available-update)
+                (let ((dist (find-dist (source-dist-name source))))
+                  (if dist
+                      (progn
+                        (whisper "Checking update of ~S..." (source-project-name source))
+                        (with-qlot-server (source :destination tmp-dir
+                                                  :distinfo-only t
+                                                  :silent t)
+                          (let ((new-dist (available-update dist)))
+                            (if new-dist
+                                (progn
+                                  (push (source-project-name source) new-update-projects)
+                                  (message "New version of ~S is available.~%  Current: ~A~%  Latest:  ~A"
+                                           (source-project-name source)
+                                           (version dist)
+                                           (version new-dist)))
+                                (clear-whisper)))))
+                      (message "~S is not installed yet. Skipped."
+                               (source-project-name source)))))))
            (when new-update-projects
              (error 'outdated-projects
                     :projects (reverse new-update-projects)))))))))

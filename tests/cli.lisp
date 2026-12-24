@@ -26,7 +26,10 @@
   (:import-from #:qlot/check
                 #:check-project)
   (:import-from #:qlot/init
-                #:init-project))
+                #:init-project)
+  (:import-from #:qlot/utils/ql
+                #:quicklisp-distinfo-url)
+  (:import-from #:qlot/main))
 (in-package #:qlot-tests/cli)
 
 (defun make-missing-lock-fixture (dir)
@@ -664,6 +667,133 @@
       (ok (search "Invalid definition of 'git'" output))
       (ng (search "line NIL" output) output)))
   (ok (search "at line 2:" (install-error-message '("ql clack" "git")))))
+
+(defun call-with-api-project (function)
+  "Call FUNCTION with a new project directory that Qlot's Lisp API runs in, within
+   this process."
+  (with-tmp-directory (tmp)
+    (ensure-directories-exist (merge-pathnames ".git/" tmp))
+    (let ((*features* (remove :qlot.project *features*))
+          (qlot:*project-root* tmp)
+          (*default-pathname-defaults* tmp)
+          (qlot/logger:*logger-message-stream* (make-broadcast-stream)))
+      (funcall function tmp))))
+
+(deftest api-install-with-init
+  (call-with-api-project
+   (lambda (tmp)
+     ;; The default "quicklisp" dist, installed already to stay away from the network
+     (let ((*offline-quicklisp* (quicklisp-distinfo-url)))
+       (install-empty-quicklisp-dist tmp))
+     (let ((qlfile (merge-pathnames "qlfile" tmp)))
+       (loop repeat 2
+             do (ok (null (handler-case (progn (qlot:install :init t) nil)
+                           (error (e) e)))))
+       (ok (uiop:file-exists-p qlfile))
+       (ok (search "/.qlot/"
+                   (uiop:read-file-string (merge-pathnames ".gitignore" tmp))))))))
+
+(deftest init-project-keeps-dist-for-a-system
+  (with-tmp-directory (tmp)
+    (with-open-file (out (merge-pathnames "api-init-example.asd" tmp) :direction :output)
+      (write-line "(defsystem \"api-init-example\")" out))
+    (asdf:load-asd (merge-pathnames "api-init-example.asd" tmp))
+    (unwind-protect
+         (loop for object in (list "api-init-example"
+                                   :api-init-example
+                                   (asdf:find-system "api-init-example"))
+               do (testing (prin1-to-string object)
+                    ;; An invalid URL is rejected before anything is fetched
+                    (ok (signals (init-project object :dist "not-a-url")
+                                 'qlot/errors:qlot-simple-error))))
+      (asdf:clear-system "api-init-example"))))
+
+(deftest outdated-says-nothing-of-a-local-source
+  (with-tmp-directory (tmp)
+    (ensure-directories-exist (merge-pathnames ".git/" tmp))
+    (ensure-directories-exist (merge-pathnames "foo/" tmp))
+    (ensure-directories-exist (merge-pathnames ".qlot/" tmp))
+    (with-open-file (out (merge-pathnames ".qlot/setup.lisp" tmp) :direction :output))
+    (with-open-file (out (merge-pathnames "qlfile" tmp) :direction :output)
+      (write-line "local foo ./foo" out))
+    (dolist (argv '(("outdated") ("outdated" "foo")))
+      (testing (format nil "qlot ~{~A~^ ~}" argv)
+        (multiple-value-bind (status output)
+            (apply #'run-cli tmp argv)
+          (ok (null status) output)
+          (ng (search "foo" output) output))))))
+
+#-win32
+(deftest bundle-without-dependencies
+  (with-tmp-directory (tmp)
+    (ensure-directories-exist (merge-pathnames ".git/" tmp))
+    (ensure-directories-exist (merge-pathnames ".qlot/" tmp))
+    (with-open-file (out (merge-pathnames ".qlot/setup.lisp" tmp) :direction :output))
+    (with-open-file (out (merge-pathnames "example.asd" tmp) :direction :output)
+      (write-line "(defsystem \"example\")" out))
+    (loop repeat 2
+          do (multiple-value-bind (status output)
+                 (run-cli tmp "bundle")
+               (ok (null status) output)
+               (ok (search "nothing" output :test #'char-equal) output)))
+    (let ((loader (merge-pathnames ".bundle-libs/setup.lisp" tmp)))
+      (ok (uiop:file-exists-p loader))
+      ;; In another process: the loader adds a system searcher that would stay in
+      ;; this one after the directory is gone
+      (let ((lisp-args (list "--noinform" "--non-interactive"
+                             "--eval" "(require :asdf)"
+                             "--load" (uiop:native-namestring loader))))
+        (multiple-value-bind (output error-output status)
+            (uiop:run-program (if (find-package "ROSWELL")
+                                  (list* "ros" "run" "--" lisp-args)
+                                  (list* #+sbcl (namestring sb-ext:*runtime-pathname*)
+                                         #-sbcl "sbcl"
+                                         lisp-args))
+                              :output :string
+                              :error-output :string
+                              :ignore-error-status t)
+          (ok (eql status 0) (format nil "~A~A" output error-output)))))))
+
+(deftest already-installed-dist-message
+  (with-tmp-directory (tmp)
+    (with-tmp-directory (repositories)
+      (install-empty-quicklisp-dist tmp)
+      (let* ((url (make-git-project repositories "foo"))
+             (version (uiop:run-program
+                       (list "git" "-C" url "rev-parse" "HEAD")
+                       :output '(:string :stripped t)))
+             (qlfile (merge-pathnames "qlfile" tmp))
+             (qlhome (merge-pathnames ".qlot/" tmp))
+             ;; Take the texts from PROGRESS itself: the thread that prints them
+             ;; can be stopped before it prints the last one
+             (progress (fdefinition 'qlot/progress:progress))
+             (original qlot/logger:*logger-message-stream*)
+             (texts '()))
+        (with-open-file (out qlfile :direction :output)
+          (format out "dist quicklisp ~A~%git foo ~A :ref ~A~%"
+                  *offline-quicklisp* url version))
+        (unwind-protect
+             (let ((*standard-output* (make-broadcast-stream))
+                   (*cache-enabled* nil))
+               (setf qlot/logger:*logger-message-stream* *standard-output*)
+               (apply-qlfile-to-qlhome qlfile qlhome)
+               (setf (fdefinition 'qlot/progress:progress)
+                     (lambda (&rest args)
+                       (let ((text (apply progress args)))
+                         (when (eq (first args) :done)
+                           (push text texts))
+                         text)))
+               ;; A named project is read from the qlfile again, not from the lock
+               (apply-qlfile-to-qlhome qlfile qlhome :projects '("foo")))
+          (setf (fdefinition 'qlot/progress:progress) progress
+                qlot/logger:*logger-message-stream* original))
+        ;; The wording is free, the project name and its version are not
+        (ok (find-if (lambda (text)
+                       (and (search "foo" text)
+                            (search (format nil "git-~A" version) text)))
+                     texts)
+            (format nil "~{~A~^~%~}" texts))))))
+
 ;;; qlot bundle --output
 
 (defun put-file (directory name &rest lines)
@@ -784,8 +914,8 @@
           for out in (list (merge-pathnames "a/" root) (merge-pathnames "b/" root))
           for output-option in '("a" "b")
           do (testing description
-               (let* ((file (put-file out obstacle "mine"))
-                      (before (directory-contents out)))
+               (let ((file (put-file out obstacle "mine"))
+                     (before (directory-contents out)))
                  (ok (eql (run-cli root "bundle" "--output" output-option) -1))
                  (ok (equal (directory-contents out) before))
                  (delete-file file)
