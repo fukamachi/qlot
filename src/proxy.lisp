@@ -1,11 +1,58 @@
 (defpackage #:qlot/proxy
   (:use #:cl)
-  (:export #:*proxy*))
+  (:import-from #:quri
+                #:uri
+                #:uri-host
+                #:uri-scheme)
+  (:export #:*proxy*
+           #:proxy-for))
 (in-package #:qlot/proxy)
 
 (defvar *proxy*
   (or (uiop:getenvp "http_proxy")
       (uiop:getenvp "HTTP_PROXY")))
+
+(defun strip-trailing-dot (name)
+  (if (uiop:string-suffix-p name ".")
+      (subseq name 0 (1- (length name)))
+      name))
+
+(defun ip-address-p (host)
+  (or (find #\: host)
+      (every (lambda (char) (or (digit-char-p char) (char= char #\.))) host)))
+
+(defun no-proxy-p (host)
+  "Whether no_proxy covers HOST, read as curl does."
+  (let ((no-proxy (or (uiop:getenvp "no_proxy")
+                      (uiop:getenvp "NO_PROXY")))
+        ;; no_proxy lists IPv6 addresses without brackets
+        (host (strip-trailing-dot (string-trim "[]" host))))
+    (and no-proxy
+         (or (string= no-proxy "*")
+             (some (lambda (entry)
+                     (let* ((entry (strip-trailing-dot (string-trim '(#\Space #\Tab) entry)))
+                            (entry (if (uiop:string-prefix-p "." entry)
+                                       (subseq entry 1)
+                                       entry)))
+                       (and (string/= entry "")
+                            (or (string-equal host entry)
+                                ;; An IP address has no subdomains
+                                (and (not (ip-address-p host))
+                                     (uiop:string-suffix-p (string-downcase host)
+                                                           (format nil ".~(~A~)" entry)))))))
+                   (uiop:split-string no-proxy :separator ","))))))
+
+(defun proxy-for (url)
+  "Return the proxy to use for a request to URL, or NIL to connect directly."
+  (let* ((uri (uri url))
+         (host (uri-host uri)))
+    (cond
+      ((and host (no-proxy-p host)) nil)
+      ((equalp (uri-scheme uri) "https")
+       (or (uiop:getenvp "https_proxy")
+           (uiop:getenvp "HTTPS_PROXY")
+           *proxy*))
+      (t *proxy*))))
 
 #+quicklisp
 (eval-when (:compile-toplevel :load-toplevel :execute)
