@@ -989,13 +989,6 @@
         (bundle))
       (ok (equal (uiop:read-file-lines mine) '("mine"))))))
 
-(defun set-env (name value)
-  "Set the environment variable NAME to VALUE, or unset it when VALUE is NIL."
-  (cond
-    (value (setf (uiop:getenv name) value))
-    (t #+sbcl (uiop:symbol-call '#:sb-posix '#:unsetenv name)
-       #-sbcl (setf (uiop:getenv name) ""))))
-
 (defun cache-settings ()
   (list (uiop:getenv "QLOT_CACHE_DIRECTORY")
         (uiop:getenv "QLOT_NO_CACHE")
