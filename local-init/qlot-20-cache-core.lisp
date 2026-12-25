@@ -77,10 +77,12 @@
                    :defaults target)))
 
 (defun strip-trailing-slash (path)
-  "Remove trailing slash from a path string."
-  (let ((str (if (pathnamep path)
-                 (namestring path)
-                 path)))
+  "Remove trailing slash from PATH, a pathname or a native namestring."
+  (let ((str (cond
+               ((not (pathnamep path)) path)
+               ;; Windows separates with "\\" there.
+               ((uiop:os-windows-p) (substitute #\/ #\\ (uiop:native-namestring path)))
+               (t (uiop:native-namestring path)))))
     (if (and (< 1 (length str))
              (char= (char str (1- (length str))) #\/))
         (subseq str 0 (1- (length str)))
@@ -120,13 +122,51 @@
                                    :ignore-error-status t)))
       (error () nil))))
 
+(defun delete-directory-tree (path)
+  "Delete the directory PATH, a pathname or a native namestring, with everything in it.
+A link, PATH itself or one in the tree, is deleted as a link and its target is left as it is.
+It is not an error if there is nothing at PATH."
+  (let* ((path (merge-pathnames (uiop:ensure-pathname path :namestring :native)))
+         (name (strip-trailing-slash path))
+         ;; Not with :ENSURE-DIRECTORY, which escapes special characters twice.
+         (directory (uiop:parse-native-namestring (concatenate 'string name "/"))))
+    (flet ((existsp ()
+             (or (symlink-p name)
+                 (uiop:directory-exists-p directory))))
+      (cond
+        ((uiop:os-windows-p)
+         ;; `rd' deletes links and junctions as such, but not when the name ends with a separator.
+         (let ((name (string-right-trim "\\" (substitute #\\ #\/ name))))
+           ;; Even in quotes, cmd.exe would replace %NAME% and delete another directory.
+           (when (< 1 (count #\% name))
+             (error 'file-error :pathname path))
+           (uiop:run-program (format nil "rd /s /q \"~A\"" name)
+                             :ignore-error-status t)))
+        #+sbcl
+        ((symlink-p name)
+         (delete-file (uiop:parse-native-namestring name)))
+        ((not (existsp)))
+        (t
+         ;; SBCL follows no link in the tree. Others may, unlike `rm'.
+         #+sbcl
+         (uiop:delete-directory-tree directory :validate t)
+         #-sbcl
+         (uiop:run-program (list "rm" "-rf" "--" name)
+                           :error-output *error-output*
+                           :ignore-error-status t)))
+      ;; `rd' can fail with the exit code 0.
+      (when (existsp)
+        (error 'file-error :pathname path))
+      nil)))
+
 (defun remove-path (path)
+  "Delete the file, link or directory tree at PATH, if any. The target of a link is kept."
   #+(and sbcl win32)
   (let* ((path (uiop:ensure-pathname path :namestring :native))
          (directory (uiop:ensure-directory-pathname path)))
     (cond
       ((uiop:directory-exists-p directory)
-       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))
+       (delete-directory-tree directory))
       ((uiop:file-pathname-p path)
        (uiop:delete-file-if-exists path))
       ((stringp (car (last (pathname-directory path))))
@@ -134,15 +174,13 @@
         (uiop:parse-native-namestring
          (string-right-trim '(#\/ #\\) (uiop:native-namestring path)))))))
   #-(and sbcl win32)
-  (cond
-    ;; Check for symlink first (before directory check, which follows symlinks)
-    ((symlink-p path)
-     (delete-file (parse-namestring (string-right-trim "/" (namestring path)))))
-    ((uiop:directory-exists-p path)
-     (uiop:delete-directory-tree path :validate t :if-does-not-exist :ignore))
-    ((probe-file path)
-     (uiop:delete-file-if-exists path))
-    (t nil)))
+  (let ((path (uiop:ensure-pathname path :namestring :native)))
+    (cond
+      ((or (symlink-p path) (uiop:directory-exists-p path))
+       (delete-directory-tree path))
+      ((probe-file path)
+       (uiop:delete-file-if-exists path))
+      (t nil))))
 
 (defun copy-directory (dir destination &key exclude)
   "Recursively copy directory."
@@ -214,7 +252,7 @@ with trailing slashes are handled correctly."
 (defun move-directory (from to)
   (stage-directory from to)
   (when (uiop:directory-exists-p from)
-    (uiop:delete-directory-tree from :validate t))
+    (delete-directory-tree from))
   to)
 
 (defun make-directory-read-only (path)
@@ -406,7 +444,7 @@ On failure, SOURCE stays where it was."
   (let ((staging-root (uiop:pathname-parent-directory-pathname staging))
         (published nil))
     (when (uiop:directory-exists-p staging-root)
-      (uiop:delete-directory-tree staging-root :validate t))
+      (delete-directory-tree staging-root))
     (unwind-protect
          (progn
            (stage-directory source staging)
@@ -418,7 +456,7 @@ On failure, SOURCE stays where it was."
       (unless (or published (uiop:directory-exists-p source))
         (move-directory staging source))
       (when (uiop:directory-exists-p staging-root)
-        (uiop:delete-directory-tree staging-root :validate t)))))
+        (delete-directory-tree staging-root)))))
 
 (defun save-release-to-cache (cache-directory enabled
                               dist-canonical-url release-name archive-md5 source-dir prefix)

@@ -34,6 +34,7 @@
                 #:split-path
                 #:staging-path
                 #:symlink-p
+                #:delete-directory-tree
                 #:remove-path
                 #:create-symlink
                 #:stage-directory
@@ -70,6 +71,7 @@
            #:save-release-to-cache
            #:symlink-p
            #:create-symlink
+           #:delete-directory-tree
            #:remove-path
            #:remove-symlinks-in-directory))
 (in-package #:qlot/cache)
@@ -98,10 +100,13 @@
       (setf *cache-directory* (uiop:ensure-directory-pathname directory))))
   (when (uiop:getenvp "QLOT_NO_CACHE")
     (setf *cache-enabled* nil))
+  ;; The version is checked first, as the writability check writes in the directory.
+  (when *cache-enabled*
+    (check-cache-version))
   (when *cache-enabled*
     (ensure-cache-writable))
   (when *cache-enabled*
-    (check-cache-version))
+    (write-cache-version))
   (when *cache-enabled*
     (cleanup-orphaned-staging)))
 
@@ -120,46 +125,40 @@
       (setf *cache-enabled* nil)
       nil)))
 
-(defun write-cache-version ()
+(defun read-cache-version ()
   (let ((version-file (cache-version-file)))
-    (ensure-directories-exist version-file)
-    (with-open-file (stream version-file
-                            :direction :output
-                            :if-exists :supersede
-                            :if-does-not-exist :create)
-      (write *cache-format-version* :stream stream :base 10 :radix nil))))
+    (if (uiop:file-exists-p version-file)
+        ;; Latin-1 reads any bytes, so that another's binary file is not an error.
+        (string-trim '(#\Space #\Tab #\Return #\Newline)
+                     (uiop:read-file-string version-file :external-format :latin-1))
+        "")))
+
+(defun write-cache-version ()
+  "Write VERSION, unless the cache directory already has one."
+  (when (string= (read-cache-version) "")
+    (let ((version-file (cache-version-file)))
+      (ensure-directories-exist version-file)
+      (with-open-file (stream version-file
+                              :direction :output
+                              :if-exists :supersede
+                              :if-does-not-exist :create)
+        (write *cache-format-version* :stream stream :base 10 :radix nil)))))
 
 (defun check-cache-version ()
-  (let* ((version-file (cache-version-file))
-         (content (if (uiop:file-exists-p version-file)
-                      (uiop:read-file-string version-file)
-                      ""))
-         (version (string-trim '(#\Space #\Tab #\Return #\Newline) content)))
-    (cond
-      ((string= version "")
-       (write-cache-version))
-      ((string= version (princ-to-string *cache-format-version*)))
-      ;; Qlot writes only digits, without a newline.
-      ((every #'digit-char-p content)
-       (warn "Cache version mismatch (~A vs ~A). Clearing cache."
-             content *cache-format-version*)
-       (clear-cache)
-       (write-cache-version))
-      (t
-       (warn "~A was not written by Qlot. Disabling cache."
-             (uiop:native-namestring version-file))
-       (setf *cache-enabled* nil)))))
+  "Disable the cache when VERSION in the cache directory is not Qlot's."
+  (let ((version (read-cache-version)))
+    (unless (or (string= version "")
+                (string= version (princ-to-string *cache-format-version*)))
+      (warn "~A was not written by Qlot, as its VERSION tells. Disabling cache."
+            (uiop:native-namestring *cache-directory*))
+      (setf *cache-enabled* nil))))
 
 (defun clear-cache ()
   "Delete what Qlot caches. Other files in the cache directory are kept."
   (dolist (directory (list (metadata-directory)
                            (sources-directory)
                            (releases-directory)))
-    (cond
-      ((symlink-p directory)
-       (remove-path directory))
-      ((uiop:directory-exists-p directory)
-       (uiop:delete-directory-tree directory :validate t)))))
+    (delete-directory-tree directory)))
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
@@ -172,7 +171,7 @@
       ;; Cleanup is best effort. A staging directory that can't be deleted stays, unreported.
       #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
       (ignore-errors
-        (uiop:delete-directory-tree dir :validate t)))))
+        (delete-directory-tree dir)))))
 
 (defgeneric cache-key (source)
   (:documentation "Return list components representing cache path for SOURCE."))
@@ -365,8 +364,9 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
                     (let ((prefixes (cached-release-prefixes metadata)))
                       (if prefixes
                           (every (lambda (prefix)
-                                   (uiop:directory-exists-p
-                                    (reduce-cache-path sources (list prefix))))
+                                   (let ((library (reduce-cache-path sources (list prefix))))
+                                     (and (uiop:directory-exists-p library)
+                                          (not (empty-directory-p library)))))
                                  prefixes)
                           (uiop:subdirectories sources)))))))))
 
@@ -379,7 +379,9 @@ symlinks-to-directories and dangling symlinks from `(directory ...
 them behind and rmdir then fails with ENOTEMPTY. Enumerate via `find`
 with -print0 instead, which sees them reliably and handles paths with
 embedded newlines."
-  (when (uiop:directory-exists-p directory)
+  ;; Through a link, it would be the links of another directory.
+  (when (and (not (symlink-p directory))
+             (uiop:directory-exists-p directory))
     (let* ((dir (uiop:native-namestring directory))
            (output (handler-case
                        (uiop:run-program
@@ -418,11 +420,11 @@ and unpacks a release into software/, through any link left there."
   (let ((installed (merge-pathnames "installed/" dist-path))
         (software (merge-pathnames "software/" dist-path)))
     (when (uiop:directory-exists-p installed)
-      (uiop:delete-directory-tree installed :validate t))
+      (delete-directory-tree installed))
     (when (uiop:directory-exists-p software)
       ;; Unlink first: the targets are shared with other projects.
       (remove-symlinks-in-directory software)
-      (uiop:delete-directory-tree software :validate t))))
+      (delete-directory-tree software))))
 
 (defun restore-from-cache (source dist-path)
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
@@ -561,12 +563,12 @@ Returns T unless one of them is left only in the cache."
         ;; A leftover staging directory may not exist. This also hides a failure to delete one,
         ;; whose files would then be published with the new entry.
         #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-        (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
+        (ignore-errors (delete-directory-tree metadata-staging))
         (when sources-staging
           ;; A leftover staging directory may not exist. This also hides a failure to delete one,
           ;; whose files would then be published with the new entry.
           #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-          (ignore-errors (uiop:delete-directory-tree sources-staging :validate t)))
+          (ignore-errors (delete-directory-tree sources-staging)))
         (unwind-protect
              (progn
                ;; metadata
@@ -613,12 +615,12 @@ Returns T unless one of them is left only in the cache."
           ;; Cleanup must not replace the error being unwound. A directory that can't be
           ;; deleted stays, unreported.
           #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-          (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
+          (ignore-errors (delete-directory-tree metadata-staging))
           (when (and sources-staging restored)
             ;; Cleanup must not replace the error being unwound. A directory that can't be
             ;; deleted stays, unreported.
             #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-            (ignore-errors (uiop:delete-directory-tree sources-staging :validate t))))))))
+            (ignore-errors (delete-directory-tree sources-staging))))))))
 
 (defun parse-releases-txt (dist-path)
   "Parse releases.txt and return an alist mapping prefix to (release-name . system-files)."
@@ -679,16 +681,31 @@ Paths in marker files are stored relative to qlhome (parent of dists/)."
   (append (uiop:directory-files directory)
           (uiop:subdirectories directory)))
 
-(defun validate-dist-installation (dist-path)
+(defun empty-directory-p (directory)
+  (null (list-directory-entries directory)))
+
+(defun missing-release-p (dist-path)
+  "Return T if a release listed in DIST-PATH's releases.txt has no files.
+An update which failed leaves either no directory for it, or an empty one.
+An unlisted empty directory is what an update leaves of the previous release."
+  (loop for (prefix) in (parse-releases-txt dist-path)
+        for directory = (merge-pathnames
+                         (make-pathname :directory (list :relative "software" prefix))
+                         dist-path)
+        thereis (or (not (uiop:directory-exists-p directory))
+                    (empty-directory-p directory))))
+
+(defun validate-dist-installation (dist-path &key (check-releases t))
   "Validate that all entries in the dist's software directory are accessible.
+With CHECK-RELEASES, also that no release of the dist is missing or empty.
 Returns T if the installation is valid, NIL otherwise."
   (let ((software (merge-pathnames "software/" dist-path)))
-    (if (uiop:directory-exists-p software)
-        (let ((entries (list-directory-entries software)))
-          (and entries
-               (loop for entry in entries
-                     always (probe-file entry))))
-        t)))
+    (and (or (not (uiop:directory-exists-p software))
+             (let ((entries (list-directory-entries software)))
+               (and entries
+                    (loop for entry in entries
+                          always (probe-file entry)))))
+         (not (and check-releases (missing-release-p dist-path))))))
 
 ;;;
 ;;; Release-level caching

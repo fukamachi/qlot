@@ -4,6 +4,8 @@
                 #:safety-shell-command
                 #:shell-command-error
                 #:shell-command-error-output)
+  (:import-from #:qlot/local-init/cache-core
+                #:delete-directory-tree)
   (:import-from #:qlot/utils
                 #:split-with
                 #:starts-with)
@@ -41,7 +43,7 @@
                                 "/s" "/d")
                           :error-output *error-output*
                           :ignore-error-status t)
-        (uiop:delete-directory-tree destination :validate t))
+        (delete-directory-tree destination))
       (restart-case
           (handler-bind ((shell-command-error
                            (lambda (e)
@@ -66,7 +68,7 @@
                                     ,(uiop:native-namestring destination))))
         (retry-git-clone ()
           :report "Retry to git clone the repository."
-          (uiop:delete-directory-tree destination :validate t :if-does-not-exist :ignore)
+          (delete-directory-tree destination)
           (go git-cloning)))))
 
   (when ref

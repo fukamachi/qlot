@@ -228,12 +228,38 @@
   (:report (lambda (condition stream)
              (format stream "No space for ~A" (slot-value condition 'url)))))
 
+(defun put-file (path)
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output)
+    (write-line "; test" out)))
+
+(defun make-release (dist-directory)
+  "A release of a dist in DIST-DIRECTORY, whose installation does nothing."
+  (flet ((in-ql-dist (name)
+           (uiop:find-symbol* name '#:ql-dist)))
+    ;; The class is defined when the test runs, once the ql-dist package exists.
+    #+mallet (declaim (mallet:suppress-next :no-eval))
+    (eval
+     `(progn
+        (defclass release-installed-by-nothing (,(in-ql-dist '#:release)) ())
+        (defmethod ,(in-ql-dist '#:install) ((release release-installed-by-nothing))
+          release)))
+    (make-instance 'release-installed-by-nothing
+                   :project-name "foo"
+                   :archive-url "http://example.invalid/foo.tgz"
+                   :archive-md5 "0"
+                   :prefix "foo-1"
+                   :dist (make-instance (in-ql-dist '#:dist)
+                                        :canonical-distinfo-url "http://example.invalid/foo.txt"
+                                        :base-directory dist-directory))))
+
 (deftest cache-warnings-hold-no-credentials
   (with-credential-variables ()
     (with-tmp-directory (tmp)
-      (let* ((qlot/cache:*cache-directory* tmp)
+      (let* ((qlot/cache:*cache-directory* (merge-pathnames "cache/" tmp))
              (qlot/cache:*cache-enabled* t)
-             (source (make-source :dist "foo" "http://example.invalid/foo.txt"))
+             (dist (merge-pathnames "dist/" tmp))
+             (source (make-source :git "foo" "http://example.invalid/foo.git"))
              (url "https://alice:s3cr3t-word@example.invalid/foo")
              (fail (lambda (&rest args)
                      (declare (ignore args))
@@ -241,36 +267,41 @@
              (run-out (lambda (&rest args)
                         (declare (ignore args))
                         (error 'storage-with-url-condition :url url))))
-        (setf (qlot/source/base:source-version source) "1")
-        (flet ((check (description function)
+        (setf (qlot/source/base:source-version source) "git-1")
+        (dolist (file '("distinfo.txt" "systems.txt" "releases.txt" "software/foo-1/foo.asd"))
+          (put-file (merge-pathnames file dist)))
+        (flet ((check (description function &rest beginnings)
                  (testing description
                    (let ((messages (warnings-of function)))
-                     (ok (= 1 (length messages)))
+                     (ok (= (length beginnings) (length messages)))
+                     (dolist (beginning beginnings)
+                       (ok (find beginning messages :test #'uiop:string-prefix-p) beginning))
                      (dolist (message messages)
                        (ok (search "https://***@example.invalid/foo" message) message)
-                       (ng (search "s3cr3t-word" message) message))))))
-          (with-function (qlot/cache::save-to-cache-impl fail)
-            (check "saving" (lambda () (qlot/cache:save-to-cache source tmp))))
-          (with-function (qlot/cache::save-to-cache-impl run-out)
-            (check "saving without space" (lambda () (qlot/cache:save-to-cache source tmp))))
+                       (ng (search "s3cr3t-word" message) message)))))
+               (save ()
+                 (qlot/cache:save-to-cache source dist)))
           (with-function (qlot/cache:cache-metadata-path fail)
-            (check "restoring" (lambda () (qlot/cache:restore-from-cache source tmp))))
-          (with-function (qlot/cache::move-directory fail)
-            (check "putting a library back"
+            (check "saving" #'save "Failed to cache foo: Can't open"))
+          (with-function (qlot/cache:cache-metadata-path run-out)
+            (check "saving without space" #'save "Failed to cache foo: storage error"))
+          (with-function (qlot/cache:cache-metadata-path fail)
+            (check "restoring"
                    (lambda ()
-                     (qlot/cache::restore-staged-libraries '("foo") tmp tmp tmp t))))
-          (with-function (qlot/install::release-cache-arguments
-                          (constantly (list "http://example.invalid/foo.txt" "foo" "0")))
-            (with-function (qlot/install::save-release-to-cache fail)
+                     (qlot/cache:restore-from-cache source (merge-pathnames "restored/" tmp)))
+                   "Cache for foo is unusable"))
+          ;; The libraries are in the cache by the time a link is to replace them
+          (with-function (qlot/cache:remove-path fail)
+            (check "putting a library back" #'save
+                   "Failed to restore foo-1" "Failed to cache foo: Can't open"))
+          (qlot/install:load-release-cache-method)
+          (let ((release (make-release dist)))
+            (with-function (qlot/cache:save-release-to-cache fail)
               (check "saving a release"
                      (lambda ()
-                       (qlot/install::release-cache-install-around
-                        (make-instance (uiop:intern* '#:release '#:ql-dist)
-                                       :archive-url "http://example.invalid/foo.tgz"
-                                       :prefix "foo-1"
-                                       :dist (make-instance (uiop:intern* '#:dist '#:ql-dist)
-                                                            :base-directory tmp))
-                        (constantly nil)))))))))))
+                       (qlot/install:with-release-cache
+                         (uiop:symbol-call '#:ql-dist '#:install release)))
+                     "Failed to cache release foo"))))))))
 
 (defun child-error-output (form &rest args)
   "What a child Lisp that evaluates FORM writes to its standard error."
@@ -292,19 +323,19 @@
         (testing "raised to the parent"
           (check (handler-case (run-lisp (list form))
                    (shell-command-error (e) (princ-to-string e)))))
-        ;; With --non-interactive, SBCL quits before it calls *DEBUGGER-HOOK*
-        (with-function (qlot/utils/shell::precommand-options
-                        #+(and sbcl (not ros.init))
-                        (constantly '("--noinform" "--no-sysinit" "--no-userinit"))
-                        #-(and sbcl (not ros.init))
-                        #'qlot/utils/shell::precommand-options)
-          (loop for (description debug . args) in
-                `(("without Qlot" nil)
-                  ("with a backtrace" t)
-                  ("with Qlot loaded" nil :systems ("qlot/credentials")
-                                          :source-registry ,*qlot-source-directory*))
-                do (testing description
-                     (let ((output (let ((*debug* debug))
-                                     (apply #'child-error-output form args))))
-                       (check output)
-                       (ok (eq debug (and (search "Backtrace" output) t)))))))))))
+        (loop for (description debug . args) in
+              `(("without Qlot" nil)
+                ("with a backtrace" t)
+                ("with Qlot loaded" nil :systems ("qlot/credentials")
+                                        :source-registry ,*qlot-source-directory*))
+              do (testing description
+                   (let ((output (let ((*debug* debug))
+                                   (apply #'child-error-output
+                                          ;; With --non-interactive, SBCL quits before it
+                                          ;; calls *DEBUGGER-HOOK*
+                                          `(progn
+                                             #+sbcl (sb-ext:enable-debugger)
+                                             ,form)
+                                          args))))
+                     (check output)
+                     (ok (eq debug (and (search "Backtrace" output) t))))))))))

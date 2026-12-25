@@ -475,8 +475,9 @@
                  '(:installed t :default nil :custom t))))))
 
 (defun default-cache-checked-by (command &key unwritable)
-  "Run `qlot COMMAND' with no cache variable set and a default cache directory in an
-   old format, and return what the command did to that cache."
+  "Run `qlot COMMAND' with no cache variable set and a default cache directory whose
+   VERSION is not Qlot's (Qlot's own when UNWRITABLE), and return what the command did
+   to that cache."
   (with-tmp-directory (tmp)
     (install-empty-quicklisp-dist tmp)
     (let ((foo (make-git-project tmp "foo"))
@@ -489,7 +490,7 @@
           (format out "git foo ~A~%git bar ~A~%" foo (make-git-project tmp "bar"))))
       (with-open-file (out (ensure-directories-exist (merge-pathnames "VERSION" cache))
                            :direction :output)
-        (write-string "0" out))
+        (write-string (if unwritable "1" "0") out))
       (ensure-directories-exist (merge-pathnames "metadata/old/" cache))
       (when unwritable
         (uiop:run-program (list "chmod" "a-w" (uiop:native-namestring cache))))
@@ -517,7 +518,9 @@
                    :old (not (null (uiop:directory-exists-p
                                     (merge-pathnames "metadata/old/" cache))))
                    :not-writable (not (null (find "is not writable" warnings
-                                                  :test #'search)))))
+                                                  :test #'search)))
+                   :not-ours (not (null (find "was not written by Qlot" warnings
+                                              :test #'search)))))
         (when unwritable
           (uiop:run-program (list "chmod" "u+w" (uiop:native-namestring cache))))
         (set-env "QLOT_NO_CACHE" original-no-cache)
@@ -526,12 +529,12 @@
 #-win32
 (deftest installing-commands-check-the-default-cache
   (dolist (command '("install" "update" "add" "remove"))
-    (testing (format nil "qlot ~A, an old format" command)
+    (testing (format nil "qlot ~A, a VERSION which is not Qlot's" command)
       (ok (equal (default-cache-checked-by command)
-                 '(:installed t :version "1" :old nil :not-writable nil))))
+                 '(:installed t :version "0" :old t :not-writable nil :not-ours t))))
     (testing (format nil "qlot ~A, not writable" command)
       (ok (equal (default-cache-checked-by command :unwritable t)
-                 '(:installed t :version "0" :old t :not-writable t))))))
+                 '(:installed t :version "1" :old t :not-writable t :not-ours nil))))))
 
 (defun run-cli (directory &rest argv)
   "Run `qlot ARGV...' in DIRECTORY without ending this process. Return the exit
@@ -1014,24 +1017,30 @@
   (declare (optimize (debug 3)))
   (error "~A~*" message arguments))
 
-(defun run-failing-cli (message &rest arguments)
-  "Run a `qlot' command that fails unexpectedly. Return what the terminal shows, and the
-   content and the path of the error log."
+(defun output-of-failing-cli (logs message &rest arguments)
+  "Run a `qlot' command that fails unexpectedly, with LOGS as the temporary directory. Return
+   what the terminal shows."
   (with-tmp-directory (tmp)
     (ensure-directories-exist (merge-pathnames ".git/" tmp))
-    (let ((logs (ensure-directories-exist (merge-pathnames "logs/" tmp)))
-          (check (fdefinition 'qlot/cli::qlot-command-check)))
+    (let ((check (fdefinition 'check-project)))
       (unwind-protect
            (let ((uiop:*temporary-directory* logs))
-             (setf (fdefinition 'qlot/cli::qlot-command-check)
-                   (lambda (argv)
-                     (declare (ignore argv))
+             (setf (fdefinition 'check-project)
+                   (lambda (&rest args)
+                     (declare (ignore args))
                      (apply #'fail-unexpectedly message arguments)))
              (multiple-value-bind (status output) (run-cli tmp "check")
                (assert (eql status -1))
-               (let ((log (first (uiop:directory-files logs))))
-                 (values output (uiop:read-file-string log) log))))
-        (setf (fdefinition 'qlot/cli::qlot-command-check) check)))))
+               output))
+        (setf (fdefinition 'check-project) check)))))
+
+(defun run-failing-cli (message &rest arguments)
+  "Run a `qlot' command that fails unexpectedly. Return what the terminal shows, and the
+   content and the path of the error log."
+  (with-tmp-directory (logs)
+    (let ((output (apply #'output-of-failing-cli logs message arguments)))
+      (let ((log (first (uiop:directory-files logs))))
+        (values output (uiop:read-file-string log) log)))))
 
 (deftest error-log-holds-no-credentials
   (loop for (kind environment secrets . arguments) in
@@ -1134,12 +1143,10 @@
         (unwind-protect
              (progn
                (setf (fdefinition 'qlot/utils:generate-random-string) (lambda () (pop names)))
-               (let ((log (qlot/cli::write-error-log (make-condition 'simple-error
-                                                                     :format-control "Failed"))))
-                 (ok (equal (file-namestring log) "qlot-error-fresh.log"))
-                 (ok (search "Failed" (uiop:read-file-string log)))
-                 (ok (= #o600 (logand #o777 (sb-posix:stat-mode
-                                             (sb-posix:stat (uiop:native-namestring log))))))))
+               (ok (search "qlot-error-fresh.log" (output-of-failing-cli tmp "Failed")))
+               (let ((log (path "qlot-error-fresh.log")))
+                 (ok (search "FAIL-UNEXPECTEDLY" (uiop:read-file-string log)))
+                 (ok (= #o600 (logand #o777 (sb-posix:stat-mode (sb-posix:stat log)))))))
           (setf (fdefinition 'qlot/utils:generate-random-string) generate))
         (ok (equal (uiop:read-file-lines victim) '("mine")))
         (ok (equal (uiop:read-file-lines taken) '("mine")))
@@ -1186,7 +1193,9 @@
                                 (qlot/progress:run-in-parallel
                                  (lambda (url) (fail-unexpectedly url url))
                                  (list url)
-                                 :job-header-fn (constantly "foo"))))
+                                 ;; Without threads, only the progress line is printed
+                                 :job-header-fn #+(or ecl clasp win32) #'identity
+                                                #-(or ecl clasp win32) (constantly "foo"))))
                        #-win32
                        (shown (lambda ()
                                 (qlot/utils/shell:safety-shell-command

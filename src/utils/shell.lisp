@@ -35,13 +35,19 @@
                (slot-value condition 'stderr)))
       stream))))
 
+;; A command can write bytes that are not UTF-8, such as a file name
+(defparameter *stderr-external-format*
+  #+sbcl '(:utf-8 :replacement #\?)
+  #-sbcl uiop:*utf-8-external-format*)
+
 (defun safety-shell-command (program args &key (output :string))
   (setf args (mapcar #'princ-to-string args))
   (let ((display-args (mapcar #'mask-credentials args)))
     (debug-log "Running shell command: ~A~{ ~S~}" program display-args)
     (uiop:with-temporary-file (:pathname stderr-file
                                          :stream stderr
-                                         :direction :io)
+                                         :direction :io
+                                         :external-format *stderr-external-format*)
       (flet ((read-stderr ()
                (let ((text (mask-credentials (uiop:slurp-stream-string stderr))))
                  (when *debug*

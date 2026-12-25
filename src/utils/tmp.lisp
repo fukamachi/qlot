@@ -1,5 +1,7 @@
 (defpackage #:qlot/utils/tmp
   (:use #:cl)
+  (:import-from #:qlot/local-init/cache-core
+                #:delete-directory-tree)
   (:import-from #:qlot/utils
                 #:generate-random-string)
   (:export #:tmp-directory
@@ -21,7 +23,7 @@
                           "/s" "/d")
                     :error-output *error-output*
                     :ignore-error-status t)
-  (uiop:delete-directory-tree tmp-dir :validate t :if-does-not-exist :ignore))
+  (delete-directory-tree tmp-dir))
 
 (defmacro with-tmp-directory ((tmp-dir &key (prefix "qlot-")) &body body)
   `(let ((,tmp-dir (tmp-directory ,prefix)))
