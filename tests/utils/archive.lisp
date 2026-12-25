@@ -16,54 +16,10 @@
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
   (:import-from #:qlot/http)
-  (:import-from #:ironclad))
+  (:import-from #:qlot/utils/shell)
+  (:import-from #:qlot-tests/archive-cases
+                #:tar-entry #:write-tarball #:read-cases #:write-case #:case-name))
 (in-package #:qlot-tests/utils/archive)
-
-(defun octets (string)
-  (map '(vector (unsigned-byte 8)) #'char-code string))
-
-(defun tar-entry (type name &key (prefix "") (content ""))
-  "The octets of a ustar entry. TYPE is :file, :directory or :symlink."
-  (assert (<= (length name) 100))
-  (assert (<= (length prefix) 155))
-  (let ((entry (make-array (+ 512 (* 512 (ceiling (length content) 512)))
-                           :element-type '(unsigned-byte 8) :initial-element 0)))
-    (flet ((field (offset string)
-             (replace entry (octets string) :start1 offset)))
-      (field 0 name)
-      (field 100 "0000644")
-      (field 124 (format nil "~11,'0O" (length content)))
-      (field 148 "        ")
-      (field 156 (ecase type (:file "0") (:directory "5") (:symlink "2")))
-      (field 257 "ustar")
-      (field 263 "00")
-      (field 345 prefix)
-      (field 148 (format nil "~6,'0O" (reduce #'+ entry :end 512)))
-      (setf (aref entry 154) 0)
-      (field 512 content))
-    entry))
-
-(defun write-tarball (file entries)
-  "Write the tar ENTRIES to FILE as a gzip of a single stored block."
-  (let* ((tar (apply #'concatenate '(simple-array (unsigned-byte 8) (*))
-                     (append entries
-                             (list (make-array 1024 :initial-element 0)))))
-         (size (length tar)))
-    (assert (< size 65536))
-    (ensure-directories-exist file)
-    (with-open-file (out file :direction :output :if-exists :supersede
-                              :element-type '(unsigned-byte 8))
-      (flet ((little-endian (value bytes)
-               (dotimes (i bytes)
-                 (write-byte (ldb (byte 8 (* 8 i)) value) out))))
-        (write-sequence #(#x1f #x8b 8 0 0 0 0 0 0 255) out)
-        (write-byte 1 out)
-        (little-endian size 2)
-        (little-endian (logxor size #xffff) 2)
-        (write-sequence tar out)
-        (write-sequence (reverse (ironclad:digest-sequence :crc32 tar)) out)
-        (little-endian size 4)))
-    file))
 
 (defun native-path (directory name)
   (concatenate 'string (uiop:native-namestring directory) name))
@@ -75,48 +31,6 @@
            (setf (uiop:getenv "HOME") (uiop:native-namestring home))
            (funcall function))
       (setf (uiop:getenv "HOME") (or original "")))))
-
-(defun outside-names (root)
-  "Entry names, as (name prefix), which must be refused.
-All of them aim inside ROOT, also when HOME is ROOT."
-  (let ((root (substitute #\/ #\\ (uiop:native-namestring root))))
-    `(("../outside" "")
-      ("pkg/../../outside" "")
-      ("pkg/../inside" "")
-      ("outside" "..")
-      ("../../outside" "pkg")
-      ("outside" ,(string-right-trim "/" root))
-      ("outside" ,root)
-      ,@(let ((name (concatenate 'string root "outside")))
-          (when (<= (length name) 99)
-            `((,name ""))))
-      ("~/outside" "")
-      ("outside" "~")
-      ("~outside" "")
-      ("..\\outside" "")
-      ("pkg\\outside" "")
-      ("outside" "pkg\\..")
-      ,@(unless (uiop:os-windows-p)
-          '(("C:/outside" "")
-            ("c:outside" "")
-            ("outside" "C:"))))))
-
-(defun full-name (name prefix)
-  (cond
-    ((string= prefix "") name)
-    ((uiop:string-suffix-p prefix "/") (concatenate 'string prefix name))
-    (t (concatenate 'string prefix "/" name))))
-
-(defun extraction-error (root entries)
-  "Extract ENTRIES to dest/ of ROOT, and return the qlot-error or NIL."
-  (let ((tarball (write-tarball (merge-pathnames "test.tar.gz" root) entries)))
-    (call-with-home root
-                    (lambda ()
-                      (handler-case
-                          (progn
-                            (extract-tarball tarball (merge-pathnames "dest/" root))
-                            nil)
-                        (qlot-error (e) e))))))
 
 (defun root-contents (root)
   (sort (mapcar (lambda (path)
@@ -130,74 +44,88 @@ All of them aim inside ROOT, also when HOME is ROOT."
     (and (uiop:file-exists-p path)
          (uiop:read-file-string path))))
 
-(deftest refused-entry-tests
-  (dolist (type '(:file :directory))
-    (with-tmp-directory (names-root)
-      (dotimes (i (length (outside-names names-root)))
-        (with-tmp-directory (root)
-          (destructuring-bind (name prefix) (nth i (outside-names root))
-            (let* ((name (if (eq type :directory)
-                             (concatenate 'string name "/")
-                             name))
-                   (full-name (full-name name prefix)))
-              (testing (format nil "~(~A~) ~A" type full-name)
-                (let ((e (extraction-error
-                          root
-                          (list (tar-entry :file "before" :content "before")
-                                (tar-entry type name :prefix prefix)
-                                (tar-entry :file "after" :content "after")))))
-                  (ok (typep e 'qlot-error))
-                  (ok (search full-name (princ-to-string e))))
-                (ok (equal (root-contents root) '("dest/" "test.tar.gz")))
-                (ok (equal (root-contents (merge-pathnames "dest/" root))
-                           '("before"))))))))))
-  (testing "file entries without a file name"
-    (dolist (name '("" "." "./" "pkg/" "pkg/."))
-      (with-tmp-directory (root)
-        (let ((e (extraction-error root (list (tar-entry :file name)))))
-          (ok (typep e 'qlot-error) (format nil "~S" name)))))))
+(defun client-extraction-error (root tarball)
+  (let ((client (asdf:system-relative-pathname :qlot "quicklisp-client/quicklisp/"))
+         (tar (merge-pathnames "test.tar" root))
+         (dest (merge-pathnames "dest/" root)))
+    (ensure-directories-exist dest)
+    (qlot/utils/shell:run-lisp
+     `((defpackage #:ql-minitar (:use #:cl))
+       (defpackage #:ql-gunzipper (:use #:cl))
+       (load ,(merge-pathnames "minitar.lisp" client))
+       (load ,(merge-pathnames "deflate.lisp" client))
+       (uiop:symbol-call :ql-gunzipper :gunzip ,tarball ,tar)
+       (format t "~A" (handler-case
+                           (progn (uiop:symbol-call :ql-minitar :unpack-tarball ,tar :directory ,dest) "")
+                         (file-error (cl-user::e)
+                           (format nil "~A ~A" cl-user::e (file-error-pathname cl-user::e)))
+                         (error (cl-user::e) (princ-to-string cl-user::e)))))
+     :output :string)))
 
-(deftest accepted-entry-tests
-  (with-tmp-directory (root)
-    (let* ((dest (merge-pathnames "dest/" root))
-           (long (make-string 90 :initial-element #\d))
-           (files `(("./x" "" "x")
-                    ("pkg/./y.lisp" "" "pkg/y.lisp")
-                    ("pkg//z.tar.gz" "" "pkg/z.tar.gz")
-                    ("pkg/[a].lisp" "" "pkg/[a].lisp")
-                    ("pkg/*.lisp" "" "pkg/*.lisp")
-                    ("pkg/*" "" "pkg/*")
-                    ("pkg/b?" "" "pkg/b?")
-                    ("[dir]/a" "" "[dir]/a")
-                    ("*/a" "" "*/a")
-                    ("**/a" "" "**/a")
-                    ("pkg/~/a" "" "pkg/~/a")
-                    ("pkg/..a" "" "pkg/..a")
-                    ("pkg/.hidden" "" "pkg/.hidden")
-                    ("[name]*" "pre/[fix]" "pre/[fix]/[name]*")
-                    ("name" "slash/" "slash/name")
-                    (,(format nil "~A/file" long) ,(format nil "pkg/~A" long)
-                     ,(format nil "pkg/~A/~:*~A/file" long)))))
-      ;; Windows has no such file names
-      (when (uiop:os-windows-p)
-        (setf files (remove-if (lambda (file) (find-if (lambda (c) (find c "*?")) (third file)))
-                               files)))
-      (let ((e (extraction-error
-                root
-                (append (list (tar-entry :directory "./")
-                              (tar-entry :directory ".")
-                              (tar-entry :directory "./[empty]/")
-                              (tar-entry :directory "sub" :prefix "[pre]")
-                              (tar-entry :symlink "../link"))
-                        (loop for (name prefix path) in files
-                              collect (tar-entry :file name :prefix prefix :content path))))))
-        (ok (null e)))
-      (loop for (nil nil path) in files
-            do (ok (equal (file-content dest path) path) path))
-      (dolist (path '("[empty]/" "[pre]/sub/"))
+(defun payload-below-p (directory)
+  (or (some (lambda (file) (equal (uiop:read-file-string file) "payload"))
+            (uiop:directory-files directory))
+      (some #'payload-below-p (uiop:subdirectories directory))))
+
+(defun check-result (entry root dest client expected message)
+  (ok (equal (root-contents root)
+             (if client '("dest/" "test.tar" "test.tar.gz") '("dest/" "test.tar.gz"))))
+  (ok (equal (file-content dest "before") "before"))
+  (cond
+    ((eq expected :refused)
+     (ok (plusp (length message)))
+     (ok (search (case-name entry root client) message))
+     (unless client
+       (ok (equal (root-contents dest) '("before")))))
+    ((eq expected :contained)
+     (ok (or (plusp (length message)) (payload-below-p dest))))
+    (t
+     (ok (string= message ""))
+     (ok (equal (file-content dest "after") "after"))
+     (cond
+       ((eq expected :skipped)
+        (ok (equal (root-contents dest) '("after" "before"))))
+       ((or (string= expected "") (uiop:string-suffix-p expected "/"))
         (ok (uiop:directory-exists-p
-             (uiop:parse-native-namestring (native-path dest path) :ensure-directory t))
-            path)))))
+             (uiop:parse-native-namestring (native-path dest expected) :ensure-directory t))))
+       (t (ok (equal (file-content dest expected) "payload")))))))
+
+(defun named-home-exists-p (name)
+  (and (uiop:string-prefix-p "~outside/" name)
+       (handler-case (uiop:native-namestring (pathname name))
+         (file-error () nil))))
+
+(defun check-case (entry client)
+  (destructuring-bind (id name carrier type qlot minitar &optional prefix) entry
+    (declare (ignore type prefix))
+    (unless (or (named-home-exists-p name)
+                (and (uiop:os-windows-p)
+                     (or (uiop:string-prefix-p "drive" id)
+                         (find-if (lambda (c) (find c "*?")) name))))
+      (with-tmp-directory (root)
+        (let ((dest (merge-pathnames "dest/" root))
+              (tarball (merge-pathnames "test.tar.gz" root))
+              (expected (if client minitar qlot)))
+          (when (consp expected)
+            (setf expected (getf expected (if (uiop:os-windows-p) :windows :unix))))
+          (unless (and (eq carrier :header)
+                       (uiop:string-prefix-p "{root}" name)
+                       (< 100 (length (case-name entry root client))))
+            (testing (format nil "~A (~A)" id (if client "client" "qlot"))
+              (write-case tarball entry root)
+              (let ((message (call-with-home root
+                                              (lambda ()
+                                                (if client
+                                                    (client-extraction-error root tarball)
+                                                    (handler-case
+                                                        (progn (extract-tarball tarball dest) "")
+                                                      (qlot-error (e) (princ-to-string e))))))))
+                (check-result entry root dest client expected message)))))))))
+
+(deftest shared-entry-tests
+  (dolist (entry (read-cases (asdf:system-relative-pathname :qlot "tests/archive-cases.sexp")))
+    (check-case entry nil)
+    (check-case entry t)))
 
 (deftest extracted-path-tests
   (loop for (entries expected)

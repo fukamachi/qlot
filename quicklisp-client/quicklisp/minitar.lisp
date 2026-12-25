@@ -131,6 +131,14 @@ value it specifies as multiple values."
   (let ((payload (read-octet-vector size stream)))
     (ascii-subseq payload 0 (1- size))))
 
+;; An entry must stay below the directory it is unpacked into.
+(defun safe-tar-path-p (tar-path)
+  (let* ((pathname (pathname tar-path))
+         (directory (pathname-directory pathname)))
+    (and (not (eq (first directory) :absolute))
+         (null (intersection '(:up :back) directory))
+         (member (pathname-device pathname) '(nil :unspecific)))))
+
 (defun unpack-tarball (tarfile &key (directory *default-pathname-defaults*))
   (let ((block (make-block-buffer))
         (extended-path nil))
@@ -150,6 +158,9 @@ value it specifies as multiple values."
                 (full-path (merge-pathnames tar-path directory))
                 (payload-size (payload-size block))
                 (block-count (ceiling (payload-size block) +block-size+)))
+         (when (and (member payload-type '(:file :directory))
+                    (not (safe-tar-path-p tar-path)))
+           (error "Tar entry outside of the destination -- ~A" tar-path))
          (case payload-type
            (:file
             (save-file full-path payload-size stream))
