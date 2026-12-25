@@ -3,8 +3,8 @@
   (:import-from #:qlot/logger
                 #:*debug*
                 #:debug-log)
-  (:import-from #:qlot/utils
-                #:scrub-url-credentials)
+  (:import-from #:qlot/credentials
+                #:mask-credentials)
   (:export #:safety-shell-command
            #:shell-command-error
            #:shell-command-error-output
@@ -27,37 +27,52 @@
            :reader shell-command-error-output))
   (:report
    (lambda (condition stream)
-     (format stream "Error while executing a shell command: ~{~S~^ ~} (Code=~D)~2%  ~A"
-             (slot-value condition 'command)
-             (slot-value condition 'code)
-             (slot-value condition 'stderr)))))
+     (write-string
+      (mask-credentials
+       (format nil "Error while executing a shell command: ~{~S~^ ~} (Code=~D)~2%  ~A"
+               (slot-value condition 'command)
+               (slot-value condition 'code)
+               (slot-value condition 'stderr)))
+      stream))))
+
+;; A command can write bytes that are not UTF-8, such as a file name
+(defparameter *stderr-external-format*
+  #+sbcl '(:utf-8 :replacement #\?)
+  #-sbcl uiop:*utf-8-external-format*)
 
 (defun safety-shell-command (program args &key (output :string))
   (setf args (mapcar #'princ-to-string args))
-  (let ((display-args (mapcar #'scrub-url-credentials args)))
+  (let ((display-args (mapcar #'mask-credentials args)))
     (debug-log "Running shell command: ~A~{ ~S~}" program display-args)
     (uiop:with-temporary-file (:pathname stderr-file
                                          :stream stderr
-                                         :direction :io)
-      (handler-case
-          (uiop:run-program (cons program args)
-                            :input :interactive
-                            :output output
-                            :error-output (if *debug*
-                                              :interactive
-                                              stderr-file))
-        (uiop/run-program:subprocess-error (e)
-          (error 'shell-command-error
-                 :command (cons program display-args)
-                 :code (uiop/run-program:subprocess-error-code e)
-                 :stderr (scrub-url-credentials
-                          (uiop:slurp-stream-string stderr))))))))
+                                         :direction :io
+                                         :external-format *stderr-external-format*)
+      (flet ((read-stderr ()
+               (let ((text (mask-credentials (uiop:slurp-stream-string stderr))))
+                 (when *debug*
+                   (write-string text *error-output*)
+                   (finish-output *error-output*))
+                 text)))
+        (handler-case
+            (multiple-value-prog1
+                (uiop:run-program (cons program args)
+                                  :input :interactive
+                                  :output output
+                                  :error-output stderr-file)
+              (when *debug*
+                (read-stderr)))
+          (uiop/run-program:subprocess-error (e)
+            (error 'shell-command-error
+                   :command (cons program display-args)
+                   :code (uiop/run-program:subprocess-error-code e)
+                   :stderr (read-stderr))))))))
 
 (defun safety-background-command (program args &key input output)
   (setf args (mapcar #'princ-to-string args))
   (debug-log "Running a background command: ~A~{ ~S~}"
              program
-             (mapcar #'scrub-url-credentials args))
+             (mapcar #'mask-credentials args))
   (uiop:launch-program (cons program args)
                        :input input
                        :output output
@@ -102,10 +117,28 @@
       `(setf *debugger-hook*
              (lambda (cl-user::c cl-user::parent)
                (declare (ignore cl-user::parent))
-               (princ cl-user::c *error-output*)
-               (fresh-line *error-output*)
-               ,@(and *debug*
-                      '((uiop:print-backtrace :condition cl-user::c)))
+               (write-string
+                (let ((cl-user::text
+                        (with-output-to-string (cl-user::out)
+                          (princ cl-user::c cl-user::out)
+                          (fresh-line cl-user::out)
+                          ,@(and *debug*
+                                 '((uiop:print-backtrace :stream cl-user::out
+                                                         :condition cl-user::c))))))
+                  (handler-case
+                      (progn
+                        ;; The error can come before Qlot is loaded, or without it
+                        (unless (uiop:find-symbol* '#:mask-credentials '#:qlot/credentials nil)
+                          (let ((*standard-output* (make-broadcast-stream))
+                                (*error-output* (make-broadcast-stream)))
+                            (load ,(merge-pathnames #P"src/credentials.lisp"
+                                                    *qlot-source-directory*))))
+                        (uiop:symbol-call '#:qlot/credentials '#:mask-credentials cl-user::text))
+                    ;; Not the text, which can have credentials
+                    (error ()
+                      (format nil "Error of type ~S~%" (type-of cl-user::c)))))
+                *error-output*)
+               (finish-output *error-output*)
                (uiop:quit -1))))))
 
 (defun build-command-args (forms &key systems source-registry)

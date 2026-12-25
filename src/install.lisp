@@ -16,9 +16,11 @@
                 #:source-install-url)
   (:import-from #:qlot/sectioned
                 #:check-not-old-qlfile
-                #:write-new-qlfile)
+                #:write-new-qlfile
+                #:sectioned-qlfile-p)
   (:import-from #:qlot/parser
-                #:read-qlfile-for-install)
+                #:read-qlfile-for-install
+                #:parse-qlfile)
   (:import-from #:qlot/server
                 #:with-qlot-server)
   (:import-from #:qlot/distify
@@ -28,6 +30,7 @@
                 #:*enable-whisper*
                 #:*terminal*
                 #:message
+                #:warn-masked
                 #:without-linewrap)
   (:import-from #:qlot/secure-downloader
                 #:with-secure-installer)
@@ -168,7 +171,7 @@ This makes Quicklisp recognize the release as installed."
            (handler-case
                (save-release-to-cache dist-url release-name archive-md5 software-dir prefix)
              ((or error storage-condition) (e)
-               (warn "Failed to cache release ~A: ~A" release-name e)))
+               (warn-masked "Failed to cache release ~A: ~A" release-name e)))
            release))))))
 
 (defvar *release-cache-active* nil
@@ -371,6 +374,8 @@ Should be called after Quicklisp is loaded."
         (error 'qlfile-not-found :path qlfile)
       (create-qlfile ()
         (write-new-qlfile qlfile))))
+  (when (sectioned-qlfile-p qlfile)
+    (parse-qlfile qlfile))
 
   (let* ((project-root (uiop:pathname-directory-pathname qlfile))
          (quicklisp-home (if quicklisp-home
@@ -408,6 +413,8 @@ Should be called after Quicklisp is loaded."
     (error 'qlfile-not-found :path qlfile))
   ;; Updating rewrites qlfile.lock from qlfile, so it's for sections only.
   (check-not-old-qlfile qlfile)
+  (when (sectioned-qlfile-p qlfile)
+    (parse-qlfile qlfile))
 
   (let* ((project-root (uiop:pathname-directory-pathname qlfile))
          (quicklisp-home (if quicklisp-home

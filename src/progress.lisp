@@ -2,7 +2,11 @@
   (:use #:cl)
   (:import-from #:qlot/logger
                 #:*terminal*
-                #:*debug*)
+                #:*debug*
+                #:warn-masked
+                #:print-condition-backtrace)
+  (:import-from #:qlot/credentials
+                #:mask-credentials)
   (:import-from #:qlot/color
                 #:color-text)
   (:import-from #:bordeaux-threads)
@@ -27,9 +31,21 @@
 (defgeneric print-progress (object body stream))
 
 (defstruct (progress-line
-             (:constructor make-line (header)))
+             (:constructor %make-line (header)))
   (type :in-progress :type (or null (member :in-progress :done :aborted)))
-  (header "" :type string))
+  (header "" :type string)
+  (body "" :type string)
+  (masked-body "" :type string))
+
+(defun make-line (header)
+  (%make-line (mask-credentials header)))
+
+(defun mask-body (line body)
+  "Return BODY without the credentials in it. A redraw with the same body doesn't mask it again."
+  (unless (string= body (progress-line-body line))
+    (setf (progress-line-masked-body line) (mask-credentials body)
+          (progress-line-body line) body))
+  (progress-line-masked-body line))
 
 (defun progress-symbol (type)
   (ecase type
@@ -48,7 +64,7 @@
   (format stream "~@[~A ~]~A  ~A~%"
           (progress-symbol (progress-line-type object))
           (progress-line-header object)
-          (color-text :gray body)))
+          (color-text :gray (mask-body object body))))
 
 (defstruct (progress-manager (:constructor %make-progress-manager))
   (lines nil :type list)
@@ -146,35 +162,44 @@
          (progress-thread
            (bt2:make-thread
             (lambda ()
-              (loop for (line . body) = (pop-queue *mailbox*)
-                    do (refresh-progress-line manager line body)))
+              (handler-case
+                  (loop for update = (pop-queue *mailbox*)
+                        until (eq update :stop)
+                        do (refresh-progress-line manager (car update) (cdr update)))
+                (error (condition) condition)))
             :name "qlot progress manager")))
-    #+(or ecl clasp win32)
-    (dolist (job jobs)
-      (let ((*progress-line*
-              (add-line manager
-                        (funcall (or job-header-fn #'princ-to-string) job))))
-        (funcall worker-fn job)))
-    #-(or ecl clasp win32)
-    (let ((*kernel* (make-kernel concurrency
-                                 :bindings bt2:*default-special-bindings*)))
-      (unwind-protect
-           (handler-bind (#+sbcl (sb-sys:interactive-interrupt
-                                   (lambda (c)
-                                     (declare (ignore c))
-                                     (lparallel:end-kernel))))
-             (task-handler-bind ((error #'lparallel:invoke-transfer-error))
-               (pmapc
-                (lambda (job)
-                  (let ((*progress-line*
-                          (add-line manager
-                                    (funcall (or job-header-fn #'princ-to-string) job))))
-                    (handler-bind ((error
-                                     (lambda (e)
-                                       (when *debug*
-                                         (uiop:print-condition-backtrace e))
-                                       (when failed-fn
-                                         (funcall failed-fn)))))
-                      (funcall worker-fn job))))
-                jobs)))
-        (ignore-errors (bt2:destroy-thread progress-thread))))))
+    (unwind-protect
+         #+(or ecl clasp win32)
+         (dolist (job jobs)
+           (let ((*progress-line*
+                   (add-line manager
+                             (funcall (or job-header-fn #'princ-to-string) job))))
+             (funcall worker-fn job)))
+         #-(or ecl clasp win32)
+         (let ((*kernel* (make-kernel concurrency
+                                      :bindings bt2:*default-special-bindings*))
+               (interrupted nil))
+           (unwind-protect
+                (handler-bind (#+sbcl (sb-sys:interactive-interrupt
+                                        (lambda (c)
+                                          (declare (ignore c))
+                                          (setf interrupted t))))
+                  (task-handler-bind ((error #'lparallel:invoke-transfer-error))
+                    (pmapc
+                     (lambda (job)
+                       (let ((*progress-line*
+                               (add-line manager
+                                         (funcall (or job-header-fn #'princ-to-string) job))))
+                         (handler-bind ((error
+                                          (lambda (e)
+                                            (when *debug*
+                                              (print-condition-backtrace e))
+                                            (when failed-fn
+                                              (funcall failed-fn)))))
+                           (funcall worker-fn job))))
+                     jobs)))
+             (lparallel:end-kernel :wait (not interrupted))))
+      (push-queue :stop *mailbox*)
+      (let ((failure (bt2:join-thread progress-thread)))
+        (when failure
+          (warn-masked "Progress drawing failed: ~A" failure))))))

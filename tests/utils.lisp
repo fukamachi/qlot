@@ -362,3 +362,119 @@
   (with-proxy-env (proxy-of ("no_proxy" . "[::1],..example.com"))
     (ok (equal (funcall proxy-of "http://[::1]/") "http://plain:1"))
     (ok (equal (funcall proxy-of "http://example.com/") "http://plain:1"))))
+
+(defun call-with-progress-observer (observer function)
+  (let ((refresh (fdefinition 'qlot/progress:refresh-progress-line)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'qlot/progress:refresh-progress-line)
+                 (lambda (manager line body)
+                   (funcall observer (bt2:current-thread))
+                   (funcall refresh manager line body)))
+           (funcall function))
+      (setf (fdefinition 'qlot/progress:refresh-progress-line) refresh))))
+
+(deftest parallel-progress-drains-updates
+  (dolist (fail '(nil t))
+    (let ((thread nil)
+          (messages (loop for i below 1000 collect (format nil "update-~4,'0D!" i))))
+      (let ((output
+              (call-with-progress-observer
+               (lambda (current-thread) (setf thread current-thread))
+               (lambda ()
+                 (output-of
+                   (flet ((run-worker ()
+                            (qlot/progress:run-in-parallel
+                             (lambda (job)
+                               (declare (ignore job))
+                               (dolist (message messages)
+                                 (qlot/progress:progress :in-progress "~A" message))
+                               (when fail (error "worker failed")))
+                             '(job))))
+                     (if fail
+                         (ok (signals (run-worker)))
+                         (run-worker))))))))
+        (ok thread)
+        (ok (and thread (not (bt2:thread-alive-p thread))))
+        (ok (every (lambda (message) (search message output)) messages)
+            "All queued updates are printed before returning or signaling")))))
+
+(deftest parallel-progress-drawing-error
+  (let ((refresh (fdefinition 'qlot/progress:refresh-progress-line)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'qlot/progress:refresh-progress-line)
+                 (lambda (&rest args)
+                   (declare (ignore args))
+                   (error "Drawing failed")))
+           (dolist (fail '(nil t))
+             (let (outcome
+                   (output (make-string-output-stream)))
+               (let ((*standard-output* output)
+                     (*error-output* output))
+                 (setf outcome
+                       (handler-case
+                           (progn
+                             (qlot/progress:run-in-parallel
+                              (lambda (job)
+                                (declare (ignore job))
+                                (qlot/progress:progress :done "Finished")
+                                (when fail (error "Job failed")))
+                              '(job))
+                             :success)
+                         (error (condition) (princ-to-string condition)))))
+               (ok (equal outcome (if fail "Job failed" :success)))
+               (ok (search "Drawing failed" (get-output-stream-string output))))))
+      (setf (fdefinition 'qlot/progress:refresh-progress-line) refresh))))
+
+#+(and sbcl (not win32))
+(deftest parallel-progress-interrupt
+  (let ((caller sb-thread:*current-thread*)
+        (release (sb-thread:make-semaphore))
+        (finished (sb-thread:make-semaphore))
+        (observed (sb-thread:make-semaphore))
+        (progress-thread nil))
+    (unwind-protect
+         (call-with-progress-observer
+          (lambda (current-thread)
+            (setf progress-thread current-thread)
+            (sb-thread:signal-semaphore observed))
+          (lambda ()
+            (sb-ext:with-timeout 60
+              (ok (eq :interrupted
+                      (handler-case
+                          (qlot/progress:run-in-parallel
+                           (lambda (job)
+                             (declare (ignore job))
+                             (qlot/progress:progress :in-progress "Working")
+                             (unless (sb-thread:wait-on-semaphore observed :timeout 30)
+                               (error "Progress update was not drawn"))
+                             (sb-thread:interrupt-thread
+                              caller (lambda () (error 'sb-sys:interactive-interrupt)))
+                             (sb-thread:wait-on-semaphore release)
+                             (sb-thread:signal-semaphore finished))
+                           '(job))
+                        (sb-sys:interactive-interrupt () :interrupted))))
+              (ok (zerop (sb-thread:semaphore-count finished))
+                  "The caller unwinds while the job is still running")
+              (ok (and progress-thread (not (bt2:thread-alive-p progress-thread)))))))
+      (sb-thread:signal-semaphore release)
+      (sb-thread:wait-on-semaphore finished :timeout 5))))
+
+#+sbcl
+(deftest worker-environment-reads-defer-interrupts
+  (let ((getenvp (fdefinition 'uiop:getenvp))
+        (reads nil))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'uiop:getenvp)
+                 (lambda (name)
+                   (push (cons name sb-sys:*interrupts-enabled*) reads)
+                   nil))
+           (qlot/credentials:mask-credentials "A progress update")
+           (qlot/proxy:proxy-for "https://example.invalid/")
+           (ok (assoc "GITHUB_TOKEN" reads :test #'string=))
+           (ok (assoc "no_proxy" reads :test #'string=))
+           (ok (assoc "https_proxy" reads :test #'string=))
+           (ok (notany #'cdr reads)))
+      (setf (fdefinition 'uiop:getenvp) getenvp))))
