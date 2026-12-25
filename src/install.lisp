@@ -15,7 +15,8 @@
                 #:source-version
                 #:source-install-url)
   (:import-from #:qlot/parser
-                #:read-qlfile-for-install)
+                #:read-qlfile-for-install
+                #:check-qlfile-format)
   (:import-from #:qlot/server
                 #:with-qlot-server)
   (:import-from #:qlot/distify
@@ -370,6 +371,8 @@ Should be called after Quicklisp is loaded."
         (with-open-file (out qlfile
                              :if-does-not-exist :create
                              :direction :output)))))
+  ;; Before anything is written to the project
+  (check-qlfile-format qlfile)
 
   (let* ((project-root (uiop:pathname-directory-pathname qlfile))
          (quicklisp-home (if quicklisp-home
@@ -405,6 +408,7 @@ Should be called after Quicklisp is loaded."
                                   concurrency)
   (unless (uiop:file-exists-p qlfile)
     (error 'qlfile-not-found :path qlfile))
+  (check-qlfile-format qlfile)
 
   (let* ((project-root (uiop:pathname-directory-pathname qlfile))
          (quicklisp-home (if quicklisp-home
