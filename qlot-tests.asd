@@ -6,6 +6,7 @@
                "qlot-tests/main"
                "qlot-tests/add"
                "qlot-tests/parser"
+               "qlot-tests/proxy"
                "qlot-tests/distify/ql"
                "qlot-tests/distify/git"
                "qlot-tests/distify/http"
