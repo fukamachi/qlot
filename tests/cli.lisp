@@ -29,7 +29,8 @@
                 #:init-project)
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
-  (:import-from #:qlot/main))
+  (:import-from #:qlot/main)
+  (:import-from #:bordeaux-threads))
 (in-package #:qlot-tests/cli)
 
 (defun make-missing-lock-fixture (dir)
@@ -987,3 +988,75 @@
         (put-file root ".qlot/local-projects/asdf/x.lisp" "installed for an asdf line")
         (bundle))
       (ok (equal (uiop:read-file-lines mine) '("mine"))))))
+
+(defun cache-settings ()
+  (list (uiop:getenv "QLOT_CACHE_DIRECTORY")
+        (uiop:getenv "QLOT_NO_CACHE")
+        qlot/cache:*cache-directory*
+        qlot/cache:*cache-enabled*))
+
+(defun call-recording-cache (function &key fail)
+  "Call FUNCTION, which installs or updates from Lisp, with the installation replaced
+   by one that only looks at the cache settings. Return what a thread started by
+   it saw, or NIL when it was not reached."
+  (let ((install (fdefinition 'qlot/install:install-project))
+        (update (fdefinition 'qlot/install:update-project))
+        (*features* (remove :qlot.project *features*))
+        (seen nil))
+    (flet ((record (&rest args)
+             (declare (ignore args))
+             (setf seen (bt2:join-thread (bt2:make-thread #'cache-settings)))
+             (when fail
+               (error "installation failed"))))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'qlot/install:install-project) #'record
+                   (fdefinition 'qlot/install:update-project) #'record)
+             (if fail
+                 (ok (signals (funcall function)))
+                 (funcall function)))
+        (setf (fdefinition 'qlot/install:install-project) install
+              (fdefinition 'qlot/install:update-project) update)))
+    seen))
+
+(deftest cache-option-is-kept-to-the-call
+  (with-tmp-directory (tmp)
+    (let ((dir (merge-pathnames "given/" tmp))
+          (default (merge-pathnames "default/" tmp))
+          (user (uiop:native-namestring (merge-pathnames "user/" tmp)))
+          (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+          (original-no-cache (uiop:getenv "QLOT_NO_CACHE"))
+          ;; Set, not bound: a new thread does not see a binding.
+          (original-cache qlot/cache:*cache-directory*)
+          (original-enabled qlot/cache:*cache-enabled*))
+      (unwind-protect
+           (loop for (label env-directory env-no-cache enabled)
+                   in `(("unset" nil nil t)
+                        ("set by the user" ,user "1" t)
+                        ("set to empty strings" "" "" t)
+                        ("disabled in the image" nil nil nil))
+                 do (loop for (command function)
+                            in `(("install" ,(lambda () (qlot:install :cache dir)))
+                                 ("update" ,(lambda () (qlot:update "foo" :cache dir))))
+                          do (dolist (fail '(nil t))
+                               (testing (format nil "~A, ~A~:[~;, failing~]" command label fail)
+                                 (set-env "QLOT_CACHE_DIRECTORY" env-directory)
+                                 (set-env "QLOT_NO_CACHE" env-no-cache)
+                                 (setf qlot/cache:*cache-directory* default
+                                       qlot/cache:*cache-enabled* enabled)
+                                 (let ((before (cache-settings))
+                                       (seen (call-recording-cache function :fail fail)))
+                                   (ok (equal (first seen) (uiop:native-namestring dir)))
+                                   (ok (equal (uiop:native-namestring (third seen))
+                                              (uiop:native-namestring dir)))
+                                   (ok (equal (cache-settings) before))
+                                   (let ((next (call-recording-cache (lambda () (qlot:install)))))
+                                     (ok (equal (uiop:native-namestring (third next))
+                                                (if (uiop:emptyp env-directory)
+                                                    (uiop:native-namestring default)
+                                                    env-directory))))
+                                   (ok (equal (cache-settings) before)))))))
+        (set-env "QLOT_CACHE_DIRECTORY" original-directory)
+        (set-env "QLOT_NO_CACHE" original-no-cache)
+        (setf qlot/cache:*cache-directory* original-cache
+              qlot/cache:*cache-enabled* original-enabled)))))
