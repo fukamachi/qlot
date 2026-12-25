@@ -393,6 +393,56 @@
       (setf (fdefinition 'qlot/progress:refresh-progress-line) refresh))))
 
 #+(and sbcl (not win32))
+(deftest parallel-job-failure-no-wait
+  (let ((started (sb-thread:make-semaphore))
+        (release (sb-thread:make-semaphore))
+        (returned (sb-thread:make-semaphore))
+        (held-thread nil)
+        (late-progress nil)
+        (queued-started nil)
+        (outcome nil)
+        (output (make-string-output-stream)))
+    (let ((caller
+            (bt2:make-thread
+             (lambda ()
+               (let ((*standard-output* output)
+                     (*error-output* output))
+                 (setf outcome
+                       (handler-case
+                           (qlot/progress:run-in-parallel
+                            (lambda (job)
+                              (ecase job
+                                (:held
+                                 (setf held-thread (bt2:current-thread))
+                                 (qlot/progress:progress :in-progress "Held update")
+                                 (sb-thread:signal-semaphore started)
+                                 (sb-thread:wait-on-semaphore release)
+                                 (setf late-progress
+                                       (qlot/progress:progress :done "Late update")))
+                                (:fail
+                                 (sb-thread:wait-on-semaphore started)
+                                 (error "Parallel job failed"))
+                                (:queued
+                                 (setf queued-started t))))
+                            '(:held :queued :fail :queued)
+                            :concurrency 2)
+                         (error (condition) (princ-to-string condition)))))
+               (sb-thread:signal-semaphore returned)))))
+      (unwind-protect
+           (progn
+             (sb-ext:with-timeout 10
+               (sb-thread:wait-on-semaphore returned))
+             (ok (equal outcome "Parallel job failed"))
+             (ok (search "Held update" (get-output-stream-string output))))
+        (sb-thread:signal-semaphore release)
+        (bt2:join-thread caller)
+        (when held-thread
+          (sb-ext:with-timeout 10
+            (bt2:join-thread held-thread))))
+      (ok (equal late-progress "Late update"))
+      (ok (not queued-started)))))
+
+#+(and sbcl (not win32))
 (deftest parallel-progress-interrupt
   (let ((caller sb-thread:*current-thread*)
         (release (sb-thread:make-semaphore))
