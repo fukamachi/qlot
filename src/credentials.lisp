@@ -554,8 +554,9 @@ secrets in them."
 (defun known-secrets ()
   "The table of the secrets in the environment variables that Qlot reads."
   (let ((known *known-secrets*)
-        (values (cons (uiop:getenvp "GITHUB_TOKEN")
-                      (mapcar #'uiop:getenvp *proxy-variables*))))
+        (values (#+sbcl sb-sys:without-interrupts #-sbcl progn
+                 (cons (uiop:getenvp "GITHUB_TOKEN")
+                       (mapcar #'uiop:getenvp *proxy-variables*)))))
     (unless (and known (equal values (car known)))
       ;; Set at once, because other threads read it
       (setf known (cons values (secrets-table (apply #'variable-secrets values)))
