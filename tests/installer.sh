@@ -95,7 +95,7 @@ install_root() { install_as 0 "$@" QLOT_BASE="$dir/base"; }
 uninstall_user() { run 1000 "$@" sh "$ROOT/scripts/qlot-uninstaller.sh"; }
 uninstall_root() {
   sed "s|/usr/local|$dir/base|g" "$ROOT/scripts/qlot-uninstaller.sh" > "$dir/uninstaller.sh"
-  run 0 "$@" sh "$dir/uninstaller.sh"
+  run 0 sh "$dir/uninstaller.sh"
 }
 
 #
