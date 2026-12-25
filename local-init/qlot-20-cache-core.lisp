@@ -383,10 +383,31 @@ Nested in the same thread, it only evaluates BODY, under the lock the outer one 
   "Return the directory where release caches are stored."
   (merge-pathnames "releases/" cache-directory))
 
+(defun http-url-has-userinfo-p (url)
+  "Return T if URL is an HTTP(S) URL with userinfo, such as a token without a colon."
+  (let ((scheme (search "://" url)))
+    (when (and scheme
+               (member (subseq url 0 scheme) '("http" "https") :test #'string-equal))
+      (let* ((start (+ scheme 3))
+             (end (position-if (lambda (char) (find char "/?#")) url :start start)))
+        (not (null (position #\@ url :start start :end end)))))))
+
+(defun url-has-credentials-p (url)
+  "Return T if URL carries credentials: any userinfo over HTTP(S), or a password
+otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
+  (when (stringp url)
+    (or (http-url-has-userinfo-p url)
+        (let ((at (position #\@ url))
+              (scheme (search "://" url)))
+          (and at scheme
+               (< scheme at)
+               (not (null (position #\: url :start (+ scheme 3) :end at))))))))
+
 (defun canonicalize-dist-url (url)
   "Convert dist URL to filesystem-safe identifier.
 e.g., https://dist.quicklisp.org/dist/quicklisp.txt -> dist.quicklisp.org/quicklisp"
-  (when (and url (stringp url) (< 0 (length url)))
+  (when (and url (stringp url) (< 0 (length url))
+             (not (url-has-credentials-p url)))
     (let ((result url))
       ;; Remove scheme
       (when (uiop:string-prefix-p "https://" result)
@@ -416,7 +437,7 @@ e.g., https://dist.quicklisp.org/dist/quicklisp.txt -> dist.quicklisp.org/quickl
 (defun release-cache-exists-p (cache-directory enabled
                                dist-canonical-url release-name archive-md5)
   "Check if a release is cached and valid."
-  (when enabled
+  (when (and enabled dist-canonical-url)
     (let ((path (release-cache-path cache-directory dist-canonical-url release-name archive-md5)))
       (and path
            (uiop:directory-exists-p path)

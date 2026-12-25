@@ -5,7 +5,8 @@
   (:import-from #:qlot/utils
                 #:generate-random-string)
   (:export #:copy-directory
-           #:replace-file-content))
+           #:replace-file-content
+           #:replace-file-from-file))
 (in-package #:qlot/utils/file)
 
 #+(and sbcl (not win32))
@@ -56,10 +57,7 @@
   ;; The umask may have taken away the owner's permission to write.
   (change-file-mode file #o600))
 
-(defun replace-file-content (file content)
-  "Replace the content of FILE with the string CONTENT.
-FILE is left untouched if the writing fails.
-On SBCL except Windows, an existing FILE keeps its permission bits."
+(defun replace-file-using (file write-content)
   (let* ((target (link-target file))
          (mode (file-mode target))
          ;; The name must not have a type, or RENAME-FILE gives it to TARGET.
@@ -69,9 +67,26 @@ On SBCL except Windows, an existing FILE keeps its permission bits."
          (progn
            (when mode
              (create-private-file tmp-file))
-           (uiop:with-output-file (out tmp-file :if-exists (if mode :overwrite :error))
-             (write-string content out))
+           (funcall write-content tmp-file mode)
            (when mode
              (change-file-mode tmp-file mode))
            (uiop:rename-file-overwriting-target tmp-file target))
       (uiop:delete-file-if-exists tmp-file))))
+
+(defun replace-file-content (file content)
+  "Replace the content of FILE with the string CONTENT.
+FILE is left untouched if the writing fails.
+On SBCL except Windows, an existing FILE keeps its permission bits."
+  (replace-file-using file
+                      (lambda (tmp-file mode)
+                        (uiop:with-output-file (out tmp-file :if-exists (if mode :overwrite :error))
+                          (write-string content out)))))
+
+(defun replace-file-from-file (file source)
+  (replace-file-using file
+                      (lambda (tmp-file mode)
+                        (with-open-file (in source :element-type '(unsigned-byte 8))
+                          (with-open-file (out tmp-file :direction :output
+                                                        :element-type '(unsigned-byte 8)
+                                                        :if-exists (if mode :overwrite :error))
+                            (uiop:copy-stream-to-stream in out :element-type '(unsigned-byte 8)))))))

@@ -25,6 +25,8 @@
                 #:exec
                 #:command-line-arguments
                 #:no-such-program)
+  (:import-from #:qlot/utils/file
+                #:replace-file-from-file)
   (:import-from #:qlot/utils/project
                 #:*default-qlfile*
                 #:find-project-root
@@ -548,7 +550,7 @@ QLFILE is restored if the installation fails."
                               (lambda (e)
                                 (declare (ignore e))
                                 (if qlfile.bak
-                                    (uiop:copy-file qlfile.bak qlfile)
+                                    (replace-file-from-file qlfile qlfile.bak)
                                     (uiop:delete-file-if-exists qlfile))
                                 (setf keep-backup nil))))
                (uiop:symbol-call '#:qlot/cache '#:initialize-cache)

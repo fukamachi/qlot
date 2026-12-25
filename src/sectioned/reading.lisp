@@ -3,7 +3,6 @@
         #:qlot/source
         #:qlot/sectioned/refusals)
   (:import-from #:qlot/utils
-                #:split-with
                 #:starts-with)
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
@@ -348,25 +347,18 @@ A section which the header holds, as its ')' is missing, is kept."
                        (= (length form) 2)
                        (stringp (second form))
                        (second form)))
-         ;; Also of a header which holds more than its version.
          (written (and (consp (rest form))
                        (stringp (second form))
                        (second form)))
-         (numbers (and written
-                       (handler-case
-                           (mapcar #'parse-integer (split-with #\. written))
-                         (error () nil)))))
-    (unless (equal version *format-version*)
-      (if (and numbers
-               (destructuring-bind (major &optional (minor 0) &rest more) numbers
-                 (or (< 2 major)
-                     (and (= 2 major)
-                          (or (< 0 minor)
-                              (some #'plusp more))))))
-          (refuse-header reader pos end form
-                         "This qlfile is of version ~A, but this Qlot reads version ~A. Upgrade Qlot, or go back to version ~:*~A."
-                         written *format-version*)
-          (refuse-header reader pos end form "Invalid header.")))))
+         (running (asdf:component-version (asdf:find-system :qlot)))
+         (numbers (and written (uiop:parse-version written nil))))
+    (cond
+      ((and numbers (uiop:version< running written))
+       (refuse-header reader pos end form
+                      "This qlfile is of version ~A, but this Qlot reads version ~A. Upgrade Qlot, or go back to version ~:*~A."
+                      written running))
+      ((not (and version numbers (not (uiop:version< version *format-version*))))
+       (refuse-header reader pos end form "Invalid header.")))))
 
 (defun read-section (reader name start pos)
   "Read the entries of the section NAME from POS.
@@ -467,9 +459,13 @@ START is where the section opens."
                                            (source-identifier other-source))
                                   (and (not (eq section :dists))
                                        (not (eq other-section :dists))
-                                       (not (eq section other-section))
                                        (string= (source-project-name source)
-                                                (source-project-name other-source))))))
+                                                (source-project-name other-source)))
+                                  (and (eq section :dists)
+                                       (eq other-section :dists)
+                                       (source-project-name source)
+                                       (equal (source-project-name source)
+                                              (source-project-name other-source))))))
                           seen)))
                (when same
                  (refuse-extra reader pos

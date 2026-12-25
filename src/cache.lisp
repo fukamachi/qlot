@@ -30,6 +30,7 @@
   (:import-from #:qlot/logger
                 #:warn-masked)
   (:import-from #:qlot/local-init/cache-core
+                #:url-has-credentials-p
                 #:reduce-cache-path
                 #:split-path
                 #:staging-path
@@ -127,6 +128,8 @@
 
 (defun read-cache-version ()
   (let ((version-file (cache-version-file)))
+    (when (uiop:directory-exists-p (uiop:ensure-directory-pathname version-file))
+      (error 'file-error :pathname version-file))
     (if (uiop:file-exists-p version-file)
         ;; Latin-1 reads any bytes, so that another's binary file is not an error.
         (string-trim '(#\Space #\Tab #\Return #\Newline)
@@ -145,12 +148,16 @@
         (write *cache-format-version* :stream stream :base 10 :radix nil)))))
 
 (defun check-cache-version ()
-  "Disable the cache when VERSION in the cache directory is not Qlot's."
-  (let ((version (read-cache-version)))
-    (unless (or (string= version "")
-                (string= version (princ-to-string *cache-format-version*)))
-      (warn "~A was not written by Qlot, as its VERSION tells. Disabling cache."
-            (uiop:native-namestring *cache-directory*))
+  (handler-case
+      (let ((version (read-cache-version)))
+        (unless (or (string= version "")
+                    (string= version (princ-to-string *cache-format-version*)))
+          (warn "~A was not written by Qlot, as its VERSION tells. Disabling cache."
+                (uiop:native-namestring *cache-directory*))
+          (setf *cache-enabled* nil)))
+    (file-error (condition)
+      (warn-masked "Cannot read cache version file ~A: ~A. Disabling cache."
+                   (cache-version-file) condition)
       (setf *cache-enabled* nil))))
 
 (defun clear-cache ()
@@ -298,26 +305,6 @@ The cached metadata names the project, so it can't serve a source under another 
                      (subseq trimmed slash)))))
         (t result)))))
 
-(defun http-url-has-userinfo-p (url)
-  "Return T if URL is an HTTP(S) URL with userinfo, such as a token without a colon."
-  (let ((scheme (search "://" url)))
-    (when (and scheme
-               (member (subseq url 0 scheme) '("http" "https") :test #'string-equal))
-      (let* ((start (+ scheme 3))
-             (end (position-if (lambda (char) (find char "/?#")) url :start start)))
-        (not (null (position #\@ url :start start :end end)))))))
-
-(defun url-has-credentials-p (url)
-  "Return T if URL carries credentials: any userinfo over HTTP(S), or a password
-otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
-  (when (stringp url)
-    (or (http-url-has-userinfo-p url)
-        (let ((at (position #\@ url))
-              (scheme (search "://" url)))
-          (and at scheme
-               (< scheme at)
-               (not (null (position #\: url :start (+ scheme 3) :end at))))))))
-
 (defun source-has-credentials-p (source)
   (cond
     ((typep source 'source-git)
@@ -329,7 +316,7 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
     ;; After source-github, which is a source-http too.
     ((typep source 'source-http)
      (url-has-credentials-p (source-http-url source)))
-    ((typep source 'source-dist)
+    ((typep source '(or source-dist source-ql-dist))
      (url-has-credentials-p (source-distribution source)))
     (t nil)))
 

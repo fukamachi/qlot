@@ -1,6 +1,7 @@
 (defpackage #:qlot/utils/project
   (:use #:cl)
   (:import-from #:qlot/utils/asdf
+                #:feature-conditional-dependency-p
                 #:with-directory
                 #:with-autoload-on-missing
                 #:directory-lisp-files
@@ -26,6 +27,7 @@
            #:check-local-quicklisp
            #:local-quicklisp-home
            #:project-dependencies
+           #:unconditional-project-dependency-p
            #:ensure-qlfile-pathname))
 (in-package #:qlot/utils/project)
 
@@ -109,6 +111,16 @@
     (uiop:ensure-absolute-pathname
       (merge-pathnames *qlot-directory* project-root)
       *default-pathname-defaults*)))
+
+(defun unconditional-project-dependency-p (name root &key exclude ignore-directories)
+  (let ((exclude-functions (mapcar #'compile-exclude-rule exclude)))
+    (with-directory (system-file system-name dependencies
+                                 :eval-form nil :ignore-directories ignore-directories)
+        root
+      (when (and (member name dependencies :test #'string=)
+                 (not (some (lambda (fn) (funcall fn system-name)) exclude-functions))
+                 (not (feature-conditional-dependency-p system-file system-name name)))
+        (return-from unconditional-project-dependency-p t)))))
 
 (defun project-dependencies (project-root &key exclude ignore-directories)
   (with-package-functions #:ql-dist (find-system name)

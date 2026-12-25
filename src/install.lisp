@@ -154,6 +154,8 @@ This makes Quicklisp recognize the release as installed."
     (when (uiop:string-prefix-p "qlot://" (archive-url release))
       (return-from release-cache-install-around (funcall next-method-fn)))
     (destructuring-bind (dist-url release-name archive-md5) (release-cache-arguments release)
+      (unless dist-url
+        (return-from release-cache-install-around (funcall next-method-fn)))
       (let ((prefix (prefix release))
             (software-dir (relative-to (dist release)
                                        (make-pathname :directory '(:relative "software")))))

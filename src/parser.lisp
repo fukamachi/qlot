@@ -6,6 +6,7 @@
                 #:source-project-name
                 #:source-identifier
                 #:source-dist-name
+                #:source-initargs
                 #:source-defrost-args
                 #:defrost-source
                 #:source=)
@@ -18,6 +19,8 @@
                 #:read-sectioned-qlfile
                 #:*header-line*)
   (:import-from #:qlot/source/ql-dist
+                #:source-ql-dist
+                #:source-ql-dist-dist-name
                 #:resolve-ql-dist-sources)
   (:import-from #:qlot/logger
                 #:message)
@@ -150,13 +153,43 @@
         when source
         collect source))
 
+(defun rename-ql-dist (source dist-name)
+  "Return the locked ql-dist SOURCE as one of the dist DIST-NAME."
+  (flet ((renamed (plist)
+           (list* :dist-name dist-name (uiop:remove-plist-key :dist-name plist))))
+    (let ((new (apply #'make-instance (class-of source)
+                      :project-name (source-project-name source)
+                      (renamed (source-initargs source)))))
+      (setf (source-defrost-args new) (renamed (source-defrost-args source)))
+      new)))
+
+(defun rename-locked-dists (sources lock-sources)
+  "Return LOCK-SOURCES with the names SOURCES give the dists now."
+  (dolist (source sources lock-sources)
+    (when (and (typep source 'source-dist)
+               (source-project-name source))
+      (let ((name (source-project-name source)))
+        (dolist (dist lock-sources)
+          (let ((old-name (and (typep dist 'source-dist)
+                               (string= (source-identifier source) (source-identifier dist))
+                               (source-project-name dist))))
+            (when (and old-name (string/= old-name name))
+              (setf (source-project-name dist) name)
+              (setf lock-sources
+                    (mapcar (lambda (other)
+                              (if (and (typep other 'source-ql-dist)
+                                       (equal (source-ql-dist-dist-name other) old-name))
+                                  (rename-ql-dist other name)
+                                  other))
+                            lock-sources)))))))))
+
 (defun merging-lock-sources (sources lock-sources)
   (flet ((make-sources-map (sources)
            (let ((hash (make-hash-table :test 'equal)))
              (dolist (source sources)
                (setf (gethash (source-identifier source) hash) source))
              hash)))
-    (let ((lock-sources-map (make-sources-map lock-sources)))
+    (let ((lock-sources-map (make-sources-map (rename-locked-dists sources lock-sources))))
       (loop for source in sources
             for lock-source = (gethash (source-identifier source)
                                        lock-sources-map)

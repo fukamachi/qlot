@@ -24,6 +24,7 @@
            #:bundle
            #:add
            #:remove
+           #:migrate
            #:check
            #:outdated
            #:*project-root*
@@ -188,6 +189,9 @@ restored globally, so that new threads and child processes see those of the call
     (run-qlot "remove"
               (append names
                       (and no-install '("--no-install"))))))
+
+(defun migrate ()
+  (run-qlot "migrate" nil))
 
 (defun check ()
   (run-qlot "check" nil))
