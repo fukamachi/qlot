@@ -26,6 +26,7 @@
                 #:*enable-whisper*
                 #:*terminal*
                 #:message
+                #:warn-masked
                 #:without-linewrap)
   (:import-from #:qlot/secure-downloader
                 #:with-secure-installer)
@@ -166,7 +167,7 @@ This makes Quicklisp recognize the release as installed."
            (handler-case
                (save-release-to-cache dist-url release-name archive-md5 software-dir prefix)
              ((or error storage-condition) (e)
-               (warn "Failed to cache release ~A: ~A" release-name e)))
+               (warn-masked "Failed to cache release ~A: ~A" release-name e)))
            release))))))
 
 (defvar *release-cache-active* nil

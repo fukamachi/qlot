@@ -23,8 +23,9 @@
 
 (defun no-proxy-p (host)
   "Whether no_proxy covers HOST, read as curl does."
-  (let ((no-proxy (or (uiop:getenvp "no_proxy")
-                      (uiop:getenvp "NO_PROXY")))
+  (let ((no-proxy (#+sbcl sb-sys:without-interrupts #-sbcl progn
+                   (or (uiop:getenvp "no_proxy")
+                       (uiop:getenvp "NO_PROXY"))))
         ;; no_proxy lists IPv6 addresses without brackets
         (host (strip-trailing-dot (string-trim "[]" host))))
     (and no-proxy
@@ -60,9 +61,10 @@
      (cond
        ((and host (no-proxy-p host)) nil)
        ((equalp (uri-scheme uri) "https")
-        (or (uiop:getenvp "https_proxy")
-            (uiop:getenvp "HTTPS_PROXY")
-            *proxy*))
+        (#+sbcl sb-sys:without-interrupts #-sbcl progn
+         (or (uiop:getenvp "https_proxy")
+             (uiop:getenvp "HTTPS_PROXY")
+             *proxy*)))
        (t *proxy*)))))
 
 #+quicklisp

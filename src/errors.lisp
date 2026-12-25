@@ -1,5 +1,7 @@
 (defpackage #:qlot/errors
   (:use #:cl)
+  (:import-from #:qlot/credentials
+                #:mask-credentials)
   (:export #:qlot-error
            #:qlot-simple-error
            #:archive-md5-mismatch
@@ -183,6 +185,17 @@
 (define-condition qlot-warning (warning) ())
 
 (define-condition qlot-simple-warning (qlot-warning simple-warning) ())
+
+;; A message can have a URL or a line of the qlfile.
+(defmethod print-object :around ((condition qlot-error) stream)
+  (write-string (mask-credentials
+                 (with-output-to-string (out) (call-next-method condition out)))
+                stream))
+
+(defmethod print-object :around ((condition qlot-warning) stream)
+  (write-string (mask-credentials
+                 (with-output-to-string (out) (call-next-method condition out)))
+                stream))
 
 (defun ros-command-warn (format-control &rest format-arguments)
   (restart-case

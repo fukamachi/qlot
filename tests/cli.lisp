@@ -992,6 +992,217 @@
         (bundle))
       (ok (equal (uiop:read-file-lines mine) '("mine"))))))
 
+;;; The error log. Every credential here is invented.
+
+(defparameter *hard-password* "p@ss:w/r#d?x%y z\"q'\\end")
+
+(defun percent-encode (string)
+  (format nil "~{%~2,'0X~}" (map 'list #'char-code string)))
+
+(defun call-with-environment (bindings function)
+  "Call FUNCTION with the environment variables BINDINGS, and without any other credential."
+  (let* ((names (union '("http_proxy" "HTTP_PROXY" "https_proxy" "HTTPS_PROXY" "GITHUB_TOKEN")
+                       (mapcar #'car bindings)
+                       :test #'equal))
+         (originals (mapcar #'uiop:getenv names)))
+    (unwind-protect
+         (progn
+           (dolist (name names)
+             (set-env name (cdr (assoc name bindings :test #'equal))))
+           (funcall function))
+      (mapc #'set-env names originals))))
+
+(defun fail-unexpectedly (message &rest arguments)
+  "Fail with MESSAGE. The backtrace has ARGUMENTS in a frame."
+  (declare (optimize (debug 3)))
+  (error "~A~*" message arguments))
+
+(defun output-of-failing-cli (logs message &rest arguments)
+  "Run a `qlot' command that fails unexpectedly, with LOGS as the temporary directory. Return
+   what the terminal shows."
+  (with-tmp-directory (tmp)
+    (ensure-directories-exist (merge-pathnames ".git/" tmp))
+    (let ((check (fdefinition 'check-project)))
+      (unwind-protect
+           (let ((uiop:*temporary-directory* logs))
+             (setf (fdefinition 'check-project)
+                   (lambda (&rest args)
+                     (declare (ignore args))
+                     (apply #'fail-unexpectedly message arguments)))
+             (multiple-value-bind (status output) (run-cli tmp "check")
+               (assert (eql status -1))
+               output))
+        (setf (fdefinition 'check-project) check)))))
+
+(defun run-failing-cli (message &rest arguments)
+  "Run a `qlot' command that fails unexpectedly. Return what the terminal shows, and the
+   content and the path of the error log."
+  (with-tmp-directory (logs)
+    (let ((output (apply #'output-of-failing-cli logs message arguments)))
+      (let ((log (first (uiop:directory-files logs))))
+        (values output (uiop:read-file-string log) log)))))
+
+(deftest error-log-holds-no-credentials
+  (loop for (kind environment secrets . arguments) in
+        `(("user and password in a URL" ()
+           ("alice" "s3cr3t-word") "https://alice:s3cr3t-word@example.invalid/foo.git")
+          ("special characters in a URL" ()
+           ("alice" "p@ss" "w/r#d" "x%y" "\\end" "z\\\"q")
+           ,(format nil "https://alice:~A@example.invalid/foo.git" *hard-password*))
+          ("percent-encoded characters in a URL" ()
+           ("alice" ,(percent-encode *hard-password*))
+           ,(format nil "https://alice:~A@example.invalid/foo.git" (percent-encode *hard-password*)))
+          ("a password that starts like a port" ()
+           ("alice" "12/34word") "https://alice:12/34word@example.invalid/foo.git")
+          ("a URL within a qlfile" ()
+           ("alice" "s3cr3t-word" "tok3n-alone")
+           ,(format nil "ql clack~%git foo https://alice:s3cr3t-word@example.invalid/foo~%~
+                         git bar https://tok3n-alone@example.invalid/bar~%"))
+          ("proxy password apart from its URL"
+           (("https_proxy" . ,(format nil "http://alice:~A@proxy.invalid:8080" *hard-password*)))
+           ("p@ss" "w/r#d" "x%y" "\\end" "p%40ss" "p%40SS")
+           ,*hard-password* ,(prin1-to-string *hard-password*) ,(percent-encode *hard-password*)
+           ,(string-downcase (percent-encode *hard-password*)))
+          ("percent-encoded proxy password, decoded"
+           (("http_proxy" . "alice:s3cr%40t%2Fword@proxy.invalid:8080"))
+           ("s3cr@t" "s3cr%40t" "t/word" "YWxpY2U6")
+           "s3cr@t/word" "alice:s3cr%40t%2Fword"
+           ,(cl-base64:string-to-base64-string "alice:s3cr@t/word")
+           ,(cl-base64:string-to-base64-string "alice:s3cr%40t%2Fword"))
+          ("GitHub token"
+           (("GITHUB_TOKEN" . "invented-t0ken"))
+           ("invented-t0ken" ,(cl-base64:string-to-base64-string "x-access-token:invented-t0ken")
+            "105 110 118 101")
+           "invented-t0ken" "https://x-access-token:invented-t0ken@github.com/foo/bar"
+           ,(cl-base64:string-to-base64-string "x-access-token:invented-t0ken")
+           ;; A request is written as octets
+           ,(map 'vector #'char-code "invented-t0ken"))
+          ("authorization header" ()
+           ("aW52ZW50ZWQ" "b3RoZXI" "bGlzdGVk")
+           ,(format nil "GET / HTTP/1.1~C~%Authorization: Basic aW52ZW50ZWQ=~C~%Accept: */*"
+                    #\Return #\Return)
+           "proxy-authorization: Bearer b3RoZXI"
+           (("Authorization" . "Basic bGlzdGVk")) (:authorization "Basic bGlzdGVk"))
+          ("basic-auth argument" ()
+           ("bob" "s3cr3t-word" "s3cr3t-other")
+           :basic-auth ("bob" . "s3cr3t-word") :basic-auth ("bob" . "a\")s3cr3t-other")))
+        do (testing kind
+             (call-with-environment
+              environment
+              (lambda ()
+                (multiple-value-bind (output log)
+                    (apply #'run-failing-cli (format nil "Failed: ~{~A~^~%~}" arguments) arguments)
+                  (ok (search "FAIL-UNEXPECTEDLY" log))
+                  (ok (search "***" log))
+                  (ok (search "Unexpected error: Failed: " output))
+                  (dolist (secret secrets)
+                    (ng (search secret log) (format nil "~S in the log" secret)))
+                  ;; An alist printed with ~A has no quotes left, and still no credentials
+                  (dolist (secret secrets)
+                    (ng (search secret output) (format nil "~S in ~A" secret output)))))))))
+
+(deftest error-log-keeps-text-without-credentials
+  ;; With CI set, the output is taken for a terminal and colored
+  (dolist (ci '(nil "true"))
+    (testing (if ci "in color" "without color")
+      (call-with-environment
+       `(("http_proxy" . "http://proxy.invalid:8080")
+         ("QLOT_NO_TERMINAL" . "1")
+         ("CI" . ,ci))
+       (lambda ()
+         (dolist (text '("https://github.com/foo/bar" "https://example.com:8080/foo@v1"
+                         "https://example.com/?mail=a@example.com" "git@github.com:foo/bar"
+                         "http://proxy.invalid:8080" "https://[::1]:8080/a@b"
+                         "Failed on https://example.com: write to me@example.com"
+                         "The authorization failed." "&key basic-auth force-binary"
+                         "(:basic-auth nil)" "50% of \"C:\\dir\" a@b"))
+           (multiple-value-bind (output log) (run-failing-cli text text)
+             (let ((message (format nil "Unexpected error: ~A" text)))
+               (ok (search (format nil "~A~%" (if ci
+                                                  (format nil "~C[31m~A~C[0m" #\Esc message #\Esc)
+                                                  message))
+                           output)
+                   text))
+             (ok (search (prin1-to-string text) log)))))))))
+
+(deftest error-log-is-private-and-new
+  (multiple-value-bind (output log path) (run-failing-cli "Failed")
+    (declare (ignore log))
+    (ok (search (file-namestring path) output))
+    (ok (search "look through" output :test #'char-equal)))
+  #+(and sbcl (not win32))
+  (with-tmp-directory (tmp)
+    (let* ((names (list "taken" "linked" "dangling" "fresh"))
+           (generate (fdefinition 'qlot/utils:generate-random-string))
+           (uiop:*temporary-directory* tmp)
+           (victim (put-file tmp "victim" "mine"))
+           (taken (put-file tmp "qlot-error-taken.log" "mine")))
+      (flet ((path (name) (uiop:native-namestring (merge-pathnames name tmp))))
+        (create-symlink (path "victim") (path "qlot-error-linked.log"))
+        (create-symlink (path "missing") (path "qlot-error-dangling.log"))
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'qlot/utils:generate-random-string) (lambda () (pop names)))
+               (ok (search "qlot-error-fresh.log" (output-of-failing-cli tmp "Failed")))
+               (let ((log (path "qlot-error-fresh.log")))
+                 (ok (search "FAIL-UNEXPECTEDLY" (uiop:read-file-string log)))
+                 (ok (= #o600 (logand #o777 (sb-posix:stat-mode (sb-posix:stat log)))))))
+          (setf (fdefinition 'qlot/utils:generate-random-string) generate))
+        (ok (equal (uiop:read-file-lines victim) '("mine")))
+        (ok (equal (uiop:read-file-lines taken) '("mine")))
+        (ng (probe-file (path "missing")))))))
+
+(deftest printed-qlfile-lines-hold-no-credentials
+  (let* ((url (format nil "https://alice:~A@example.invalid/foo.git" "s3cr3t-word"))
+         (line (format nil "git foo ~A" url)))
+    (dolist (lines (list (list (format nil "~A :branch" line))
+                         (list line (format nil "git foo ~A.git" url))))
+      (let ((message (install-error-message lines)))
+        (ok (search "example.invalid" message))
+        (ng (search "s3cr3t-word" message) message)))
+    (with-tmp-directory (tmp)
+      (ensure-directories-exist (merge-pathnames ".git/" tmp))
+      (loop repeat 2 ; Add, then Update
+            do (multiple-value-bind (status output)
+                   (run-cli tmp "add" "--no-install" "git" "foo" url)
+                 (ok (null status))
+                 (ok (search "example.invalid" output))
+                 (ng (search "s3cr3t-word" output) output)))
+      (ok (equal (uiop:read-file-lines (merge-pathnames "qlfile" tmp)) (list line)))
+      (ng (search "s3cr3t-word"
+                  (nth-value 1 (run-cli tmp "add" "--no-install" "git" "foo" url ":branch")))))))
+
+(deftest debug-output-holds-no-credentials
+  (let ((url "https://alice:s3cr3t-word@example.invalid/foo.git"))
+    (flet ((shown (function)
+             (let* ((output (make-string-output-stream))
+                    (qlot/logger:*debug* t)
+                    (*standard-output* output)
+                    (*error-output* output)
+                    (uiop:*stderr* output)
+                    (qlot/logger:*logger-debug-stream* output)
+                    (bt2:*default-special-bindings*
+                      `((qlot/logger:*debug* . t)
+                        (uiop:*stderr* . ,output)
+                        ,@bt2:*default-special-bindings*)))
+               (handler-case (funcall function)
+                 (error () nil))
+               (get-output-stream-string output))))
+      (dolist (output (list
+                       (shown (lambda ()
+                                (qlot/progress:run-in-parallel
+                                 (lambda (url) (fail-unexpectedly url url))
+                                 (list url)
+                                 ;; Without threads, only the progress line is printed
+                                 :job-header-fn #+(or ecl clasp win32) #'identity
+                                                #-(or ecl clasp win32) (constantly "foo"))))
+                       #-win32
+                       (shown (lambda ()
+                                (qlot/utils/shell:safety-shell-command
+                                 "sh" (list "-c" "echo \"fatal: $1\" >&2; exit 1" "sh" url))))))
+        (ok (search "example.invalid" output))
+        (ng (search "s3cr3t-word" output) output)))))
+
 (defun cache-settings ()
   (list (uiop:getenv "QLOT_CACHE_DIRECTORY")
         (uiop:getenv "QLOT_NO_CACHE")
