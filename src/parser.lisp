@@ -192,7 +192,8 @@
                                (parse-qlfile-lock qlfile-lock
                                                   :test (lambda (name)
                                                           (not (find name projects :test 'equal)))))
-         sources))))
+         sources)
+     :sectioned (sectioned-qlfile-p qlfile))))
 
 (defun read-qlfile-for-outdated (qlfile)
   (let ((default-ql-source (make-source :dist "quicklisp" (quicklisp-distinfo-url)))
@@ -201,4 +202,4 @@
                   :key #'source-dist-name
                   :test #'string=)
       (push default-ql-source sources))
-    (resolve-ql-dist-sources sources)))
+    (resolve-ql-dist-sources sources :sectioned (sectioned-qlfile-p qlfile))))

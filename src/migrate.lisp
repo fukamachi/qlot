@@ -63,11 +63,11 @@
            (prepare-source source)
            (when (equal (source-project-name source) "quicklisp")
              (cond
-               ;; The old form installs the default Quicklisp beside such a dist, and locks both.
+               ;; The old form reads the default Quicklisp too, and can't install two of the name.
                ((not named)
                 (let ((version (getf (source-initargs source) :%version)))
                   (error 'qlot-simple-error
-                         :format-control "This dist names itself quicklisp. It is installed beside the default Quicklisp, and sections hold only one of the two. Write `dist quicklisp ~A~@[ ~A~]` instead to use only this one."
+                         :format-control "This dist names itself quicklisp, so it has to take the place of the default Quicklisp. Write `dist quicklisp ~A~@[ ~A~]` instead."
                          :format-arguments (list (source-identifier source)
                                                  (and (stringp version) version)))))
                ;; 'ql :all' keeps an http URL, while sections read it as https.

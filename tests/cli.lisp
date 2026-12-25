@@ -943,6 +943,18 @@
                  (ok (null status) output))
                (ok (bundled-p out))))))
 
+(deftest bundle-keeps-an-earlier-bundle-after-a-failure
+  (with-tmp-directory (root)
+    (make-bundle-project root)
+    (let ((out (merge-pathnames "out/" root)))
+      (ok (null (run-cli root "bundle" "--output" "out")))
+      (ok (bundled-p out))
+      ;; The run fails after software/ and setup.lisp are written
+      (delete-file (merge-pathnames "local-projects/.keep" out))
+      (put-file out "local-projects/.keep/mine" "mine")
+      (ok (eql (run-cli root "bundle" "--output" "out") -1))
+      (ok (bundled-p out)))))
+
 (deftest bundle-keeps-local-sources-in-the-output-directory
   (with-tmp-directory (root)
     (make-bundle-project root "local foo ./out/local-projects/foo/")

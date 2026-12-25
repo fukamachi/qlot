@@ -9,6 +9,7 @@
                 #:parse-space-delimited-file)
   (:import-from #:qlot/utils/tmp
                 #:tmp-directory)
+  (:import-from #:ironclad)
   (:import-from #:assoc-utils
                 #:aget))
 (in-package #:qlot-tests/distify/git)
@@ -58,8 +59,12 @@
       (testing "releases.txt"
         (ok (uiop:file-exists-p releases.txt))
         (let ((data (parse-space-delimited-file releases.txt)))
+          ;; The bytes of the archive depend on the gzip which git uses.
           (ok (equal data
-                     '(("cl-dbi" "qlot://localhost/cl-dbi/git-64941e1848354767e08e57aca90d7c40350bb6b3/archive.tar.gz"
-                        "14465" "9bf32509e09b89333630f6ac39a054b8" "e163fc7a0f899f06c20b2f0aab141e76a37be832"
+                     `(("cl-dbi" "qlot://localhost/cl-dbi/git-64941e1848354767e08e57aca90d7c40350bb6b3/archive.tar.gz"
+                        ,(with-open-file (in tarball :element-type '(unsigned-byte 8))
+                           (princ-to-string (file-length in)))
+                        ,(ironclad:byte-array-to-hex-string (ironclad:digest-file :md5 tarball))
+                        ,(ironclad:byte-array-to-hex-string (ironclad:digest-file :sha1 tarball))
                         "cl-dbi-ref-64941e1848354767e08e57aca90d7c40350bb6b3"
                         "dbi.asd" "dbi-test.asd" "dbd-sqlite3.asd" "dbd-postgres.asd" "dbd-mysql.asd" "cl-dbi.asd")))))))))

@@ -174,8 +174,12 @@
                                :if-does-not-exist :create)
             (write-string "placeholder" out))
           (ok (uiop:file-exists-p link-path) "precondition: regular file exists")
+          (with-open-file (out (merge-pathnames "marker" proj) :direction :output))
           ;; Should replace the file with a symlink
           (create-local-project-symlinks (list proj) bundle-dir)
+          ;; On Windows the project is copied there instead of linked
+          (ok (uiop:file-exists-p (merge-pathnames "marker" (uiop:ensure-directory-pathname link-path)))
+              "the project is found where the file was")
           #-win32
           (ok (symlink-p link-path)
               "regular file replaced by symlink")

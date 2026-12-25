@@ -85,6 +85,45 @@
                (split-path "a/./b"))
         ". between real segments must be dropped")))
 
+(defun http-cache-key (name version)
+  (let ((source (make-source :http name "http://example.invalid/lib.tgz")))
+    (setf (qlot/source/base:source-version source) version)
+    (qlot/cache:cache-key source)))
+
+(deftest test-http-cache-key-has-name-and-version
+  (ok (http-cache-key "a" "http-1"))
+  (ng (equal (http-cache-key "a" "http-1") (http-cache-key "b" "http-1")) "name")
+  (ng (equal (http-cache-key "a" "http-1") (http-cache-key "a" "http-2")) "version"))
+
+(deftest test-ql-upstream-cache-key-has-name
+  (flet ((key (name)
+           (let ((source (make-source :ql name :upstream)))
+             (setf (qlot/source/git:source-git-remote-url source) "https://example.com/mono")
+             (qlot/cache:cache-key source))))
+    (ok (key "a"))
+    (ng (equal (key "a") (key "b")))))
+
+(deftest test-http-source-with-credentials-is-not-cached
+  (with-tmp-directory (tmp)
+    (let ((qlot/cache:*cache-directory* (merge-pathnames "cache/" tmp))
+          (qlot/cache:*cache-enabled* t)
+          (dist-path (merge-pathnames "dist/" tmp)))
+      (dolist (file '("distinfo.txt" "systems.txt" "releases.txt" "software/lib/lib.asd"))
+        (let ((path (merge-pathnames file dist-path)))
+          (ensure-directories-exist path)
+          (with-open-file (out path :direction :output)
+            (write-line "#" out))))
+      (flet ((save (url)
+               (let ((source (make-source :http "lib" url)))
+                 (setf (qlot/source/base:source-version source) "http-1")
+                 (handler-bind ((warning #'muffle-warning))
+                   (qlot/cache::save-to-cache source dist-path))
+                 (uiop:directory-exists-p qlot/cache:*cache-directory*))))
+        (ng (save "http://user:secret@example.invalid/lib.tgz"))
+        (ng (save "https://token@example.invalid/lib.tgz"))
+        ;; The same without credentials is written
+        (ok (save "http://example.invalid/lib.tgz"))))))
+
 (deftest test-url-has-credentials-p
   (testing "URLs with credentials"
     (ok (url-has-credentials-p "https://user:token@github.com/foo/bar"))
@@ -606,6 +645,8 @@
 ;;; Tests for remove-symlinks-in-directory
 ;;; ==========================================================================
 
+;; Links are not made on Windows, so there is nothing to remove there.
+#-win32
 (deftest test-remove-symlinks-in-directory-removes-symlinks
   (testing "removes symlinks-to-directories that SBCL's directory misses"
     (with-tmp-directory (tmp)
@@ -621,14 +662,10 @@
                            :direction :output :if-does-not-exist :create)
           (write-line "t2" s))
         (ensure-directories-exist software)
-        #-win32
         (make-symlink target1 (merge-pathnames "link1" software))
-        #-win32
         (make-symlink target2 (merge-pathnames "link2" software))
-        #-win32
         (ok (qlot/cache::symlink-p (merge-pathnames "link1" software))
             "link1 should be a symlink before removal")
-        #-win32
         (ok (qlot/cache::symlink-p (merge-pathnames "link2" software))
             "link2 should be a symlink before removal")
         (qlot/cache::remove-symlinks-in-directory software)
@@ -684,6 +721,8 @@
         (ok (uiop:directory-exists-p empty)
             "Empty directory should still exist")))))
 
+;; Links are not made on Windows, so there is nothing to remove there.
+#-win32
 (deftest test-remove-symlinks-in-directory-broken-symlinks
   (testing "removes broken symlinks (the actual SBCL+macOS reproducer)"
     ;; The user-reported failure mode was an orphan dist whose software/ contained
@@ -694,15 +733,12 @@
     (with-tmp-directory (tmp)
       (let ((software (merge-pathnames "software/" tmp))
             (gone (merge-pathnames "cache-was-wiped/" tmp)))
-        #+win32 (declare (ignore gone))
         (ensure-directories-exist software)
-        #-win32
         (make-symlink gone (merge-pathnames "broken1" software))
-        #-win32
         (make-symlink gone (merge-pathnames "broken2" software))
         ;; Sanity-check the bug we are working around: SBCL's standard
         ;; enumeration sees nothing here even though `ls` would.
-        #+(and sbcl (not win32))
+        #+sbcl
         (ok (null (uiop:subdirectories software))
             "Sanity: SBCL uiop:subdirectories misses broken symlinks")
         (qlot/cache::remove-symlinks-in-directory software)

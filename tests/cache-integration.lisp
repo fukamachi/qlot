@@ -328,6 +328,11 @@ Each project shares some dependencies with its neighbor."
                 (ok (< 0 symlinks-c)
                     (format nil "Project C should use symlinks (found ~A)" symlinks-c))))))))))
 
+(defun count-software-directories (qlhome)
+  "Count the directories in the software directories under qlhome/dists, links or not."
+  (loop for dist-dir in (uiop:subdirectories (merge-pathnames #P"dists/" qlhome))
+        sum (length (uiop:subdirectories (merge-pathnames "software/" dist-dir)))))
+
 (deftest test-reinstall-preserves-symlinks
   "Reinstalling a project should preserve symlinks to cached releases."
   (with-tmp-directory (cache-dir)
@@ -343,6 +348,9 @@ Each project shares some dependencies with its neighbor."
             ;; Delete .qlot and reinstall
             (uiop:delete-directory-tree qlhome :validate t)
             (install-qlfile qlfile :quicklisp-home qlhome)
+            ;; Without symlinks, as on Windows, the software still has to be there
+            (ok (plusp (count-software-directories qlhome))
+                "Reinstall should produce a software directory")
             ;; Verify symlinks are used on reinstall
             (let ((symlinks-after (count-symlinks-in-software qlhome)))
               #-win32

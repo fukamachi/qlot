@@ -79,8 +79,9 @@
           (when (source-distribution source)
             `(:distribution ,(source-distribution source)))))
 
-(defun resolve-ql-dist-sources (sources)
-  "Resolve distribution URLs for ql-dist sources from dist sources in the same qlfile."
+(defun resolve-ql-dist-sources (sources &key sectioned)
+  "Resolve distribution URLs for ql-dist sources from dist sources in the same qlfile.
+SECTIONED says how that qlfile is written, to tell how to declare a missing dist."
   (let ((dist-map (make-hash-table :test 'equal)))
     ;; Build map from dist sources
     (dolist (source sources)
@@ -96,9 +97,9 @@
                  (null (source-distribution source)))
         (let ((url (gethash (source-ql-dist-dist-name source) dist-map)))
           (unless url
-            (error 'qlot-simple-error
-                   :format-control "Unknown dist '~A' referenced by ql-dist. Add a dist declaration first:~%  dist ~A <url>"
-                   :format-arguments (list (source-ql-dist-dist-name source)
-                                           (source-ql-dist-dist-name source))))
+            (let ((name (source-ql-dist-dist-name source)))
+              (error 'qlot-simple-error
+                     :format-control "Unknown dist '~A' referenced by ql-dist. Add a dist declaration ~:[first~;to :dists~]:~%  ~:[dist ~A <url>~;(:dist ~S \"URL\")~]"
+                     :format-arguments (list name sectioned sectioned name))))
           (setf (source-distribution source) url)))))
   sources)

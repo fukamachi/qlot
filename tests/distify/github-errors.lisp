@@ -139,15 +139,15 @@
 
 (deftest missing-branch-or-tag
   (dolist (kind '(:branch :tag))
-    (check-simple-error (api-error (failing-request 404) kind "missing")
-                        (string kind) "missing" *repository*))
+    (check-simple-error (api-error (failing-request 404) kind "no-such-ref")
+                        (string kind) "'no-such-ref'" *repository*))
   (check-simple-error
    (api-error (lambda (url &rest args)
                 (declare (ignore url args))
                 (make-string-input-stream
                  "[{\"ref\":\"refs/tags/v10\",\"object\":{\"sha\":\"wrong-sha\"}}]"))
               :tag "v1")
-   "tag" "v1" *repository*))
+   "tag" "'v1'" *repository*))
 
 (deftest tag-ref
   (with-tmp-directory (destination)

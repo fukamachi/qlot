@@ -168,6 +168,29 @@
            (*enable-color* nil))
        ,@body)))
 
+(deftest git-warning-with-tilde-tests
+  (flet ((lookup (url)
+           "The warnings and the error message of looking up a missing ref in URL."
+           (let ((warnings '()))
+             (let ((message
+                     (handler-case
+                         (handler-bind ((warning (lambda (w)
+                                                   (push (princ-to-string w) warnings)
+                                                   (muffle-warning w))))
+                           (git-ref url "nope"))
+                       (error (e) (princ-to-string e)))))
+               (values warnings message)))))
+    (multiple-value-bind (warnings message)
+        (lookup "file:///nonexistent/~user/repo~A")
+      (ok (and (= 1 (length warnings))
+               (search "/nonexistent/~user/repo~A" (first warnings)))
+          (format nil "~{~A~}" warnings))
+      ;; The same error as for a URL without "~", whatever its wording
+      (ok (and (search "nope" message)
+               (equal message
+                      (nth-value 1 (lookup "file:///nonexistent/user/repo"))))
+          message))))
+
 (deftest tilde-in-message-tests
   (ok (equal (let ((*enable-color* nil))
                (color-text :red "~/x ~A ~"))

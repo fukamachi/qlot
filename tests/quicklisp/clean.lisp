@@ -58,6 +58,9 @@
       (ensure-directories-exist software-dir)
       (qlot/cache:create-symlink cache-target symlink-file)
       (ok (uiop:directory-exists-p symlink-path) "symlink exists before clean")
+      ;; create-symlink can fall back to a copy, which clean would keep for another reason.
+      #-win32
+      (ok (qlot/cache::symlink-p symlink-file) "a symbolic link, not a copy")
       (let* ((present-directories (ql-dist::directory-entries
                                    (ql-dist:relative-to dist "software/")))
              (known-directories (mapcar #'ql-dist:base-directory
@@ -71,4 +74,6 @@
                     (mapcar #'namestring garbage-directories))))
       (ql-dist:clean dist)
       (ok (uiop:directory-exists-p symlink-path) "clean should keep dist directory symlink")
+      #-win32
+      (ok (qlot/cache::symlink-p symlink-file) "still a symbolic link")
       (ok (uiop:file-exists-p archive-path) "archive file is left intact"))))

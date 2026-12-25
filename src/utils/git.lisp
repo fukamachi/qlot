@@ -100,7 +100,7 @@ A branch is preferred to a tag of the same name, unless TAG-P is true."
                                             remote-url
                                             ref-identifier)))
             (shell-command-error (e)
-              (warn (princ-to-string e))
+              (warn "~A" e)
               (error "No git references named '~A'." ref-identifier)))))
     ;; `git ls-remote` also lists refs which only end with the name,
     ;; such as refs/heads/backup/main for "main".

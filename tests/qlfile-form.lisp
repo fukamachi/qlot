@@ -245,6 +245,12 @@
     (("(:overrides" "  (\"a/b\"))") "(:overrides" "  (\"NAME\"))")
     (("(:overrides" "  (#.foo))") "(:overrides" "  (\"NAME\"))")
     (("(:overrides" "  (\"a\" :ql #.x))  ") "(:overrides" "  (\"NAME\"))")
+    ;; An unreadable value in an entry over several lines
+    (("(:overrides" "  (\"a\"" "   :git https://example.com/a))") "(:overrides" "  (\"NAME\"))")
+    (("(:overrides" "  (\"a\" :git https://example.com/a" "   :branch \"b\")" "  (\"b\"))")
+     "(:overrides" "  (\"NAME\")" "  (\"b\"))")
+    (("(:dists" "  (:dist \"d\"" "   https://example.com/d.txt)) ; why" "(:overrides)")
+     "(:dists" "  (:dist \"https://URL\"))" "(:overrides)")
     (("(:dists" "  (:asdf))") "(:dists" "  (:asdf \"TAG\"))")
     (("(:dists" "  (:dist \"a/b\" \"https://example.com/d.txt\"))")
      "(:dists" "  (:dist \"NAME\" \"https://example.com/d.txt\"))")
@@ -280,6 +286,15 @@
                     (equal (read-content (apply #'lines "(:qlot-version \"2.0\")" fixed))
                            (read-content (apply #'lines "(:qlot-version \"2.0\")" expected))))
                (format nil "~S: ~A" body message))))
+
+;; The entry after one which misses its ')' must not be named among the lines to replace.
+(deftest refused-unreadable-in-an-unclosed-entry
+  (let ((message (refusal (lines "(:qlot-version \"2.0\")"
+                                 "(:overrides"
+                                 "  (\"a\" :git https://example.com/a"
+                                 "  (\"b\")))"))))
+    (ok message)
+    (ng (and message (search "on lines" message)) message)))
 
 (deftest refused-mistyped-key
   (loop for (entry written)
@@ -350,13 +365,30 @@
   (let ((message (refusal (lines "(:qlot-version \"2.0\"" "(:overrides" "  (\"a\")" "  (\"b\")))"))))
     (ok (and message (search "line 1" message)) message)
     (ok (equal (suggestion message) "(:qlot-version \"2.0\")") message))
-  (let ((message (refusal (lines "(:qlot-version \"3.1\")" "(:new-section)"))))
-    (ok (and message (search "3.1" message) (search "2.0" message)) message)
-    (ok (and message (search "line 1" message)))
-    (ok (equal (suggestion message) "(:qlot-version \"2.0\")"))))
+  (dolist (version '("3" "3.1" "2.1" "2.0.1"))
+    (let ((message (refusal (lines (format nil "(:qlot-version ~S)" version) "(:new-section)"))))
+      (ok (and message (search (format nil "of version ~A," version) message)) message)
+      (ok (and message (search "Upgrade Qlot" message)) message)
+      (ok (and message (search "line 1" message)))
+      (ok (equal (suggestion message) "(:qlot-version \"2.0\")")))))
+
+;; Set by the code of a '#.' form, if it ever runs.
+(defvar *evaluated* nil)
 
 (deftest read-eval-is-off
-  (ok (refusal (lines "(:qlot-version \"2.0\")" "(:overrides (#.(error \"evaluated\")))"))))
+  ;; The symbols are qualified: a qlfile is read in a package which uses no other.
+  (let ((code "#.(cl:setf qlot-tests/qlfile-form::*evaluated* cl:t)")
+        (header "(:qlot-version \"2.0\")"))
+    (dolist (content (list (lines (format nil "(:qlot-version ~A)" code))
+                           (lines header (format nil "(~A)" code))
+                           (lines header (format nil "(:overrides (~A))" code))
+                           (lines header (format nil "(:overrides (\"a\" :ql ~A))" code))
+                           (lines header (format nil "(:dists (:asdf ~A))" code))
+                           ;; A list which isn't closed is read again, to tell how to close it
+                           (lines header (format nil "(:overrides (~A" code))))
+      (let ((*evaluated* nil))
+        (ok (refusal content) content)
+        (ng *evaluated* content)))))
 
 (defun add-to (content &rest definitions)
   "Run `qlot add` for each of DEFINITIONS on a qlfile of CONTENT. Return the new bytes of it and its sources."
@@ -724,7 +756,11 @@ Return the new bytes of it and whether the command failed."
   ;; Several of the last ones
   (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\")" "  (\"c\"))")
                  '("b" "c")
-                 (sectioned "(:overrides" "  (\"a\")) ; keep")))
+                 (sectioned "(:overrides" "  (\"a\")) ; keep"))
+  ;; A section which follows on the line of the removed entry stays
+  (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\")) (:dists (:quicklisp))")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\")) ; keep" "  (:dists (:quicklisp))")))
 
 (defun migrate (content &key lock)
   "Run `qlot migrate` on a qlfile of CONTENT, or on none if it's NIL, with a qlfile.lock of LOCK.
@@ -899,6 +935,26 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
       (ok (equalp (nth-value 3 (migrate (lines "ql a") :lock lock))
                   (utf-8 lock))))))
 
+(deftest undeclared-ql-dist
+  (loop for (content shown hidden)
+          in (list (list (sectioned "(:overrides" "  (\"q\" :ql-dist \"shirakumo\"))")
+                         "(:dist \"shirakumo\" \"URL\")" "dist shirakumo <url>")
+                   (list (sectioned "(:dev-dependencies" "  (\"q\" :ql-dist \"shirakumo\"))")
+                         "(:dist \"shirakumo\" \"URL\")" "dist shirakumo <url>")
+                   (list (lines "ql-dist shirakumo q")
+                         "dist shirakumo <url>" "(:dist"))
+        do (dolist (read (list (lambda (file) (read-qlfile-for-install file :silent t))
+                               #'qlot/parser:read-qlfile-for-outdated))
+             (with-tmp-directory (tmp)
+               (let ((file (merge-pathnames "qlfile" tmp)))
+                 (write-file file content)
+                 (let ((message (handler-case (progn (funcall read file) nil)
+                                  (qlot-error (e) (princ-to-string e)))))
+                   (ok (and message (search shown message)) message)
+                   (ng (and message (search hidden message)) message)
+                   (when (search "(:dist" shown)
+                     (ok (and message (search ":dists" message)) message))))))))
+
 ;; What `qlot install` does with qlfile and qlfile.lock, without installing.
 (defun lock-after (dir content)
   "Put CONTENT into the qlfile of DIR, write its qlfile.lock as install does and return the lock's text."
@@ -975,7 +1031,8 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                                           nil))
                                     (qlot-error (e) (princ-to-string e)))))
                      (ok (and message (search "line 2" message)) message)
-                     (ok (and message (search "beside the default Quicklisp" message)) message)
+                     (ok (and message (search "names itself quicklisp" message)) message)
+                     (ng (and message (search "installed beside" message)) message)
                      (ok (equal (suggestion message) written) message)
                      (ok (equal (uiop:read-file-string file) old) "left as it was"))))
                ;; The line to write is taken

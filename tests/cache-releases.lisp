@@ -86,6 +86,23 @@
       (testing "Returns NIL when cache is disabled"
         (ng (release-cache-exists-p "dist.quicklisp.org/quicklisp" "alexandria" "abc123"))))))
 
+(deftest test-release-is-moved-back-when-publishing-fails
+  (with-tmp-directory (cache-dir)
+    (with-tmp-directory (software)
+      (let* ((*cache-directory* (uiop:ensure-directory-pathname cache-dir))
+             (*cache-enabled* t)
+             (asd (merge-pathnames "lib-1/lib.asd" software))
+             ;; A file where the cached release goes: publishing fails after the release
+             ;; is renamed into staging
+             (obstacle (merge-pathnames "releases/example.org/dist/lib/abc" *cache-directory*)))
+        (dolist (file (list asd obstacle))
+          (ensure-directories-exist file)
+          (with-open-file (out file :direction :output)
+            (write-line "; lib" out)))
+        (ok (signals (qlot/cache:save-release-to-cache "example.org/dist" "lib" "abc"
+                                                       software "lib-1")))
+        (ok (uiop:file-exists-p asd) "the release is where it was")))))
+
 (deftest test-releases-directory
   (with-tmp-directory (cache-dir)
     (let ((*cache-directory* (uiop:ensure-directory-pathname cache-dir)))

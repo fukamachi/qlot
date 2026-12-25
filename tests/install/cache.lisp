@@ -414,7 +414,9 @@ With ARCHIVE, the release is left out of the cache and the dist lists that file.
                          version size md5 prefix))
     (write-lines (merge-pathnames "systems.txt" dist-path)
                  "# project system-file system-name [dependency1..dependencyN]"
-                 "mylib mylib mylib")
+                 "mylib mylib mylib"
+                 ;; A system which only this version has
+                 (format nil "mylib mylib mylib-~A" version))
     (qlot/cache:save-to-cache source dist-path)
     (let ((release-path (qlot/cache:release-cache-path (qlot/cache:canonicalize-dist-url url)
                                                        "mylib" md5)))
@@ -476,7 +478,9 @@ With ARCHIVE, the release is left out of the cache and the dist lists that file.
                  (let* ((system (uiop:symbol-call :ql-dist :find-system "mylib"))
                         (asd (uiop:symbol-call :ql-dist :installed-asdf-system-file system)))
                    (ok (and asd (search version (uiop:read-file-string asd)))
-                       (format nil "Loads version ~A" version))))))))))))
+                       (format nil "Loads version ~A" version))
+                 (ok (uiop:symbol-call :ql-dist :find-system (format nil "mylib-~A" version))
+                     (format nil "Finds the system of version ~A" version))))))))))))
 
 (defun call-with-local-download (archive function)
   "Call FUNCTION with every download answered by ARCHIVE."

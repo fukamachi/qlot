@@ -170,6 +170,17 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (otherwise nil))
         (setf pos end)))))
 
+(defun list-starts-line-p (content start end)
+  "Whether a list inside of the one from START to END is the first thing on its line."
+  (let ((pos (1+ start)))
+    (loop while (< pos end)
+          do (multiple-value-bind (kind next) (scan content pos)
+               (when (and (eq kind :char)
+                          (char= (char content pos) #\()
+                          (indentation content pos))
+                 (return t))
+               (setf pos next)))))
+
 (defun comment-start (line)
   "Return the position of the old comment in LINE, outside of strings, or NIL."
   (let ((pos 0))
@@ -348,13 +359,20 @@ The ')'s which closed the section there are kept."
         (refuse reader lineno "Comments start with ';', not '#'. Write `~A` instead of `~A`."
                 (comment-text (subseq line sharp))
                 (subseq line sharp))
-        (refuse reader lineno "~A~%Write `~A` in place of the entry." e
-                (let* ((content (reader-content reader))
-                       (end (and (char= (char content pos) #\()
-                                 (list-end content pos))))
+        (let* ((content (reader-content reader))
+               (end (and (char= (char content pos) #\()
+                         (list-end content pos))))
+          (refuse reader lineno "~A~%Write `~A` ~A." e
                   (if end
                       (lines-with reader pos end template)
-                      template))))))
+                      template)
+                  ;; A list starting a line inside means a ')' is missing: the lines up to
+                  ;; END hold other entries, which mustn't be named.
+                  (if (and end
+                           (< (line-number reader pos) (line-number reader end))
+                           (not (list-starts-line-p content pos end)))
+                      (lines-replaced reader pos end)
+                      "in place of the entry"))))))
 
 (defun entry-template (section)
   (if (eq section :dists)
