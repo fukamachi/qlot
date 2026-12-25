@@ -178,27 +178,27 @@
          #-(or ecl clasp win32)
          (let ((*kernel* (make-kernel concurrency
                                       :bindings bt2:*default-special-bindings*))
-               (interrupted nil))
+               (cancelled nil))
            (unwind-protect
-                (handler-bind (#+sbcl (sb-sys:interactive-interrupt
-                                        (lambda (c)
-                                          (declare (ignore c))
-                                          (setf interrupted t))))
-                  (task-handler-bind ((error #'lparallel:invoke-transfer-error))
-                    (pmapc
-                     (lambda (job)
-                       (let ((*progress-line*
-                               (add-line manager
-                                         (funcall (or job-header-fn #'princ-to-string) job))))
-                         (handler-bind ((error
-                                          (lambda (e)
-                                            (when *debug*
-                                              (print-condition-backtrace e))
-                                            (when failed-fn
-                                              (funcall failed-fn)))))
-                           (funcall worker-fn job))))
-                     jobs)))
-             (lparallel:end-kernel :wait (not interrupted))))
+                (multiple-value-prog1
+                    (task-handler-bind ((error #'lparallel:invoke-transfer-error))
+                      (pmapc
+                       (lambda (job)
+                         (unless cancelled
+                           (let ((*progress-line*
+                                   (add-line manager
+                                             (funcall (or job-header-fn #'princ-to-string) job))))
+                             (handler-bind ((error
+                                              (lambda (e)
+                                                (when *debug*
+                                                  (print-condition-backtrace e))
+                                                (when failed-fn
+                                                  (funcall failed-fn)))))
+                               (funcall worker-fn job)))))
+                       jobs))
+                  (lparallel:end-kernel :wait t))
+             (setf cancelled t)
+             (lparallel:end-kernel :wait nil)))
       (push-queue :stop *mailbox*)
       (let ((failure (bt2:join-thread progress-thread)))
         (when failure
