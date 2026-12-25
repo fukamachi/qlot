@@ -128,7 +128,8 @@ jobs:
       - name: Install Qlot 2 Roswell script
         run: |
           ros -S "$(cygpath -m "$PWD")" install qlot
-          export PATH="$HOME/.roswell/bin:$PATH"
+          # CSIDL_PROFILE (40) is the Windows user profile directory.
+          cd "$(cygpath -u -F 40)/.roswell/bin" || exit 1
           output=$(cmd.exe //c qlot2.bat --version) || true
           echo "$output"
           echo "$output" | tr -d '\r' | grep -Fx 'Qlot 2.0.0 (in development)'
