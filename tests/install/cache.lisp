@@ -173,7 +173,11 @@
                                                           :install-deps nil :concurrency 1)
                        (qlot/utils/ql:with-quicklisp-home home
                          (let ((dist (uiop:symbol-call :ql-dist :find-dist "quicklisp")))
-                           (ok (and dist (string= version (uiop:symbol-call :ql-dist :version dist)))))))
+                           (ok (and dist (string= version (uiop:symbol-call :ql-dist :version dist))))))
+                       (ok (equal version
+                                  (getf (cdr (first (uiop:read-file-forms
+                                                     (merge-pathnames "qlfile.lock" root))))
+                                        :version))))
                    (unbound-slot (condition)
                      (ok nil (princ-to-string condition)))))))))))))
 

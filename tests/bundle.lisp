@@ -2,10 +2,12 @@
   (:use #:cl
         #:rove)
   (:import-from #:qlot/bundle
+                #:bundle-project
                 #:local-project-paths
                 #:create-local-project-symlinks)
   #-win32
   (:import-from #:qlot/cache
+                #:create-symlink
                 #:symlink-p)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory))
@@ -227,3 +229,37 @@
                    (string= file (uiop:read-file-string path))))))
       (ok (equal (list bundled-project)
                  (uiop:directory* (merge-pathnames #P"*.*" local-projects)))))))
+
+#-win32
+(deftest bundle-replaces-linked-software-directory
+  (with-tmp-directory (tmp)
+    (let* ((project (merge-pathnames #P"project/" tmp))
+           (software (merge-pathnames #P"bundle/software/" project))
+           (outside (merge-pathnames #P"outside/" tmp))
+           (files '("a.lisp" "lib-1/lib.asd")))
+      (flet ((put (directory name &optional (content ""))
+               (let ((file (merge-pathnames name directory)))
+                 (with-open-file (out (ensure-directories-exist file) :direction :output)
+                   (write-string content out)))))
+        (put project ".qlot/setup.lisp")
+        (put project "qlfile")
+        (put project "example.asd" "(defsystem \"example\")")
+        (put project "bundle/setup.lisp")
+        (put project "bundle/system-index.txt" "software/lib-1/lib.asd")
+        (dolist (file files)
+          (put outside file file))
+        (create-symlink outside software)
+        (ok (handler-case
+                (let ((qlot/logger:*logger-message-stream* (make-broadcast-stream)))
+                  (bundle-project project :output "bundle/")
+                  t)
+              (error (e)
+                (princ e)
+                nil))
+            "bundles")
+        (ng (symlink-p software))
+        (dolist (file files)
+          (let ((path (merge-pathnames file outside)))
+            (ok (and (uiop:file-exists-p path)
+                     (string= file (uiop:read-file-string path)))
+                file)))))))

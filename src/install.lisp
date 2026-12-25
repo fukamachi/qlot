@@ -67,6 +67,7 @@
                 #:restore-from-cache
                 #:save-to-cache
                 #:validate-dist-installation
+                #:delete-directory-tree
                 #:canonicalize-dist-url
                 #:release-cache-exists-p
                 #:restore-release-from-cache
@@ -193,6 +194,19 @@ This makes Quicklisp recognize the release as installed."
               (release-cache-install-around release next-method)
               (funcall next-method)))))
 
+(defun use-delete-directory-tree-in-quicklisp ()
+  "Make Quicklisp delete directory trees with Qlot's function, as its own follows links.
+Quicklisp does it to uninstall and clean, and to replace software/ of a bundle."
+  (let ((implementation (symbol-value (uiop:find-symbol* '#:*implementation* '#:ql-impl))))
+    ;; The method is defined at load time, once the ql-impl-util package exists.
+    #+mallet (declaim (mallet:suppress-next :no-eval))
+    (eval
+     `(defmethod ,(uiop:find-symbol* '#:%delete-directory-tree '#:ql-impl-util) :around
+          ((implementation ,(class-name (class-of implementation))) pathname)
+        (if (uiop:directory-pathname-p pathname)
+            (delete-directory-tree pathname)
+            (call-next-method))))))
+
 (defun load-release-cache-method ()
   "Set up the archive check, release-level caching and the corresponding uninstall methods.
 Caching itself is left to WITH-RELEASE-CACHE, so this is also for when the cache is disabled.
@@ -221,10 +235,10 @@ Should be called after Quicklisp is loaded."
           ;; installedp returns NIL (system files are gone), and the primary
           ;; uninstall method skips deletion entirely.
           (let* ((base-dir (,base-directory-sym release))
-                 (path (string-right-trim "/" (namestring base-dir))))
+                 (path (uiop:native-namestring base-dir)))
             (when (qlot/cache:symlink-p path)
               (uiop:delete-file-if-exists (,local-archive-file-sym release))
-              (delete-file (parse-namestring path))
+              (delete-directory-tree path)
               (ensure-directories-exist base-dir)))
           (call-next-method)))
       ;; Patch dist-level uninstall to handle symlinked release directories.
@@ -241,9 +255,11 @@ Should be called after Quicklisp is loaded."
       #+mallet (declaim (mallet:suppress-next :no-eval))
       (eval
        `(defmethod ,uninstall-sym :around ((dist ,dist-class-sym))
-          (let ((software-dir (merge-pathnames "software/" (,base-directory-sym dist))))
-            (qlot/cache:remove-symlinks-in-directory software-dir))
+          (let ((base-dir (,base-directory-sym dist)))
+            (unless (qlot/cache:symlink-p base-dir)
+              (qlot/cache:remove-symlinks-in-directory (merge-pathnames "software/" base-dir))))
           (call-next-method))))
+    (use-delete-directory-tree-in-quicklisp)
     (enable-cli-release-cache)
     (setf *release-cache-method-loaded* t)))
 
@@ -555,18 +571,13 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
   ;; This hides a failure to delete the broken dist, which then stays on disk.
   #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
   (ignore-errors
-    (uiop:delete-directory-tree dist-path :validate t)))
+    (delete-directory-tree dist-path)))
 
 (defun apply-qlfile-to-qlhome (qlfile qlhome &key ignore-lock projects concurrency)
   (check-type concurrency (or null (integer 0)))
-  (let* ((qlfile-lock (make-pathname :defaults qlfile
-                                     :name (file-namestring qlfile)
-                                     :type "lock"))
-         (sources-from-lock (and (not ignore-lock)
-                                 (uiop:file-exists-p qlfile-lock)))
-         (sources (read-qlfile-for-install qlfile
-                                           :ignore-lock ignore-lock
-                                           :projects projects)))
+  (let ((sources (read-qlfile-for-install qlfile
+                                          :ignore-lock ignore-lock
+                                          :projects projects)))
     (when projects
       (let ((missing (set-difference projects (mapcar #'source-project-name sources)
                                      :test #'string=)))
@@ -574,8 +585,9 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
           (error 'missing-projects :projects missing))))
     (let ((tmp-dir (tmp-directory)))
       (ensure-directories-exist tmp-dir)
-      (unless sources-from-lock
-        (mapc #'prepare-source sources))
+      ;; A source which is new or changed against the lock has no version yet.
+      ;; This doesn't resolve again the ones the lock pins.
+      (mapc #'prepare-source sources)
       (unwind-protect
            (let* ((sources-non-local
                     (remove-if (lambda (source)
@@ -586,18 +598,28 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                       (with-package-functions #:ql-dist (find-dist version)
                         (remove-if (lambda (source)
                                      (let* ((dist (find-dist (source-dist-name source)))
-                                            (dist-path (and dist (source-dist-path source qlhome))))
-                                       (and dist
-                                            (not (member (source-project-name source)
-                                                         projects
-                                                         :test #'string=))
-                                            (slot-boundp source 'qlot/source/base::version)
-                                            (equal (version dist)
-                                                   (source-version source))
-                                            (let ((valid (validate-dist-installation dist-path)))
-                                              (unless valid
-                                                (invalidate-broken-dist dist-path))
-                                              valid))))
+                                            (dist-path (and dist (source-dist-path source qlhome)))
+                                            (unchanged
+                                              (and dist
+                                                   (not (member (source-project-name source)
+                                                                projects
+                                                                :test #'string=))
+                                                   (slot-boundp source 'qlot/source/base::version)
+                                                   (equal (version dist)
+                                                          (source-version source))))
+                                            ;; A dist of many releases installs a missing one on
+                                            ;; demand. One of a single release is checked even when
+                                            ;; it is to change, as an update can't start from a
+                                            ;; broken one.
+                                            (whole (typep source 'source-dist)))
+                                       (when (and dist (or unchanged (not whole)))
+                                         (cond
+                                           ((validate-dist-installation dist-path
+                                                                        :check-releases (not whole))
+                                            unchanged)
+                                           (t
+                                            (invalidate-broken-dist dist-path)
+                                            nil)))))
                                    sources-non-local))))
                   (bt2:*default-special-bindings* (append `((*enable-color* . ,*enable-color*)
                                                             (*terminal* . ,*terminal*)
@@ -734,7 +756,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
         (t
          (when (uiop:directory-exists-p asdf-dir)
            (message "Removing ASDF at '~A'." asdf-dir)
-           (uiop:delete-directory-tree asdf-dir :validate t :if-does-not-exist :ignore)))))
+           (delete-directory-tree asdf-dir)))))
 
     (with-open-file (out (merge-pathnames #P"source-registry.conf" qlhome)
                          :direction :output

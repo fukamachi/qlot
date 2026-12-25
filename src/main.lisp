@@ -60,14 +60,46 @@
                               :output :interactive
                               :error-output :interactive)))))))
 
+(defun restore-env-var (name value)
+  "Set the environment variable NAME back to VALUE, or unset it when VALUE is NIL."
+  (if value
+      (setf (uiop:getenv name) value)
+      #+sbcl (sb-posix:unsetenv name)
+      #+ecl (ext:setenv name nil)
+      ;; Looked up at run time, in case this CCL has no UNSETENV.
+      #+ccl (let ((unsetenv (uiop:find-symbol* '#:unsetenv '#:ccl nil)))
+              (if (and unsetenv (fboundp unsetenv))
+                  (funcall unsetenv name)
+                  (setf (uiop:getenv name) "")))
+      #-(or sbcl ecl ccl) (setf (uiop:getenv name) "")))
+
+(defun call-keeping-cache-settings (function)
+  "Call FUNCTION, then put the cache settings it changed back. They are set and
+restored globally, so that new threads and child processes see those of the call."
+  ;; Load it first to know the values before the call.
+  (ensure-package-loaded :qlot/cache)
+  (let* ((directory-var (uiop:find-symbol* '#:*cache-directory* '#:qlot/cache))
+         (enabled-var (uiop:find-symbol* '#:*cache-enabled* '#:qlot/cache))
+         (directory (symbol-value directory-var))
+         (enabled (symbol-value enabled-var))
+         (env-directory (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+         (env-no-cache (uiop:getenv "QLOT_NO_CACHE")))
+    (unwind-protect (funcall function)
+      (restore-env-var "QLOT_CACHE_DIRECTORY" env-directory)
+      (restore-env-var "QLOT_NO_CACHE" env-no-cache)
+      (setf (symbol-value directory-var) directory
+            (symbol-value enabled-var) enabled))))
+
 (defun run-qlot-in-main-process (command args)
   (ensure-package-loaded :qlot/cli)
   (let ((*default-pathname-defaults* (or (and *project-root*
                                               (uiop:ensure-directory-pathname *project-root*))
                                          *default-pathname-defaults*)))
     (with-env-vars (("QLOT_NO_TERMINAL" "1"))
-      (apply #'uiop:symbol-call '#:qlot/cli '#:%qlot-command command
-             (mapcar #'convert-arg args)))))
+      (call-keeping-cache-settings
+       (lambda ()
+         (apply #'uiop:symbol-call '#:qlot/cli '#:%qlot-command command
+                (mapcar #'convert-arg args)))))))
 
 (defun run-qlot (command args)
   (check-type command string)

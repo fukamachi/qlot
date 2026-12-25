@@ -7,6 +7,7 @@
                "qlot-tests/add"
                "qlot-tests/parser"
                "qlot-tests/qlfile-form"
+               "qlot-tests/proxy"
                "qlot-tests/distify/ql"
                "qlot-tests/distify/git"
                "qlot-tests/distify/http"
@@ -23,6 +24,7 @@
                "qlot-tests/prefetch"
                "qlot-tests/archive-md5"
                "qlot-tests/cache"
+               "qlot-tests/delete-links"
                "qlot-tests/cache-core"
                "qlot-tests/cache-releases"
                "qlot-tests/utils"
@@ -36,7 +38,8 @@
 
 ;; Tests that require patched quicklisp-client (with *install-release-hook*).
 ;; These tests verify symlink-based caching which only works with the patched client.
-;; Run separately with: ros +Q run -- --load .qlot/setup.lisp --eval "(rove:run :qlot-tests/patched)"
+;; CI runs each of the two test systems by itself (.github/workflows/ci.yaml): Rove runs no test
+;; for (rove:run :qlot-tests/patched), as neither is named under "qlot-tests/patched/".
 (defsystem "qlot-tests/patched"
   :class :package-inferred-system
   :pathname "tests"

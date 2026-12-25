@@ -1196,57 +1196,78 @@
          (uiop:read-file-string file))))
 
 (defun initialize-cache-at (root)
-  "Initialize the cache at ROOT the way --cache does, and return *CACHE-ENABLED*."
+  "Initialize the cache at ROOT the way --cache does. Return *CACHE-ENABLED* and the
+warnings."
   (let ((original (uiop:getenv "QLOT_CACHE_DIRECTORY"))
         (no-cache (uiop:getenv "QLOT_NO_CACHE"))
         (*cache-directory* *cache-directory*)
-        (*cache-enabled* t))
+        (*cache-enabled* t)
+        (warnings '()))
     (unwind-protect
          (progn
            (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (uiop:native-namestring root)
                  (uiop:getenv "QLOT_NO_CACHE") "")
-           (handler-bind ((warning #'muffle-warning))
+           (handler-bind ((warning (lambda (condition)
+                                     (push (princ-to-string condition) warnings)
+                                     (muffle-warning condition))))
              (initialize-cache))
-           *cache-enabled*)
+           (values *cache-enabled* warnings))
       (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original "")
             (uiop:getenv "QLOT_NO_CACHE") (or no-cache "")))))
 
 (deftest test-initialize-cache-keeps-foreign-directory
-  (dolist (version (list (format nil "1.8.8~%") (format nil "2~%") "release-2"))
+  (dolist (version (list (format nil "1.8.8~%") (format nil "2~%") "release-2"
+                         "0" "2" "10" "01"))
     (with-tmp-directory (tmp)
       (let ((root (uiop:ensure-directory-pathname tmp))
             (files `(("VERSION" . ,version)
                      ("notes.txt" . "notes")
                      ("write-test" . "mine")
                      ("sources/main.c" . "c")
-                     ("metadata/index.staging/a.txt" . "a"))))
+                     ("metadata/index.staging/a.txt" . "a")
+                     ("releases/dist/a/md5/a/a.asd" . "x"))))
         (loop for (name . content) in files
               do (write-test-file root name content))
-        (ng (initialize-cache-at root)
-            (format nil "the cache is disabled for VERSION ~S" version))
+        (multiple-value-bind (enabled warnings)
+            (initialize-cache-at root)
+          (ng enabled (format nil "the cache is disabled for VERSION ~S" version))
+          (ok (find (uiop:native-namestring root) warnings :test #'search)
+              (format nil "the warning names the directory for VERSION ~S" version)))
         (loop for (name . content) in files
               do (ok (equal content (test-file-content root name))
                      (format nil "~A is kept for VERSION ~S" name version)))))))
 
-(deftest test-initialize-cache-clears-old-format-cache
+;; Bytes which aren't UTF-8 are not Qlot's either.
+(deftest test-initialize-cache-keeps-directory-with-binary-version
   (with-tmp-directory (tmp)
-    (let ((root (uiop:ensure-directory-pathname tmp))
-          (entries '("metadata/ql/a/distinfo.txt"
-                     "sources/ql/a/a.asd"
-                     "releases/dist/a/md5/a/a.asd")))
-      (write-test-file root "VERSION" "0")
+    (let* ((root (uiop:ensure-directory-pathname tmp))
+           (bytes #(255 254 0 128))
+           (file (merge-pathnames "VERSION" root)))
+      (with-open-file (stream file :direction :output :element-type '(unsigned-byte 8))
+        (write-sequence bytes stream))
+      (ng (initialize-cache-at root))
+      (with-open-file (stream file :element-type '(unsigned-byte 8))
+        (let ((content (make-array (file-length stream) :element-type '(unsigned-byte 8))))
+          (read-sequence content stream)
+          (ok (equalp bytes content)))))))
+
+(deftest test-clear-cache-keeps-other-files
+  (with-tmp-directory (tmp)
+    (let* ((root (uiop:ensure-directory-pathname tmp))
+           (*cache-directory* root)
+           (entries '("metadata/ql/a/distinfo.txt"
+                      "sources/ql/a/a.asd"
+                      "releases/dist/a/md5/a/a.asd")))
       (write-test-file root "notes.txt" "notes")
       (dolist (entry entries)
         (write-test-file root entry "x"))
-      (ok (initialize-cache-at root))
+      (qlot/cache:clear-cache)
       (dolist (entry entries)
         (ng (test-file-content root entry)))
-      (ok (equal "notes" (test-file-content root "notes.txt")))
-      (ok (equal "1" (test-file-content root "VERSION")))
-      (ok (initialize-cache-at root) "a second run uses the cleared cache"))))
+      (ok (equal "notes" (test-file-content root "notes.txt"))))))
 
 #-win32
-(deftest test-initialize-cache-removes-only-symlinked-cache-directory
+(deftest test-clear-cache-removes-only-symlinked-cache-directory
   (dolist (name '("sources" "metadata" "releases"))
     (testing name
       (with-tmp-directory (tmp)
@@ -1254,13 +1275,13 @@
                (root (merge-pathnames "cache/" tmp))
                (target (merge-pathnames "target/" tmp))
                (link (merge-pathnames name root)))
-          (write-test-file root "VERSION" "0")
           (write-test-file target "a/b/keep.txt" "keep")
+          (ensure-directories-exist root)
           (make-symlink target link)
-          (ok (initialize-cache-at root))
+          (let ((*cache-directory* root))
+            (qlot/cache:clear-cache))
           (ng (qlot/cache:symlink-p link) "the link is removed")
-          (ok (equal "keep" (test-file-content target "a/b/keep.txt")))
-          (ok (equal "1" (test-file-content root "VERSION"))))))))
+          (ok (equal "keep" (test-file-content target "a/b/keep.txt"))))))))
 
 
 #+(and sbcl (not win32))
@@ -1572,3 +1593,84 @@ keeps an earlier definition from hiding a call ahead of its defun."
              (ok (equal given *cache-directory*))
              (ng (uiop:directory-exists-p other)))
         (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original ""))))))
+
+(defun cache-github-dist (root repos version &rest source-args)
+  "Cache VERSION of the GitHub project REPOS, with one system, and return its source."
+  (let* ((source (apply #'make-source :github repos source-args))
+         (name (qlot/source/base:source-project-name source))
+         (prefix (format nil "~A-~A" name version))
+         (dist-path (merge-pathnames (format nil "seed-~A/" prefix) root)))
+    ;; A branch is cached under the ref it was resolved to, as after an installation.
+    (setf (source-github-ref source) (subseq version (length "github-"))
+          (source-version source) version)
+    (write-test-lines (merge-pathnames "distinfo.txt" dist-path)
+                      (format nil "name: ~A" name)
+                      (format nil "version: ~A" version))
+    (write-test-lines (merge-pathnames "releases.txt" dist-path)
+                      "# project url size file-md5 content-sha1 prefix system-files"
+                      (format nil "~A http://example.invalid/~A.tgz 1 md5 sha1 ~A ~A.asd"
+                              name prefix prefix name))
+    (write-test-lines (merge-pathnames "systems.txt" dist-path)
+                      "# project system-file system-name dependencies"
+                      (format nil "~A ~A ~A" name name name))
+    (write-test-lines (merge-pathnames (format nil "software/~A/~A.asd" prefix name) dist-path)
+                      (format nil "(defsystem ~S) ; ~A" name version))
+    (save-to-cache source dist-path)
+    source))
+
+(defun locked-versions (lock)
+  (loop for (name . args) in (uiop:read-file-forms lock)
+        collect (cons name (getf args :version))))
+
+#-win32
+(deftest test-install-changed-github-ref-from-cache
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (old (cache-github-dist root "owner/mylib" "github-aaa1111" :ref "aaa1111"))
+           (other (cache-github-dist root "owner/other" "github-ccc3333" :branch "main"))
+           (qlfile (merge-pathnames "project/qlfile" root))
+           (lock (merge-pathnames "project/qlfile.lock" root))
+           (home (merge-pathnames "project/.qlot/" root)))
+      (cache-github-dist root "owner/mylib" "github-bbb2222" :ref "bbb2222")
+      (ensure-directories-exist lock)
+      (qlot/utils/qlot:dump-qlfile-lock lock (list quicklisp old other))
+      (call-with-offline-downloads
+       nil
+       (lambda ()
+         (flet ((install (ref)
+                  (write-test-lines qlfile
+                                    "dist quicklisp http://example.invalid/quicklisp.txt"
+                                    (format nil "github owner/mylib :ref ~A" ref)
+                                    "github owner/other :branch main")
+                  (handler-case
+                      (progn
+                        (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                                            :install-deps nil :concurrency 1)
+                        t)
+                    (error (e)
+                      (princ e)
+                      nil)))
+                (installed (name)
+                  (qlot/utils/ql:with-quicklisp-home home
+                    (uiop:symbol-call :ql-dist :version
+                                      (uiop:symbol-call :ql-dist :find-dist name))))
+                (system-file (name)
+                  (qlot/utils/ql:with-quicklisp-home home
+                    (uiop:read-file-string
+                     (uiop:symbol-call :ql-dist :installed-asdf-system-file
+                                       (uiop:symbol-call :ql-dist :find-system name))))))
+           (ok (install "aaa1111") "installs the locked ref")
+           ;; The same ref again, then the change, then a repeat and the way back.
+           (dolist (ref '("aaa1111" "bbb2222" "bbb2222" "aaa1111"))
+             (testing (format nil "Install ref ~A" ref)
+               (let ((version (format nil "github-~A" ref)))
+                 (ok (install ref))
+                 (ok (equal version (installed "mylib")))
+                 (ok (search version (system-file "mylib")))
+                 (ok (equal "github-ccc3333" (installed "other")))
+                 (ok (equal `(("quicklisp" . "2000-01-01")
+                              ("mylib" . ,version)
+                              ("other" . "github-ccc3333"))
+                            (locked-versions lock))))))))))))

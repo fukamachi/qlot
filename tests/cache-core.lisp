@@ -6,7 +6,9 @@
   (:import-from #:qlot/install/quicklisp
                 #:install-quicklisp
                 #:install-local-init-files)
-  (:import-from #:qlot/cache))
+  (:import-from #:qlot/cache
+                #:*cache-directory*
+                #:*cache-enabled*))
 (in-package #:qlot-tests/cache-core)
 
 ;;; The release cache code shared with local-init (local-init/qlot-20-cache-core.lisp) and its lock
