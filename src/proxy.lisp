@@ -42,17 +42,28 @@
                                                            (format nil ".~(~A~)" entry)))))))
                    (uiop:split-string no-proxy :separator ","))))))
 
+(defun add-default-scheme (proxy)
+  "Put http:// in front of PROXY when it has no scheme, as curl does."
+  (let ((end (and proxy (search "://" proxy))))
+    (if (or (member proxy '(nil "") :test #'equal)
+            (and end
+                 (every (lambda (char) (or (alphanumericp char) (find char "+-.")))
+                        (subseq proxy 0 end))))
+        proxy
+        (concatenate 'string "http://" proxy))))
+
 (defun proxy-for (url)
   "Return the proxy to use for a request to URL, or NIL to connect directly."
   (let* ((uri (uri url))
          (host (uri-host uri)))
-    (cond
-      ((and host (no-proxy-p host)) nil)
-      ((equalp (uri-scheme uri) "https")
-       (or (uiop:getenvp "https_proxy")
-           (uiop:getenvp "HTTPS_PROXY")
-           *proxy*))
-      (t *proxy*))))
+    (add-default-scheme
+     (cond
+       ((and host (no-proxy-p host)) nil)
+       ((equalp (uri-scheme uri) "https")
+        (or (uiop:getenvp "https_proxy")
+            (uiop:getenvp "HTTPS_PROXY")
+            *proxy*))
+       (t *proxy*)))))
 
 #+quicklisp
 (eval-when (:compile-toplevel :load-toplevel :execute)
