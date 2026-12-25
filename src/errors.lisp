@@ -8,6 +8,8 @@
            #:invalid-project-name
            #:duplicate-project
            #:qlfile-parse-failed
+           #:newer-qlot-required
+           #:newer-qlot-required-version
            #:missing-projects
            #:unnecessary-projects
            #:outdated-projects
@@ -80,6 +82,16 @@
              (with-slots (file lineno line error) condition
                (format stream "Error raised while parsing '~A'~@[ at line ~A~]:~2%~@[  ~A~2%~]~A"
                        file lineno line error)))))
+
+(define-condition newer-qlot-required (qlot-error)
+  ((file :initarg :file)
+   (version :initarg :version
+            :initform nil
+            :reader newer-qlot-required-version))
+  (:report (lambda (condition stream)
+             (with-slots (file version) condition
+               (format stream "'~A' is for a newer Qlot. This project needs ~:[a newer Qlot.~;~:*Qlot ~A or newer. Its command is qlot2.~]"
+                       file version)))))
 
 (define-condition missing-projects (qlot-error)
   ((projects :initarg :projects))

@@ -1,7 +1,8 @@
 (defpackage #:qlot/add
   (:use #:cl)
   (:import-from #:qlot/parser
-                #:parse-qlfile-line)
+                #:parse-qlfile-line
+                #:check-qlfile-format)
   (:import-from #:qlot/source
                 #:source-project-name
                 #:source-identifier
@@ -19,6 +20,7 @@
 
 (defun add-project (new-definition qlfile)
   (check-type new-definition cons)
+  (check-qlfile-format qlfile)
   (let* ((new-line (format nil "~{~A~^ ~}" new-definition))
          (new-source (handler-bind ((error
                                       (lambda (e)
@@ -62,6 +64,7 @@
 (defun remove-project (targets qlfile)
   (check-type targets cons)
   (assert (every #'stringp targets))
+  (check-qlfile-format qlfile)
   (let* ((lines (uiop:read-file-lines qlfile))
          (removed-projects '())
          (content

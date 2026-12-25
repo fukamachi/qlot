@@ -15,13 +15,15 @@
                 #:message)
   (:import-from #:qlot/errors
                 #:qlfile-parse-failed
+                #:newer-qlot-required
                 #:duplicate-project)
   (:import-from #:qlot/utils
                 #:make-keyword
                 #:split-with)
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
-  (:export #:parse-qlfile
+  (:export #:check-qlfile-format
+           #:parse-qlfile
            #:parse-qlfile-lock
            #:parse-qlfile-line
            #:find-lock
@@ -69,7 +71,64 @@
            (string= (source-project-name source1)
                     (source-project-name source2)))))
 
+(defun skip-block-comment (in)
+  "Skip the rest of a '#|' comment, whose '#' is already read from IN."
+  (read-char in)
+  (loop with depth = 1
+        for char = (read-char in nil)
+        while (and char (plusp depth))
+        do (cond
+             ((and (char= char #\|) (eql (peek-char nil in nil) #\#))
+              (read-char in)
+              (decf depth))
+             ((and (char= char #\#) (eql (peek-char nil in nil) #\|))
+              (read-char in)
+              (incf depth)))
+           (when (zerop depth)
+             (return))))
+
+(defun skip-blank (in)
+  "Skip whitespace and comments from the stream IN."
+  (loop while (member (peek-char t in nil) '(#\; #\#))
+        do (if (and (char= (read-char in) #\#)
+                    (eql (peek-char nil in nil) #\|))
+               (skip-block-comment in)
+               (read-line in nil))))
+
+(defun delimiter-char-p (char)
+  "Whether CHAR, or NIL for the end of a file, ends a symbol."
+  (or (null char)
+      (not (null (member char '(#\Space #\Tab #\Newline #\Return #\Page
+                                #\" #\; #\( #\) #\' #\` #\,))))))
+
+(defun read-declared-version (in)
+  "Return the version string of a '(:qlot \"...\"' form, whose '(' is already read from IN.
+The characters are compared without READ, so nothing in the file is evaluated."
+  (skip-blank in)
+  (when (and (loop for expected across ":qlot"
+                   always (let ((char (read-char in nil)))
+                            (and char (char-equal char expected))))
+             (delimiter-char-p (peek-char nil in nil)))
+    (skip-blank in)
+    (when (eql (read-char in nil) #\")
+      (let* ((rest (read-line in nil ""))
+             (end (position #\" rest)))
+        (and end
+             (plusp end)
+             (subseq rest 0 end))))))
+
+(defun check-qlfile-format (file)
+  "Signal NEWER-QLOT-REQUIRED if FILE is in the format of a newer Qlot, which starts with a list."
+  (when (uiop:file-exists-p file)
+    (with-open-file (in file)
+      (skip-blank in)
+      (when (eql (read-char in nil) #\()
+        (error 'newer-qlot-required
+               :file file
+               :version (read-declared-version in))))))
+
 (defun parse-qlfile (file)
+  (check-qlfile-format file)
   (with-open-file (in file)
     (loop with seen = '()
           for lineno from 1
