@@ -31,34 +31,11 @@ jobs:
       - name: Install Rove
         run: ros install rove
       - name: Run tests
-        if: runner.os != 'macOS'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PATH="~/.roswell/bin:$PATH"
           rove qlot.asd
-      # Temporary: shows what uses the memory before the OS kills the tests. Remove before the merge.
-      - name: Run tests, printing the memory in use
-        if: runner.os == 'macOS'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Not "~", which only the shell expands and /usr/bin/time does not
-          PATH="$HOME/.roswell/bin:$PATH"
-          sysctl hw.memsize
-          while :; do
-            echo "=== memory at $(date '+%H:%M:%S')"
-            # Not "command": the arguments of a process can hold a token
-            ps -axo pid,ppid,rss,vsz,comm | sort -k 3 -n -r | head -n 10
-            vm_stat
-            sysctl vm.swapusage
-            sleep 5
-          done &
-          monitor=$!
-          status=0
-          /usr/bin/time -l rove qlot.asd || status=$?
-          kill "$monitor" || true
-          exit "$status"
       - name: Run setup.sh
         run: scripts/setup.sh
       - name: Run patched tests
