@@ -14,7 +14,8 @@
                 #:*debug*
                 #:whisper
                 #:message
-                #:debug-log)
+                #:debug-log
+                #:print-condition-backtrace)
   (:import-from #:qlot/errors
                 #:archive-md5-mismatch
                 #:qlot-directory-not-found
@@ -143,7 +144,7 @@
                                            do (setf cause (asdf/find-system:error-condition cause)))
                                      (when (typep cause 'archive-md5-mismatch)
                                        (error cause)))
-                                   (uiop:print-condition-backtrace e :stream errout)
+                                   (print-condition-backtrace e :stream errout)
                                    (return))))
                   (let ((*standard-output* (make-broadcast-stream))
                         (*trace-output* (make-broadcast-stream))

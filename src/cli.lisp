@@ -3,6 +3,7 @@
   (:import-from #:qlot/logger
                 #:message
                 #:debug-log
+                #:print-condition-backtrace
                 #:*logger-message-stream*
                 #:*terminal*
                 #:clear-whisper
@@ -18,6 +19,8 @@
   (:import-from #:qlot/color
                 #:*enable-color*
                 #:color-text)
+  (:import-from #:qlot/credentials
+                #:mask-credentials)
   (:import-from #:qlot/utils/cli
                 #:exec
                 #:command-line-arguments
@@ -32,19 +35,57 @@
                 #:ensure-package-loaded
                 #:starts-with
                 #:generate-random-string)
+  #+sbcl
+  (:import-from #:sb-posix)
   (:export #:qlot-command
            #:main))
 (in-package #:qlot/cli)
 
+(defun print-colored-message (color control args)
+  ;; Without arguments, CONTROL is finished text which may contain "~".
+  (let ((text (if args
+                  (apply #'format nil control args)
+                  control)))
+    (princ (color-text color (mask-credentials text))
+           *error-output*)
+    (fresh-line *error-output*)))
+
 (defun error-message (control &rest args)
-  (princ (apply #'color-text :red control args)
-         *error-output*)
-  (fresh-line *error-output*))
+  (print-colored-message :red control args))
 
 (defun warn-message (control &rest args)
-  (princ (apply #'color-text :yellow control args)
-         *error-output*)
-  (fresh-line *error-output*))
+  (print-colored-message :yellow control args))
+
+(defun open-new-private-file (path)
+  "Open PATH for output, readable by its owner only. Return NIL if anything, a broken link
+included, has the name already."
+  #+(and sbcl (not win32))
+  (handler-case
+      (sb-sys:make-fd-stream
+       (sb-posix:open (uiop:native-namestring path)
+                      (logior sb-posix:o-creat sb-posix:o-excl sb-posix:o-wronly)
+                      #o600)
+       :output t :buffering :full :external-format '(:utf-8 :replacement #\?) :file (uiop:native-namestring path)
+       :auto-close t)
+    (sb-posix:syscall-error (e)
+      (unless (eql (sb-posix:syscall-errno e) sb-posix:eexist)
+        (error e))))
+  ;; There is no portable way to set the mode
+  #-(and sbcl (not win32))
+  (open path :direction :output :if-exists nil :if-does-not-exist :create
+             :external-format :utf-8))
+
+(defun write-error-log (condition)
+  "Write the backtrace of CONDITION to a new file and return its path."
+  (loop repeat 100
+        for path = (merge-pathnames (format nil "qlot-error-~A.log" (generate-random-string))
+                                    (uiop:temporary-directory))
+        for out = (open-new-private-file path)
+        when out
+          do (with-open-stream (out out)
+               (print-condition-backtrace condition :stream out))
+             (return path)
+        finally (error "Can't create an error log in '~A'." (uiop:temporary-directory))))
 
 (defun extend-source-registry (current-value dir-to-add)
   "According to ASDF documentation:
@@ -803,20 +844,18 @@ OPTIONS:
                    (error
                      (lambda (c)
                        (let ((error.log
-                               (uiop:with-temporary-file (:stream out
-                                                          :pathname error.log
-                                                          :direction :output
-                                                          :prefix "qlot-error-"
-                                                          :suffix ""
-                                                          :type "log"
-                                                          :keep t)
-                                 (uiop:print-condition-backtrace c :stream out)
-                                 error.log)))
+                               ;; A failure here would print the backtrace to the terminal
+                               (handler-case (write-error-log c)
+                                 (error (e)
+                                   (warn-message "Failed to write the stack trace: ~A" e)
+                                   nil))))
                          (enable-linewrap)
                          (fresh-line)
                          (error-message "Unexpected error: ~A" c)
                          (message "This could be a bug in Qlot.~%Report it at https://github.com/fukamachi/qlot/issues/new/choose.")
-                         (message "Please attach the stack trace dumped to '~A'." error.log))
+                         (when error.log
+                           (message "The stack trace was dumped to '~A'.~%Please look through it for passwords and other private data, and then attach it."
+                                    error.log)))
                        (uiop:quit -1))))
       (handler-case
           (apply #'%qlot-command $1 argv)

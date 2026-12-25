@@ -3,8 +3,8 @@
   (:import-from #:qlot/logger
                 #:*debug*
                 #:debug-log)
-  (:import-from #:qlot/utils
-                #:scrub-url-credentials)
+  (:import-from #:qlot/credentials
+                #:mask-credentials)
   (:export #:safety-shell-command
            #:shell-command-error
            #:shell-command-error-output
@@ -27,37 +27,46 @@
            :reader shell-command-error-output))
   (:report
    (lambda (condition stream)
-     (format stream "Error while executing a shell command: ~{~S~^ ~} (Code=~D)~2%  ~A"
-             (slot-value condition 'command)
-             (slot-value condition 'code)
-             (slot-value condition 'stderr)))))
+     (write-string
+      (mask-credentials
+       (format nil "Error while executing a shell command: ~{~S~^ ~} (Code=~D)~2%  ~A"
+               (slot-value condition 'command)
+               (slot-value condition 'code)
+               (slot-value condition 'stderr)))
+      stream))))
 
 (defun safety-shell-command (program args &key (output :string))
   (setf args (mapcar #'princ-to-string args))
-  (let ((display-args (mapcar #'scrub-url-credentials args)))
+  (let ((display-args (mapcar #'mask-credentials args)))
     (debug-log "Running shell command: ~A~{ ~S~}" program display-args)
     (uiop:with-temporary-file (:pathname stderr-file
                                          :stream stderr
                                          :direction :io)
-      (handler-case
-          (uiop:run-program (cons program args)
-                            :input :interactive
-                            :output output
-                            :error-output (if *debug*
-                                              :interactive
-                                              stderr-file))
-        (uiop/run-program:subprocess-error (e)
-          (error 'shell-command-error
-                 :command (cons program display-args)
-                 :code (uiop/run-program:subprocess-error-code e)
-                 :stderr (scrub-url-credentials
-                          (uiop:slurp-stream-string stderr))))))))
+      (flet ((read-stderr ()
+               (let ((text (mask-credentials (uiop:slurp-stream-string stderr))))
+                 (when *debug*
+                   (write-string text *error-output*)
+                   (finish-output *error-output*))
+                 text)))
+        (handler-case
+            (multiple-value-prog1
+                (uiop:run-program (cons program args)
+                                  :input :interactive
+                                  :output output
+                                  :error-output stderr-file)
+              (when *debug*
+                (read-stderr)))
+          (uiop/run-program:subprocess-error (e)
+            (error 'shell-command-error
+                   :command (cons program display-args)
+                   :code (uiop/run-program:subprocess-error-code e)
+                   :stderr (read-stderr))))))))
 
 (defun safety-background-command (program args &key input output)
   (setf args (mapcar #'princ-to-string args))
   (debug-log "Running a background command: ~A~{ ~S~}"
              program
-             (mapcar #'scrub-url-credentials args))
+             (mapcar #'mask-credentials args))
   (uiop:launch-program (cons program args)
                        :input input
                        :output output

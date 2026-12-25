@@ -20,6 +20,8 @@
                 #:with-tmp-directory)
   (:import-from #:qlot/utils
                 #:split-with)
+  (:import-from #:qlot/credentials
+                #:mask-credentials)
   (:import-from #:qlot/http)
   (:import-from #:ironclad
                 #:byte-array-to-hex-string
@@ -70,7 +72,7 @@
                    (not (string= (source-http-archive-md5 source) archive-md5)))
           (cerror "Ignore and continue."
                   "File MD5 of ~S is different from ~S.~%The content seems to have changed."
-                  (source-http-url source)
+                  (mask-credentials (source-http-url source))
                   archive-md5))
 
         (setf (source-http-archive-md5 source) archive-md5)

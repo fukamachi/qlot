@@ -2,7 +2,10 @@
   (:use #:cl)
   (:import-from #:qlot/logger
                 #:*terminal*
-                #:*debug*)
+                #:*debug*
+                #:print-condition-backtrace)
+  (:import-from #:qlot/credentials
+                #:mask-credentials)
   (:import-from #:qlot/color
                 #:color-text)
   (:import-from #:bordeaux-threads)
@@ -47,8 +50,8 @@
 (defmethod print-progress ((object progress-line) body stream)
   (format stream "~@[~A ~]~A  ~A~%"
           (progress-symbol (progress-line-type object))
-          (progress-line-header object)
-          (color-text :gray body)))
+          (mask-credentials (progress-line-header object))
+          (color-text :gray (mask-credentials body))))
 
 (defstruct (progress-manager (:constructor %make-progress-manager))
   (lines nil :type list)
@@ -172,7 +175,7 @@
                     (handler-bind ((error
                                      (lambda (e)
                                        (when *debug*
-                                         (uiop:print-condition-backtrace e))
+                                         (print-condition-backtrace e))
                                        (when failed-fn
                                          (funcall failed-fn)))))
                       (funcall worker-fn job))))
