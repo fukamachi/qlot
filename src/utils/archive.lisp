@@ -2,6 +2,8 @@
   (:use #:cl)
   (:import-from #:deflate
                 #:inflate-gzip-stream)
+  (:import-from #:qlot/errors
+                #:unsafe-archive-entry)
   (:export #:extract-tarball))
 (in-package #:qlot/utils/archive)
 
@@ -53,6 +55,57 @@
       (t
        (concatenate 'string prefix "/" name)))))
 
+(defun below-directory-p (path directory)
+  "Whether PATH, compared by its components, lies below DIRECTORY."
+  (let* ((base (pathname-directory directory))
+         (path-directory (pathname-directory path))
+         (rest (nthcdr (length base) path-directory)))
+    (and (not (wild-pathname-p path))
+         (equal (pathname-host path) (pathname-host directory))
+         (equal (pathname-device path) (pathname-device directory))
+         (equal base (subseq path-directory 0 (min (length base) (length path-directory))))
+         (every #'stringp rest)
+         (or rest (pathname-name path))
+         t)))
+
+(defun tar-entry-path (name destination &key directory)
+  "Return the pathname below DESTINATION for the tar entry NAME.
+The characters of NAME are taken literally.
+Returns NIL for a DIRECTORY entry which is DESTINATION itself, such as \"./\".
+Signals UNSAFE-ARCHIVE-ENTRY if NAME could point outside of DESTINATION."
+  (flet ((refuse ()
+           (error 'unsafe-archive-entry :name name)))
+    (when (or (uiop:string-prefix-p "/" name)
+              (uiop:string-prefix-p "~" name)
+              (find #\\ name)
+              ;; Windows drive letter
+              (and (< 1 (length name))
+                   (alpha-char-p (char name 0))
+                   (char= (char name 1) #\:)))
+      (refuse))
+    (let* ((components (uiop:split-string name :separator "/"))
+           (file-name (unless directory
+                        (or (first (last components)) "")))
+           (directories (remove-if (lambda (component)
+                                     (member component '("" ".") :test #'string=))
+                                   (if directory
+                                       components
+                                       (butlast components)))))
+      (when (or (member ".." components :test #'string=)
+                (member file-name '("" ".") :test #'equal))
+        (refuse))
+      (when (or file-name directories)
+        (let* ((file (and file-name (uiop:parse-native-namestring file-name)))
+               (path (make-pathname :name (and file (pathname-name file))
+                                    :type (and file (pathname-type file))
+                                    :directory (append (or (pathname-directory destination)
+                                                           '(:relative))
+                                                       directories)
+                                    :defaults destination)))
+          (unless (below-directory-p path destination)
+            (refuse))
+          path)))))
+
 (defun read-tar-block (stream)
   "Read a 512-byte tar block. Returns NIL at end of archive."
   (let ((block (make-array +tar-block-size+ :element-type '(unsigned-byte 8))))
@@ -71,12 +124,10 @@
       (let ((block (make-array +tar-block-size+ :element-type '(unsigned-byte 8))))
         (read-sequence block stream)))))
 
-(defun extract-tar-file (stream header destination)
-  "Extract a regular file from tar archive."
-  (let* ((name (tar-entry-name-from-header header))
-         (size (parse-octal header +tar-size-offset+
-                           (+ +tar-size-offset+ +tar-size-length+)))
-         (path (merge-pathnames name destination)))
+(defun extract-tar-file (stream header path)
+  "Extract a regular file from tar archive to PATH."
+  (let ((size (parse-octal header +tar-size-offset+
+                           (+ +tar-size-offset+ +tar-size-length+))))
     (ensure-directories-exist path)
     (with-open-file (out path :direction :output
                               :if-exists :supersede
@@ -89,17 +140,11 @@
                    (write-sequence block out :end to-write)
                    (decf remaining +tar-block-size+)))))))
 
-(defun extract-tar-directory (header destination)
-  "Create a directory from tar archive entry."
-  (let* ((name (tar-entry-name-from-header header))
-         (path (merge-pathnames name destination)))
-    (ensure-directories-exist path)))
-
 (defun extract-tarball (tarball &optional (destination *default-pathname-defaults*))
   "Extract a gzipped tarball to DESTINATION.
 Returns the path to the first extracted entry (usually the root directory)."
   (let ((destination (uiop:ensure-directory-pathname destination))
-        (first-entry-name nil))
+        (first-entry-path nil))
     (ensure-directories-exist destination)
     (with-open-file (in tarball :element-type '(unsigned-byte 8))
       (uiop:with-temporary-file (:pathname tar-file
@@ -118,14 +163,20 @@ Returns the path to the first extracted entry (usually the root directory)."
                      ;; Regular file
                      ((or (= typeflag +tar-type-file+)
                           (= typeflag +tar-type-file-alt+))
-                      (unless first-entry-name
-                        (setf first-entry-name (tar-entry-name-from-header header)))
-                      (extract-tar-file tar header destination))
+                      (let ((path (tar-entry-path (tar-entry-name-from-header header)
+                                                  destination)))
+                        (unless first-entry-path
+                          (setf first-entry-path path))
+                        (extract-tar-file tar header path)))
                      ;; Directory
                      ((= typeflag +tar-type-directory+)
-                      (unless first-entry-name
-                        (setf first-entry-name (tar-entry-name-from-header header)))
-                      (extract-tar-directory header destination))
+                      (let ((path (or (tar-entry-path (tar-entry-name-from-header header)
+                                                      destination
+                                                      :directory t)
+                                      destination)))
+                        (unless first-entry-path
+                          (setf first-entry-path path))
+                        (ensure-directories-exist path)))
                      ;; PAX headers - skip data
                      ((or (= typeflag +tar-type-pax-global+)
                           (= typeflag +tar-type-pax-extended+))
@@ -133,4 +184,4 @@ Returns the path to the first extracted entry (usually the root directory)."
                      ;; Other types (symlinks, etc.) - skip
                      (t
                       (skip-tar-data tar size)))))))
-    (merge-pathnames (or first-entry-name "") destination)))
+    (or first-entry-path destination)))

@@ -15,6 +15,11 @@
                 #:parse-distinfo-stream
                 #:make-versioned-distinfo-url
                 #:make-versioned-distinfo-url-with-template)
+  (:import-from #:qlot/utils/archive
+                #:extract-tarball)
+  (:import-from #:qlot/errors
+                #:unsafe-archive-entry
+                #:unsafe-archive-entry-name)
   (:import-from #:qlot/utils
                 #:https-of
                 #:split-with)
@@ -27,6 +32,7 @@
   (:export #:releases.txt
            #:systems.txt
            #:get-distinfo-url
+           #:extract-source-tarball
            #:write-source-distinfo))
 (in-package #:qlot/utils/distify)
 
@@ -192,3 +198,13 @@ Quicklisp expects this for proper installation of releases."
                                            (source-version source)))
            additional-values)))
     (write-distinfo distinfo.txt distinfo-key-values)))
+
+(defun extract-source-tarball (source tarball destination)
+  "Extract TARBALL of SOURCE to DESTINATION.
+An error for a refused entry names SOURCE."
+  (handler-bind ((unsafe-archive-entry
+                   (lambda (e)
+                     (error 'unsafe-archive-entry
+                            :name (unsafe-archive-entry-name e)
+                            :source-name (source-project-name source)))))
+    (extract-tarball tarball destination)))
