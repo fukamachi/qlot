@@ -111,10 +111,28 @@
       `(setf *debugger-hook*
              (lambda (cl-user::c cl-user::parent)
                (declare (ignore cl-user::parent))
-               (princ cl-user::c *error-output*)
-               (fresh-line *error-output*)
-               ,@(and *debug*
-                      '((uiop:print-backtrace :condition cl-user::c)))
+               (write-string
+                (let ((cl-user::text
+                        (with-output-to-string (cl-user::out)
+                          (princ cl-user::c cl-user::out)
+                          (fresh-line cl-user::out)
+                          ,@(and *debug*
+                                 '((uiop:print-backtrace :stream cl-user::out
+                                                         :condition cl-user::c))))))
+                  (handler-case
+                      (progn
+                        ;; The error can come before Qlot is loaded, or without it
+                        (unless (uiop:find-symbol* '#:mask-credentials '#:qlot/credentials nil)
+                          (let ((*standard-output* (make-broadcast-stream))
+                                (*error-output* (make-broadcast-stream)))
+                            (load ,(merge-pathnames #P"src/credentials.lisp"
+                                                    *qlot-source-directory*))))
+                        (uiop:symbol-call '#:qlot/credentials '#:mask-credentials cl-user::text))
+                    ;; Not the text, which can have credentials
+                    (error ()
+                      (format nil "Error of type ~S~%" (type-of cl-user::c)))))
+                *error-output*)
+               (finish-output *error-output*)
                (uiop:quit -1))))))
 
 (defun build-command-args (forms &key systems source-registry)

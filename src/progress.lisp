@@ -30,9 +30,21 @@
 (defgeneric print-progress (object body stream))
 
 (defstruct (progress-line
-             (:constructor make-line (header)))
+             (:constructor %make-line (header)))
   (type :in-progress :type (or null (member :in-progress :done :aborted)))
-  (header "" :type string))
+  (header "" :type string)
+  (body "" :type string)
+  (masked-body "" :type string))
+
+(defun make-line (header)
+  (%make-line (mask-credentials header)))
+
+(defun mask-body (line body)
+  "Return BODY without the credentials in it. A redraw with the same body doesn't mask it again."
+  (unless (string= body (progress-line-body line))
+    (setf (progress-line-masked-body line) (mask-credentials body)
+          (progress-line-body line) body))
+  (progress-line-masked-body line))
 
 (defun progress-symbol (type)
   (ecase type
@@ -50,8 +62,8 @@
 (defmethod print-progress ((object progress-line) body stream)
   (format stream "~@[~A ~]~A  ~A~%"
           (progress-symbol (progress-line-type object))
-          (mask-credentials (progress-line-header object))
-          (color-text :gray (mask-credentials body))))
+          (progress-line-header object)
+          (color-text :gray (mask-body object body))))
 
 (defstruct (progress-manager (:constructor %make-progress-manager))
   (lines nil :type list)

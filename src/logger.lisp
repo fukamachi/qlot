@@ -14,6 +14,7 @@
            #:message
            #:warn-message
            #:debug-log
+           #:warn-masked
            #:print-condition-backtrace
            #:enable-linewrap
            #:without-linewrap))
@@ -35,6 +36,10 @@
 (defun format-text (format-control format-arguments)
   "Format a text to print, without the credentials in it."
   (mask-credentials (apply #'format nil format-control format-arguments)))
+
+(defun warn-masked (format-control &rest format-arguments)
+  "Signal a warning, without the credentials in its message."
+  (warn "~A" (format-text format-control format-arguments)))
 
 (defun print-condition-backtrace (condition &key (stream uiop:*stderr*))
   "Print a backtrace and CONDITION to STREAM, without the credentials in them."

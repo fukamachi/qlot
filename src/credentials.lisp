@@ -22,18 +22,31 @@
 
 ;;; Forms of a secret
 
+(defun char-octet-count (code)
+  (cond
+    ((< code #x80) 1)
+    ((< code #x800) 2)
+    ((< code #x10000) 3)
+    (t 4)))
+
+(defun char-octet (code count index)
+  "The octet at INDEX of the COUNT octets of the character CODE in UTF-8."
+  (let ((bits (ash code (* -6 (- count index 1)))))
+    (cond
+      ((= count 1) code)
+      ((= index 0) (logior (logand #xFF (ash #xF00 (- count))) bits))
+      (t (logior #x80 (logand #x3F bits))))))
+
 (defun char-octets (char)
   "The octets of CHAR in UTF-8."
-  (let ((code (char-code char)))
-    (flet ((tail (shift) (logior #x80 (ldb (byte 6 shift) code))))
-      (cond
-        ((< code #x80) (list code))
-        ((< code #x800) (list (logior #xC0 (ash code -6)) (tail 0)))
-        ((< code #x10000) (list (logior #xE0 (ash code -12)) (tail 6) (tail 0)))
-        (t (list (logior #xF0 (ash code -18)) (tail 12) (tail 6) (tail 0)))))))
+  (let* ((code (char-code char))
+         (count (char-octet-count code)))
+    (loop for i below count
+          collect (char-octet code count i))))
 
 (defun encoded-octet (text position)
   "The octet that a percent-encoded character at POSITION stands for, or NIL."
+  (declare (type simple-string text))
   (when (and (< (+ position 2) (length text))
              (char= (char text position) #\%))
     (let ((high (digit-char-p (char text (+ position 1)) 16))
@@ -76,42 +89,94 @@
                                for escaped = octets then (escape-octets escaped)
                                collect escaped)))))
 
-;;; Finding a secret
+;;; Finding a secret. This runs on every message, so it doesn't allocate, and a text without
+;;; a secret is read only once.
 
-(defun match-octets (octets text start)
-  "The end of OCTETS in TEXT at START, or NIL."
-  (labels ((match (octets i)
+(defun secrets-table (secrets)
+  "A vector of the forms of the strings SECRETS, as vectors of octets, by their first octet."
+  (let ((table (make-array 256 :initial-element '())))
+    (dolist (secret (remove-duplicates secrets :test #'string=) table)
+      (dolist (octets (secret-forms secret))
+        (when octets
+          (pushnew (coerce octets '(simple-array (unsigned-byte 8) (*)))
+                   (svref table (first octets))
+                   :test #'equalp))))))
+
+(defun percent-sign-encoded-p (octets position)
+  "Whether OCTETS have \"%25\" at POSITION."
+  (and (< (+ position 2) (length octets))
+       (= (aref octets position) 37)
+       (= (aref octets (+ position 1)) 50)
+       (= (aref octets (+ position 2)) 53)))
+
+(defun match-octets (octets text start &key decode)
+  "The end of OCTETS in TEXT at START, or NIL.
+Where \"%25\" in TEXT can be both the same in OCTETS and an encoded \"%\", it is the latter if
+DECODE is true. Without it, both are tried."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets)
+           (type simple-string text))
+  (loop with i of-type fixnum = start
+        with j of-type fixnum = 0
+        with ambiguous = nil
+        while (< j (length octets))
+        do (let* ((code (if (< i (length text)) (char-code (schar text i)) -1))
+                  (literal (and (< -1 code 128) (= code (aref octets j))))
+                  (encoded (and (= code 37) (eql (encoded-octet text i) (aref octets j)))))
+             (when (and literal encoded)
+               (if (percent-sign-encoded-p octets j)
+                   (setf ambiguous t
+                         encoded decode)
+                   (setf literal nil)))
              (cond
-               ((null octets) i)
-               ((<= (length text) i) nil)
+               (encoded
+                (incf i 3)
+                (incf j))
+               (literal
+                (incf i)
+                (incf j))
+               ((and (<= 128 code)
+                     (loop with count = (char-octet-count code)
+                           for k below count
+                           always (and (< (+ j k) (length octets))
+                                       (= (aref octets (+ j k)) (char-octet code count k)))))
+                (incf i)
+                (incf j (char-octet-count code)))
                (t
-                (let ((rest (if (< (char-code (char text i)) 128)
-                                (and (= (char-code (char text i)) (first octets))
-                                     (list (rest octets)))
-                                (let* ((expected (char-octets (char text i)))
-                                       (end (mismatch expected octets)))
-                                  (and (or (null end) (= end (length expected)))
-                                       (list (nthcdr (length expected) octets)))))))
-                  (or (and rest (match (first rest) (1+ i)))
-                      (and (eql (encoded-octet text i) (first octets))
-                           (match (rest octets) (+ i 3)))))))))
-    (match octets start)))
+                (return (and ambiguous
+                             (not decode)
+                             (match-octets octets text start :decode t))))))
+        finally (return i)))
+
+(defun octet-number (text start)
+  "Read the decimal number of an octet in TEXT at START. Return it and its end, or NIL."
+  (declare (type simple-string text)
+           (type fixnum start))
+  (loop with number of-type fixnum = 0
+        for i of-type fixnum from start below (min (length text) (+ start 4))
+        for digit = (digit-char-p (schar text i))
+        while digit
+        do (setf number (+ (* 10 number) digit))
+        finally (return (and (< start i) (< number 256) (values number i)))))
 
 (defun match-numbers (octets text start)
   "The end of OCTETS in TEXT at START, printed as a vector of numbers, or NIL.
 The printer can cut a vector off with \"...\" after some of the numbers."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets)
+           (type simple-string text))
   (loop with i = start
-        for (octet . more) on octets
-        for count from 0
-        for end = (or (position-if-not #'digit-char-p text :start i) (length text))
-        when (and (< 3 count) (eql i (search "..." text :start2 i :end2 (min (+ i 3) (length text)))))
-          return i
-        unless (and (< i end (+ i 4))
-                    (= octet (parse-integer text :start i :end end)))
-          return nil
-        when (null more)
-          return end
-        do (setf i (or (position-if-not #'blank-p text :start end) (length text)))))
+        with last = (1- (length octets))
+        for j from 0 to last
+        do (when (and (< 3 j)
+                      (<= (+ i 3) (length text))
+                      (string= "..." text :start2 i :end2 (+ i 3)))
+             (return i))
+           (multiple-value-bind (number end) (octet-number text i)
+             (cond
+               ((not (eql number (aref octets j)))
+                (return nil))
+               ((= j last)
+                (return end)))
+             (setf i (or (position-if-not #'blank-p text :start end) (length text))))))
 
 (defun standing-alone-p (text start end)
   "Whether the text from START to END isn't a part of a longer word."
@@ -121,25 +186,53 @@ The printer can cut a vector off with \"...\" after some of the numbers."
        (or (= end (length text))
            (not (alphanumericp (char text end))))))
 
-(defun mark-secret (octets text marks)
-  (let ((first (first octets))
-        ;; A short secret can be a part of an ordinary word
-        (short (< (length octets) 8)))
-    (when octets
-      (dotimes (i (length text))
-        (let ((char (char text i)))
-          (when (or (= (char-code char) first)
-                    (char= char #\%)
-                    (< 127 (char-code char)))
-            (let ((end (match-octets octets text i)))
-              (when (and end (or (not short) (standing-alone-p text i end)))
-                (fill marks 1 :start i :end end))))
-          (when (and (nthcdr 3 octets)
-                     (digit-char-p char)
-                     (or (= i 0) (not (digit-char-p (char text (1- i))))))
-            (let ((end (match-numbers octets text i)))
-              (when end
-                (fill marks 1 :start i :end end)))))))))
+(defun secret-end (table text start)
+  "The end of the longest secret of TABLE that begins in TEXT at START, or NIL."
+  (declare (type simple-vector table)
+           (type simple-string text)
+           (type fixnum start))
+  (let* ((char (schar text start))
+         (code (char-code char))
+         (longest nil))
+    (flet ((look (octet)
+             (dolist (octets (svref table octet))
+               (let ((end (match-octets octets text start)))
+                 (when (and end
+                            (or (null longest) (< longest end))
+                            ;; A short secret can be a part of an ordinary word
+                            (or (<= 8 (length octets))
+                                (standing-alone-p text start end)))
+                   (setf longest end))))))
+      (cond
+        ((<= 128 code)
+         (look (char-octet code (char-octet-count code) 0)))
+        (t
+         (look code)
+         (when (char= char #\%)
+           (let ((encoded (encoded-octet text start)))
+             (when (and encoded (/= encoded code))
+               (look encoded))))
+         (when (and (char<= #\0 char #\9)
+                    (or (= start 0)
+                        (not (digit-char-p (schar text (1- start))))))
+           (let ((number (octet-number text start)))
+             (when number
+               (dolist (octets (svref table number))
+                 (when (<= 4 (length octets))
+                   (let ((end (match-numbers octets text start)))
+                     (when (and end (or (null longest) (< longest end)))
+                       (setf longest end)))))))))))
+    longest))
+
+(defun secret-p (table text)
+  (loop for i from 0 below (length text)
+          thereis (secret-end table text i)))
+
+(defun mark-secrets (table text marks)
+  (dotimes (i (length text))
+    (let ((end (secret-end table text i)))
+      (when end
+        (fill marks 1 :start i :end end)))))
 
 ;;; Strings of the Lisp printer. The quotes of a string printed within another one have
 ;;; backslashes in front.
@@ -170,6 +263,16 @@ The printer can cut a vector off with \"...\" after some of the numbers."
              (incf i))))
 
 ;;; Credentials in a URL
+
+(defun url-separator (text start)
+  "The position of the first \"://\" in TEXT from START, or NIL."
+  (declare (type simple-string text)
+           (type fixnum start))
+  (loop for i of-type fixnum from start below (- (length text) 2)
+        when (and (char= (schar text i) #\:)
+                  (char= (schar text (+ i 1)) #\/)
+                  (char= (schar text (+ i 2)) #\/))
+          return i))
 
 (defun host-like-p (text start end)
   (and (< start end)
@@ -251,6 +354,16 @@ and the secrets in them."
       ((and at (< start at))
        (values at (list (subseq text start at)))))))
 
+(defun repeated-forms (secrets)
+  "The strings in which SECRETS can be repeated elsewhere in the text."
+  ;; A short one, such as "git", is rather a word
+  (loop for secret in secrets
+        for unescaped = (unescape secret)
+        when (<= 4 (length secret))
+          append (remove-duplicates
+                  (list secret unescaped (unescape unescaped))
+                  :test #'string=)))
+
 (defun mark-urls (text marks)
   "Mark the user and password of every URL in TEXT. Return the secrets in them."
   (flet ((scheme-start (separator)
@@ -258,9 +371,9 @@ and the secrets in them."
                                             (or (alphanumericp char) (find char "+-.")))
                                           text :end separator :from-end t)))
              (if before (1+ before) 0))))
-    (loop for separator = (search "://" text) then next
+    (loop for separator = (url-separator text 0) then next
           while separator
-          for next = (search "://" text :start2 (+ separator 3))
+          for next = (url-separator text (+ separator 3))
           append
              (let* ((start (+ separator 3))
                     (scheme (scheme-start separator))
@@ -275,15 +388,51 @@ and the secrets in them."
                (multiple-value-bind (end secrets) (url-userinfo text start limit)
                  (when end
                    (fill marks 1 :start start :end end))
-                 ;; A short one, such as "git", is rather a word
-                 (loop for secret in secrets
-                       for unescaped = (unescape secret)
-                       when (<= 4 (length secret))
-                         append (remove-duplicates
-                                 (list secret unescaped (unescape unescaped))
-                                 :test #'string=)))))))
+                 (repeated-forms secrets))))))
+
+(defun host-header-value (text start)
+  "Return the start and the end of the value if TEXT has a Host header with an @ at START.
+An HTTP client can take the user and password of a URL for a part of the host."
+  (declare (type simple-string text)
+           (type fixnum start))
+  (when (and (char-equal #\h (schar text start))
+             (<= (+ start 5) (length text))
+             (string-equal "host:" text :start2 start :end2 (+ start 5))
+             (or (= start 0)
+                 (not (alphanumericp (schar text (1- start))))))
+    (let* ((value (or (position-if-not (lambda (char) (member char '(#\Space #\Tab)))
+                                       text :start (+ start 5))
+                      (length text)))
+           (end (or (position-if (lambda (char) (or (blank-p char) (char= char #\")))
+                                 text :start value)
+                    (length text))))
+      (when (find #\@ text :start value :end end)
+        (values value end)))))
+
+(defun mark-host-headers (text marks)
+  "Mark the user and password in every Host header in TEXT. Return the secrets in them."
+  (loop for i from 0 below (length text)
+        append (multiple-value-bind (start limit) (host-header-value text i)
+                 (when start
+                   (multiple-value-bind (end secrets) (url-userinfo text start limit)
+                     (when end
+                       (fill marks 1 :start start :end end))
+                     (repeated-forms secrets))))))
 
 ;;; Headers and arguments
+
+(defun credential-name-end (text start)
+  "The end of the credential name in TEXT at START, or NIL."
+  (declare (type simple-string text)
+           (type fixnum start))
+  (let ((char (schar text start)))
+    (dolist (name *credential-names*)
+      (declare (type simple-string name))
+      (let ((end (+ start (length name))))
+        (when (and (char-equal char (char name 0))
+                   (<= end (length text))
+                   (string-equal name text :start2 start :end2 end))
+          (return end))))))
 
 (defun list-end (text start)
   "The position of the parenthesis that closes the list opened at START."
@@ -345,31 +494,41 @@ and the secrets in them."
 
 (defun header-secret (value)
   "The credential in the header VALUE, such as \"Basic Zm9v\", or NIL."
-  (destructuring-bind (scheme &optional (credential "") &rest rest)
-      (uiop:split-string value :separator '(#\Space #\" #\\ #\)))
-    (declare (ignore rest))
-    (and (member scheme '("basic" "bearer" "token") :test #'string-equal)
+  (let* ((words (uiop:split-string value :separator '(#\Space #\" #\\ #\))))
+         (scheme (first words))
+         (credential (second words)))
+    (and credential
+         (member scheme '("basic" "bearer" "token") :test #'string-equal)
          (<= 4 (length credential))
          credential)))
 
 (defun mark-credential-values (text marks)
   "Mark the value of every authorization header and basic-auth argument in TEXT. Return the
 secrets in them."
-  (loop for name in *credential-names*
-        append
-           (loop for start = (search name text :test #'char-equal)
-                   then (search name text :start2 end :test #'char-equal)
-                 while start
-                 for end = (+ start (length name))
-                 unless (and (< end (length text))
-                             (or (alphanumericp (char text end))
-                                 (find (char text end) "-_")))
-                   append
-                      (multiple-value-bind (value-start value-end) (credential-value text start end)
-                        (when value-start
-                          (fill marks 1 :start value-start :end value-end)
-                          (let ((secret (header-secret (subseq text value-start value-end))))
-                            (and secret (list secret))))))))
+  (loop with i = 0
+        while (< i (length text))
+        for end = (credential-name-end text i)
+        when (and end
+                  (not (and (< end (length text))
+                            (or (alphanumericp (char text end))
+                                (find (char text end) "-_")))))
+          append
+             (multiple-value-bind (value-start value-end) (credential-value text i end)
+               (when value-start
+                 (fill marks 1 :start value-start :end value-end)
+                 (let ((secret (header-secret (subseq text value-start value-end))))
+                   (and secret (list secret)))))
+        do (setf i (or end (1+ i)))))
+
+(defun credential-place-p (text)
+  "Whether TEXT has a URL or a Host header that can hold a user, or the name of a credential."
+  (or (let ((separator (url-separator text 0)))
+        (and separator
+             (find-if (lambda (char) (or (char= char #\@) (char= char #\:)))
+                      text :start (+ separator 3))))
+      (loop for i from 0 below (length text)
+              thereis (or (credential-name-end text i)
+                          (host-header-value text i)))))
 
 ;;; Known secrets
 
@@ -382,37 +541,56 @@ secrets in them."
       (colon (userinfo-secrets (subseq proxy start colon) (subseq proxy (1+ colon) end)))
       (end (list (subseq proxy start end))))))
 
+(defun variable-secrets (token &rest proxies)
+  (append (when token
+            (list token (format nil "x-access-token:~A" token)))
+          (loop for proxy in proxies
+                when proxy
+                  append (proxy-secrets proxy))))
+
+(defvar *known-secrets* nil
+  "A cons of the values of the environment variables and the table of the secrets in them.")
+
 (defun known-secrets ()
-  "The secrets in the environment variables that Qlot reads."
-  (let ((token (uiop:getenvp "GITHUB_TOKEN")))
-    (append (when token
-              (list token (format nil "x-access-token:~A" token)))
-            (loop for name in *proxy-variables*
-                  for proxy = (uiop:getenvp name)
-                  when proxy
-                    append (proxy-secrets proxy)))))
+  "The table of the secrets in the environment variables that Qlot reads."
+  (let ((known *known-secrets*)
+        (values (cons (uiop:getenvp "GITHUB_TOKEN")
+                      (mapcar #'uiop:getenvp *proxy-variables*))))
+    (unless (and known (equal values (car known)))
+      ;; Set at once, because other threads read it
+      (setf known (cons values (secrets-table (apply #'variable-secrets values)))
+            *known-secrets* known))
+    (cdr known)))
+
+(defun replace-marked (text marks)
+  (with-output-to-string (out)
+    (loop with start = 0
+          for masked = (position 1 marks :start start)
+          do (write-string text out :start start :end masked)
+          while masked
+          do (write-string *mask* out)
+             (setf start (or (position 0 marks :start masked) (length text))))))
 
 (defun mask-credentials (text)
-  "Return TEXT with *** in place of every credential: the user and password of a URL, the
-values of authorization headers and basic-auth arguments, and the secrets in the proxy and
+  "Return TEXT with *** in place of every credential: the user and password of a URL
+or a Host header, the values of authorization headers and basic-auth arguments, and the secrets in the proxy and
 GITHUB_TOKEN environment variables. A text without credentials is returned as it is.
 Give the whole text at once, because a credential in one place also tells where it is
 repeated in another form."
-  (let* ((text (coerce text 'simple-string))
-         (marks (make-array (length text) :element-type 'bit :initial-element 0))
-         (secrets (append (known-secrets)
-                          (mark-urls text marks)
-                          (mark-credential-values text marks))))
-    (dolist (octets (remove-duplicates (mapcan #'secret-forms
-                                               (remove-duplicates secrets :test #'string=))
-                                       :test #'equal))
-      (mark-secret octets text marks))
-    (if (find 1 marks)
-        (with-output-to-string (out)
-          (loop with start = 0
-                for masked = (position 1 marks :start start)
-                do (write-string text out :start start :end masked)
-                while masked
-                do (write-string *mask* out)
-                   (setf start (or (position 0 marks :start masked) (length text)))))
-        text)))
+  (let ((text (coerce text 'simple-string)))
+    (if (string= text "")
+        text
+        (let ((known (known-secrets)))
+          (if (or (credential-place-p text)
+                  (secret-p known text))
+              (let* ((marks (make-array (length text) :element-type 'bit :initial-element 0))
+                     (secrets (append (mark-urls text marks)
+                                      (mark-host-headers text marks)
+                                      (mark-credential-values text marks))))
+                (mark-secrets known text marks)
+                (when secrets
+                  (mark-secrets (secrets-table secrets) text marks))
+                (if (find 1 marks)
+                    (replace-marked text marks)
+                    text))
+              text)))))

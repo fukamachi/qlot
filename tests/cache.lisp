@@ -1536,3 +1536,84 @@ keeps an earlier definition from hiding a call ahead of its defun."
              (ok (equal given *cache-directory*))
              (ng (uiop:directory-exists-p other)))
         (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original ""))))))
+
+(defun cache-github-dist (root repos version &rest source-args)
+  "Cache VERSION of the GitHub project REPOS, with one system, and return its source."
+  (let* ((source (apply #'make-source :github repos source-args))
+         (name (qlot/source/base:source-project-name source))
+         (prefix (format nil "~A-~A" name version))
+         (dist-path (merge-pathnames (format nil "seed-~A/" prefix) root)))
+    ;; A branch is cached under the ref it was resolved to, as after an installation.
+    (setf (source-github-ref source) (subseq version (length "github-"))
+          (source-version source) version)
+    (write-test-lines (merge-pathnames "distinfo.txt" dist-path)
+                      (format nil "name: ~A" name)
+                      (format nil "version: ~A" version))
+    (write-test-lines (merge-pathnames "releases.txt" dist-path)
+                      "# project url size file-md5 content-sha1 prefix system-files"
+                      (format nil "~A http://example.invalid/~A.tgz 1 md5 sha1 ~A ~A.asd"
+                              name prefix prefix name))
+    (write-test-lines (merge-pathnames "systems.txt" dist-path)
+                      "# project system-file system-name dependencies"
+                      (format nil "~A ~A ~A" name name name))
+    (write-test-lines (merge-pathnames (format nil "software/~A/~A.asd" prefix name) dist-path)
+                      (format nil "(defsystem ~S) ; ~A" name version))
+    (save-to-cache source dist-path)
+    source))
+
+(defun locked-versions (lock)
+  (loop for (name . args) in (uiop:read-file-forms lock)
+        collect (cons name (getf args :version))))
+
+#-win32
+(deftest test-install-changed-github-ref-from-cache
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (old (cache-github-dist root "owner/mylib" "github-aaa1111" :ref "aaa1111"))
+           (other (cache-github-dist root "owner/other" "github-ccc3333" :branch "main"))
+           (qlfile (merge-pathnames "project/qlfile" root))
+           (lock (merge-pathnames "project/qlfile.lock" root))
+           (home (merge-pathnames "project/.qlot/" root)))
+      (cache-github-dist root "owner/mylib" "github-bbb2222" :ref "bbb2222")
+      (ensure-directories-exist lock)
+      (qlot/utils/qlot:dump-qlfile-lock lock (list quicklisp old other))
+      (call-with-offline-downloads
+       nil
+       (lambda ()
+         (flet ((install (ref)
+                  (write-test-lines qlfile
+                                    "dist quicklisp http://example.invalid/quicklisp.txt"
+                                    (format nil "github owner/mylib :ref ~A" ref)
+                                    "github owner/other :branch main")
+                  (handler-case
+                      (progn
+                        (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                                            :install-deps nil :concurrency 1)
+                        t)
+                    (error (e)
+                      (princ e)
+                      nil)))
+                (installed (name)
+                  (qlot/utils/ql:with-quicklisp-home home
+                    (uiop:symbol-call :ql-dist :version
+                                      (uiop:symbol-call :ql-dist :find-dist name))))
+                (system-file (name)
+                  (qlot/utils/ql:with-quicklisp-home home
+                    (uiop:read-file-string
+                     (uiop:symbol-call :ql-dist :installed-asdf-system-file
+                                       (uiop:symbol-call :ql-dist :find-system name))))))
+           (ok (install "aaa1111") "installs the locked ref")
+           ;; The same ref again, then the change, then a repeat and the way back.
+           (dolist (ref '("aaa1111" "bbb2222" "bbb2222" "aaa1111"))
+             (testing (format nil "Install ref ~A" ref)
+               (let ((version (format nil "github-~A" ref)))
+                 (ok (install ref))
+                 (ok (equal version (installed "mylib")))
+                 (ok (search version (system-file "mylib")))
+                 (ok (equal "github-ccc3333" (installed "other")))
+                 (ok (equal `(("quicklisp" . "2000-01-01")
+                              ("mylib" . ,version)
+                              ("other" . "github-ccc3333"))
+                            (locked-versions lock))))))))))))

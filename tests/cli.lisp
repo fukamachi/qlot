@@ -29,7 +29,8 @@
                 #:init-project)
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
-  (:import-from #:qlot/main))
+  (:import-from #:qlot/main)
+  (:import-from #:bordeaux-threads))
 (in-package #:qlot-tests/cli)
 
 (defun make-missing-lock-fixture (dir)
@@ -997,7 +998,9 @@
 
 (defun call-with-environment (bindings function)
   "Call FUNCTION with the environment variables BINDINGS, and without any other credential."
-  (let* ((names '("http_proxy" "HTTP_PROXY" "https_proxy" "HTTPS_PROXY" "GITHUB_TOKEN"))
+  (let* ((names (union '("http_proxy" "HTTP_PROXY" "https_proxy" "HTTPS_PROXY" "GITHUB_TOKEN")
+                       (mapcar #'car bindings)
+                       :test #'equal))
          (originals (mapcar #'uiop:getenv names)))
     (unwind-protect
          (progn
@@ -1090,18 +1093,28 @@
                     (ng (search secret output) (format nil "~S in ~A" secret output)))))))))
 
 (deftest error-log-keeps-text-without-credentials
-  (call-with-environment
-   '(("http_proxy" . "http://proxy.invalid:8080"))
-   (lambda ()
-     (dolist (text '("https://github.com/foo/bar" "https://example.com:8080/foo@v1"
-                     "https://example.com/?mail=a@example.com" "git@github.com:foo/bar"
-                     "http://proxy.invalid:8080" "https://[::1]:8080/a@b"
-                     "Failed on https://example.com: write to me@example.com"
-                     "The authorization failed." "&key basic-auth force-binary"
-                     "(:basic-auth nil)" "50% of \"C:\\dir\" a@b"))
-       (multiple-value-bind (output log) (run-failing-cli text text)
-         (ok (search (format nil "Unexpected error: ~A~%" text) output) text)
-         (ok (search (prin1-to-string text) log)))))))
+  ;; With CI set, the output is taken for a terminal and colored
+  (dolist (ci '(nil "true"))
+    (testing (if ci "in color" "without color")
+      (call-with-environment
+       `(("http_proxy" . "http://proxy.invalid:8080")
+         ("QLOT_NO_TERMINAL" . "1")
+         ("CI" . ,ci))
+       (lambda ()
+         (dolist (text '("https://github.com/foo/bar" "https://example.com:8080/foo@v1"
+                         "https://example.com/?mail=a@example.com" "git@github.com:foo/bar"
+                         "http://proxy.invalid:8080" "https://[::1]:8080/a@b"
+                         "Failed on https://example.com: write to me@example.com"
+                         "The authorization failed." "&key basic-auth force-binary"
+                         "(:basic-auth nil)" "50% of \"C:\\dir\" a@b"))
+           (multiple-value-bind (output log) (run-failing-cli text text)
+             (let ((message (format nil "Unexpected error: ~A" text)))
+               (ok (search (format nil "~A~%" (if ci
+                                                  (format nil "~C[31m~A~C[0m" #\Esc message #\Esc)
+                                                  message))
+                           output)
+                   text))
+             (ok (search (prin1-to-string text) log)))))))))
 
 (deftest error-log-is-private-and-new
   (multiple-value-bind (output log path) (run-failing-cli "Failed")
@@ -1180,3 +1193,75 @@
                                  "sh" (list "-c" "echo \"fatal: $1\" >&2; exit 1" "sh" url))))))
         (ok (search "example.invalid" output))
         (ng (search "s3cr3t-word" output) output)))))
+
+(defun cache-settings ()
+  (list (uiop:getenv "QLOT_CACHE_DIRECTORY")
+        (uiop:getenv "QLOT_NO_CACHE")
+        qlot/cache:*cache-directory*
+        qlot/cache:*cache-enabled*))
+
+(defun call-recording-cache (function &key fail)
+  "Call FUNCTION, which installs or updates from Lisp, with the installation replaced
+   by one that only looks at the cache settings. Return what a thread started by
+   it saw, or NIL when it was not reached."
+  (let ((install (fdefinition 'qlot/install:install-project))
+        (update (fdefinition 'qlot/install:update-project))
+        (*features* (remove :qlot.project *features*))
+        (seen nil))
+    (flet ((record (&rest args)
+             (declare (ignore args))
+             (setf seen (bt2:join-thread (bt2:make-thread #'cache-settings)))
+             (when fail
+               (error "installation failed"))))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'qlot/install:install-project) #'record
+                   (fdefinition 'qlot/install:update-project) #'record)
+             (if fail
+                 (ok (signals (funcall function)))
+                 (funcall function)))
+        (setf (fdefinition 'qlot/install:install-project) install
+              (fdefinition 'qlot/install:update-project) update)))
+    seen))
+
+(deftest cache-option-is-kept-to-the-call
+  (with-tmp-directory (tmp)
+    (let ((dir (merge-pathnames "given/" tmp))
+          (default (merge-pathnames "default/" tmp))
+          (user (uiop:native-namestring (merge-pathnames "user/" tmp)))
+          (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY"))
+          (original-no-cache (uiop:getenv "QLOT_NO_CACHE"))
+          ;; Set, not bound: a new thread does not see a binding.
+          (original-cache qlot/cache:*cache-directory*)
+          (original-enabled qlot/cache:*cache-enabled*))
+      (unwind-protect
+           (loop for (label env-directory env-no-cache enabled)
+                   in `(("unset" nil nil t)
+                        ("set by the user" ,user "1" t)
+                        ("set to empty strings" "" "" t)
+                        ("disabled in the image" nil nil nil))
+                 do (loop for (command function)
+                            in `(("install" ,(lambda () (qlot:install :cache dir)))
+                                 ("update" ,(lambda () (qlot:update "foo" :cache dir))))
+                          do (dolist (fail '(nil t))
+                               (testing (format nil "~A, ~A~:[~;, failing~]" command label fail)
+                                 (set-env "QLOT_CACHE_DIRECTORY" env-directory)
+                                 (set-env "QLOT_NO_CACHE" env-no-cache)
+                                 (setf qlot/cache:*cache-directory* default
+                                       qlot/cache:*cache-enabled* enabled)
+                                 (let ((before (cache-settings))
+                                       (seen (call-recording-cache function :fail fail)))
+                                   (ok (equal (first seen) (uiop:native-namestring dir)))
+                                   (ok (equal (uiop:native-namestring (third seen))
+                                              (uiop:native-namestring dir)))
+                                   (ok (equal (cache-settings) before))
+                                   (let ((next (call-recording-cache (lambda () (qlot:install)))))
+                                     (ok (equal (uiop:native-namestring (third next))
+                                                (if (uiop:emptyp env-directory)
+                                                    (uiop:native-namestring default)
+                                                    env-directory))))
+                                   (ok (equal (cache-settings) before)))))))
+        (set-env "QLOT_CACHE_DIRECTORY" original-directory)
+        (set-env "QLOT_NO_CACHE" original-no-cache)
+        (setf qlot/cache:*cache-directory* original-cache
+              qlot/cache:*cache-enabled* original-enabled)))))
