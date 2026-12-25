@@ -474,8 +474,9 @@
                  '(:installed t :default nil :custom t))))))
 
 (defun default-cache-checked-by (command &key unwritable)
-  "Run `qlot COMMAND' with no cache variable set and a default cache directory in an
-   old format, and return what the command did to that cache."
+  "Run `qlot COMMAND' with no cache variable set and a default cache directory whose
+   VERSION is not Qlot's (Qlot's own when UNWRITABLE), and return what the command did
+   to that cache."
   (with-tmp-directory (tmp)
     (install-empty-quicklisp-dist tmp)
     (let ((foo (make-git-project tmp "foo"))
@@ -488,7 +489,7 @@
           (format out "git foo ~A~%git bar ~A~%" foo (make-git-project tmp "bar"))))
       (with-open-file (out (ensure-directories-exist (merge-pathnames "VERSION" cache))
                            :direction :output)
-        (write-string "0" out))
+        (write-string (if unwritable "1" "0") out))
       (ensure-directories-exist (merge-pathnames "metadata/old/" cache))
       (when unwritable
         (uiop:run-program (list "chmod" "a-w" (uiop:native-namestring cache))))
@@ -516,7 +517,9 @@
                    :old (not (null (uiop:directory-exists-p
                                     (merge-pathnames "metadata/old/" cache))))
                    :not-writable (not (null (find "is not writable" warnings
-                                                  :test #'search)))))
+                                                  :test #'search)))
+                   :not-ours (not (null (find "was not written by Qlot" warnings
+                                              :test #'search)))))
         (when unwritable
           (uiop:run-program (list "chmod" "u+w" (uiop:native-namestring cache))))
         (set-env "QLOT_NO_CACHE" original-no-cache)
@@ -525,12 +528,12 @@
 #-win32
 (deftest installing-commands-check-the-default-cache
   (dolist (command '("install" "update" "add" "remove"))
-    (testing (format nil "qlot ~A, an old format" command)
+    (testing (format nil "qlot ~A, a VERSION which is not Qlot's" command)
       (ok (equal (default-cache-checked-by command)
-                 '(:installed t :version "1" :old nil :not-writable nil))))
+                 '(:installed t :version "0" :old t :not-writable nil :not-ours t))))
     (testing (format nil "qlot ~A, not writable" command)
       (ok (equal (default-cache-checked-by command :unwritable t)
-                 '(:installed t :version "0" :old t :not-writable t))))))
+                 '(:installed t :version "1" :old t :not-writable t :not-ours nil))))))
 
 (defun run-cli (directory &rest argv)
   "Run `qlot ARGV...' in DIRECTORY without ending this process. Return the exit

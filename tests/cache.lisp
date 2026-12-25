@@ -1160,57 +1160,78 @@
          (uiop:read-file-string file))))
 
 (defun initialize-cache-at (root)
-  "Initialize the cache at ROOT the way --cache does, and return *CACHE-ENABLED*."
+  "Initialize the cache at ROOT the way --cache does. Return *CACHE-ENABLED* and the
+warnings."
   (let ((original (uiop:getenv "QLOT_CACHE_DIRECTORY"))
         (no-cache (uiop:getenv "QLOT_NO_CACHE"))
         (*cache-directory* *cache-directory*)
-        (*cache-enabled* t))
+        (*cache-enabled* t)
+        (warnings '()))
     (unwind-protect
          (progn
            (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (uiop:native-namestring root)
                  (uiop:getenv "QLOT_NO_CACHE") "")
-           (handler-bind ((warning #'muffle-warning))
+           (handler-bind ((warning (lambda (condition)
+                                     (push (princ-to-string condition) warnings)
+                                     (muffle-warning condition))))
              (initialize-cache))
-           *cache-enabled*)
+           (values *cache-enabled* warnings))
       (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original "")
             (uiop:getenv "QLOT_NO_CACHE") (or no-cache "")))))
 
 (deftest test-initialize-cache-keeps-foreign-directory
-  (dolist (version (list (format nil "1.8.8~%") (format nil "2~%") "release-2"))
+  (dolist (version (list (format nil "1.8.8~%") (format nil "2~%") "release-2"
+                         "0" "2" "10" "01"))
     (with-tmp-directory (tmp)
       (let ((root (uiop:ensure-directory-pathname tmp))
             (files `(("VERSION" . ,version)
                      ("notes.txt" . "notes")
                      ("write-test" . "mine")
                      ("sources/main.c" . "c")
-                     ("metadata/index.staging/a.txt" . "a"))))
+                     ("metadata/index.staging/a.txt" . "a")
+                     ("releases/dist/a/md5/a/a.asd" . "x"))))
         (loop for (name . content) in files
               do (write-test-file root name content))
-        (ng (initialize-cache-at root)
-            (format nil "the cache is disabled for VERSION ~S" version))
+        (multiple-value-bind (enabled warnings)
+            (initialize-cache-at root)
+          (ng enabled (format nil "the cache is disabled for VERSION ~S" version))
+          (ok (find (uiop:native-namestring root) warnings :test #'search)
+              (format nil "the warning names the directory for VERSION ~S" version)))
         (loop for (name . content) in files
               do (ok (equal content (test-file-content root name))
                      (format nil "~A is kept for VERSION ~S" name version)))))))
 
-(deftest test-initialize-cache-clears-old-format-cache
+;; Bytes which aren't UTF-8 are not Qlot's either.
+(deftest test-initialize-cache-keeps-directory-with-binary-version
   (with-tmp-directory (tmp)
-    (let ((root (uiop:ensure-directory-pathname tmp))
-          (entries '("metadata/ql/a/distinfo.txt"
-                     "sources/ql/a/a.asd"
-                     "releases/dist/a/md5/a/a.asd")))
-      (write-test-file root "VERSION" "0")
+    (let* ((root (uiop:ensure-directory-pathname tmp))
+           (bytes #(255 254 0 128))
+           (file (merge-pathnames "VERSION" root)))
+      (with-open-file (stream file :direction :output :element-type '(unsigned-byte 8))
+        (write-sequence bytes stream))
+      (ng (initialize-cache-at root))
+      (with-open-file (stream file :element-type '(unsigned-byte 8))
+        (let ((content (make-array (file-length stream) :element-type '(unsigned-byte 8))))
+          (read-sequence content stream)
+          (ok (equalp bytes content)))))))
+
+(deftest test-clear-cache-keeps-other-files
+  (with-tmp-directory (tmp)
+    (let* ((root (uiop:ensure-directory-pathname tmp))
+           (*cache-directory* root)
+           (entries '("metadata/ql/a/distinfo.txt"
+                      "sources/ql/a/a.asd"
+                      "releases/dist/a/md5/a/a.asd")))
       (write-test-file root "notes.txt" "notes")
       (dolist (entry entries)
         (write-test-file root entry "x"))
-      (ok (initialize-cache-at root))
+      (qlot/cache:clear-cache)
       (dolist (entry entries)
         (ng (test-file-content root entry)))
-      (ok (equal "notes" (test-file-content root "notes.txt")))
-      (ok (equal "1" (test-file-content root "VERSION")))
-      (ok (initialize-cache-at root) "a second run uses the cleared cache"))))
+      (ok (equal "notes" (test-file-content root "notes.txt"))))))
 
 #-win32
-(deftest test-initialize-cache-removes-only-symlinked-cache-directory
+(deftest test-clear-cache-removes-only-symlinked-cache-directory
   (dolist (name '("sources" "metadata" "releases"))
     (testing name
       (with-tmp-directory (tmp)
@@ -1218,13 +1239,13 @@
                (root (merge-pathnames "cache/" tmp))
                (target (merge-pathnames "target/" tmp))
                (link (merge-pathnames name root)))
-          (write-test-file root "VERSION" "0")
           (write-test-file target "a/b/keep.txt" "keep")
+          (ensure-directories-exist root)
           (make-symlink target link)
-          (ok (initialize-cache-at root))
+          (let ((*cache-directory* root))
+            (qlot/cache:clear-cache))
           (ng (qlot/cache:symlink-p link) "the link is removed")
-          (ok (equal "keep" (test-file-content target "a/b/keep.txt")))
-          (ok (equal "1" (test-file-content root "VERSION"))))))))
+          (ok (equal "keep" (test-file-content target "a/b/keep.txt"))))))))
 
 
 #+(and sbcl (not win32))

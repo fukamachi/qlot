@@ -96,10 +96,13 @@
       (setf *cache-directory* (uiop:ensure-directory-pathname directory))))
   (when (uiop:getenvp "QLOT_NO_CACHE")
     (setf *cache-enabled* nil))
+  ;; The version is checked first, as the writability check writes in the directory.
+  (when *cache-enabled*
+    (check-cache-version))
   (when *cache-enabled*
     (ensure-cache-writable))
   (when *cache-enabled*
-    (check-cache-version))
+    (write-cache-version))
   (when *cache-enabled*
     (cleanup-orphaned-staging)))
 
@@ -118,35 +121,33 @@
       (setf *cache-enabled* nil)
       nil)))
 
-(defun write-cache-version ()
+(defun read-cache-version ()
   (let ((version-file (cache-version-file)))
-    (ensure-directories-exist version-file)
-    (with-open-file (stream version-file
-                            :direction :output
-                            :if-exists :supersede
-                            :if-does-not-exist :create)
-      (write *cache-format-version* :stream stream :base 10 :radix nil))))
+    (if (uiop:file-exists-p version-file)
+        ;; Latin-1 reads any bytes, so that another's binary file is not an error.
+        (string-trim '(#\Space #\Tab #\Return #\Newline)
+                     (uiop:read-file-string version-file :external-format :latin-1))
+        "")))
+
+(defun write-cache-version ()
+  "Write VERSION, unless the cache directory already has one."
+  (when (string= (read-cache-version) "")
+    (let ((version-file (cache-version-file)))
+      (ensure-directories-exist version-file)
+      (with-open-file (stream version-file
+                              :direction :output
+                              :if-exists :supersede
+                              :if-does-not-exist :create)
+        (write *cache-format-version* :stream stream :base 10 :radix nil)))))
 
 (defun check-cache-version ()
-  (let* ((version-file (cache-version-file))
-         (content (if (uiop:file-exists-p version-file)
-                      (uiop:read-file-string version-file)
-                      ""))
-         (version (string-trim '(#\Space #\Tab #\Return #\Newline) content)))
-    (cond
-      ((string= version "")
-       (write-cache-version))
-      ((string= version (princ-to-string *cache-format-version*)))
-      ;; Qlot writes only digits, without a newline.
-      ((every #'digit-char-p content)
-       (warn "Cache version mismatch (~A vs ~A). Clearing cache."
-             content *cache-format-version*)
-       (clear-cache)
-       (write-cache-version))
-      (t
-       (warn "~A was not written by Qlot. Disabling cache."
-             (uiop:native-namestring version-file))
-       (setf *cache-enabled* nil)))))
+  "Disable the cache when VERSION in the cache directory is not Qlot's."
+  (let ((version (read-cache-version)))
+    (unless (or (string= version "")
+                (string= version (princ-to-string *cache-format-version*)))
+      (warn "~A was not written by Qlot, as its VERSION tells. Disabling cache."
+            (uiop:native-namestring *cache-directory*))
+      (setf *cache-enabled* nil))))
 
 (defun clear-cache ()
   "Delete what Qlot caches. Other files in the cache directory are kept."
