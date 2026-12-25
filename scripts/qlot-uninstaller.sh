@@ -27,11 +27,11 @@ SOURCE_ENTRIES='.bundle-libs .dockerignore .gitattributes .github .gitignore .ma
   Dockerfile LICENSE.txt Makefile README.markdown bin local-init qlfile qlfile.lock
   qlot-tests.asd qlot.asd quicklisp-client roswell scripts src tests'
 
-# This file is in a source tree while its entries are replaced or removed, so that the tree is
-# still known when that is interrupted
+# The scripts write this file in a source tree before they change its entries. After an
+# interrupted run, it still identifies the tree.
 MARKER=.qlot-incomplete
 
-# A Git repository is not of the installer, even if it is one of Qlot
+# The installer never makes a Git repository. A clone of Qlot is not its tree.
 is_source_tree() {
   [ ! -e "$1/.git" ] || return 1
   [ ! -f "$1/$MARKER" ] || return 0
@@ -44,8 +44,8 @@ is_qlot_command() {
   [ -L "$1" ] || grep -q '^exec [^"].*/scripts/run\.sh "\$@"$' "$1" 2>/dev/null
 }
 
-# Remove what an interrupted installation left in the directory $1: the archive, and the
-# directories extracted from it unless they hold a file that is not in the archive.
+# Remove the archive that an interrupted installation left in the directory $1.
+# Remove its extracted directories too. Keep one that has a file from elsewhere.
 remove_leftovers() {
   [ ! -L "$1" ] || return 0
   for left in "$1"/qlot* "$1"/extract.??????; do
@@ -111,7 +111,7 @@ for bin in "$QLOT_BIN_DIR/qlot" "$QLOT_HOME/bin/qlot"; do
 done
 
 # If QLOT_HOME is a symlink, just remove the link
-# Otherwise, delete what Qlot installed, and the directory if nothing else is in it
+# Otherwise, remove what Qlot installed. Remove the directory if it is then empty.
 if [ -L "$QLOT_HOME" ]; then
   rm "$QLOT_HOME"
 elif [ -d "$QLOT_HOME" ]; then

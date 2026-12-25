@@ -30,11 +30,11 @@ SOURCE_ENTRIES='.bundle-libs .dockerignore .gitattributes .github .gitignore .ma
   Dockerfile LICENSE.txt Makefile README.markdown bin local-init qlfile qlfile.lock
   qlot-tests.asd qlot.asd quicklisp-client roswell scripts src tests'
 
-# This file is in a source tree while its entries are replaced or removed, so that the tree is
-# still known when that is interrupted
+# The scripts write this file in a source tree before they change its entries. After an
+# interrupted run, it still identifies the tree.
 MARKER=.qlot-incomplete
 
-# A Git repository is not of the installer, even if it is one of Qlot
+# The installer never makes a Git repository. A clone of Qlot is not its tree.
 is_source_tree() {
   [ ! -e "$1/.git" ] || return 1
   [ ! -f "$1/$MARKER" ] || return 0
@@ -47,8 +47,8 @@ is_qlot_command() {
   [ -L "$1" ] || grep -q '^exec [^"].*/scripts/run\.sh "\$@"$' "$1" 2>/dev/null
 }
 
-# Remove what an interrupted installation left in the directory $1: the archive, and the
-# directories extracted from it unless they hold a file that is not in the archive.
+# Remove the archive that an interrupted installation left in the directory $1.
+# Remove its extracted directories too. Keep one that has a file from elsewhere.
 remove_leftovers() {
   [ ! -L "$1" ] || return 0
   for left in "$1"/qlot* "$1"/extract.??????; do
@@ -143,7 +143,7 @@ qlot_version() {
 check_requirement "curl" "wget"
 check_requirement "tar"
 
-# Stop unless QLOT_SOURCE_DIR may be replaced
+# Stop if the installer must not replace QLOT_SOURCE_DIR
 check_source_dir() {
   if [ ! -L "$QLOT_SOURCE_DIR" ] && [ -d "$QLOT_SOURCE_DIR" ] &&
      ! is_source_tree "$QLOT_SOURCE_DIR" && [ -n "$(ls -A "$QLOT_SOURCE_DIR")" ]; then
@@ -152,7 +152,7 @@ check_source_dir() {
   fi
 }
 
-# Before anything is changed
+# Check this before the first change
 check_source_dir
 if [ "$(id -u)" -ne 0 ]; then
   case "$QLOT_HOME/" in

@@ -7,7 +7,7 @@
 #
 # Every case runs in a throwaway HOME with a clean environment. `id -u` is always a stub, so that
 # the result is the same for any user. Never run the uninstaller as uid 0, not even a faked one:
-# it removes a file under /usr/local whatever QLOT_BASE is. uninstall_root runs a copy without that path.
+# it removes a file under /usr/local for any QLOT_BASE. uninstall_root runs a copy without that path.
 
 # The cases are called by name.
 # shellcheck disable=SC2317,SC2329
@@ -157,7 +157,7 @@ check_own_files() {
   done
 }
 
-# What an installer of 1.8.0 to 1.8.8 leaves when it is killed while extracting
+# The files of an installer 1.8.0 to 1.8.8 that stopped during extraction
 make_interrupted_tmp() {
   mkdir -p "$1/qlot-1.8.7/scripts" "$1/extract.Ab12Cd/qlot/src"
   (
