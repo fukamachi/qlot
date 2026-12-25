@@ -7,7 +7,7 @@
 #
 # Every case runs in a throwaway HOME with a clean environment. `id -u` is always a stub, so that
 # the result is the same for any user. Never run the uninstaller as uid 0, not even a faked one:
-# it removes a file under /usr/local whatever QLOT_BASE is.
+# it removes a file under /usr/local whatever QLOT_BASE is. uninstall_root runs a copy without that path.
 
 # The cases are called by name.
 # shellcheck disable=SC2317,SC2329
@@ -33,15 +33,22 @@ STUB
   chmod +x "$STUBS/id"
 }
 
-# An archive with a file "version" that holds $1, and the installer that downloads it
+# The files that tell a Qlot source tree
+make_source_tree() {
+  mkdir -p "$1/scripts" "$1/bin" "$1/src"
+  echo '(defsystem "qlot"' > "$1/qlot.asd"
+  touch "$1/scripts/qlot-installer.sh" "$1/.gitignore"
+}
+
+# An archive with a file "src/version" that holds $1, and the installer that downloads it
 make_release() {
   release="$WORK/release-$1"
-  mkdir -p "$release/qlot/scripts" "$release/qlot/bin"
-  echo "$1" > "$release/qlot/version"
+  make_source_tree "$release/qlot"
+  echo "$1" > "$release/qlot/src/version"
   echo "qlot $1" > "$release/qlot/bin/qlot"
   cat > "$release/qlot/scripts/setup.sh" <<'STUB'
 #!/bin/sh
-touch setup-done
+touch src/setup-done
 STUB
   cat > "$release/qlot/scripts/install.sh" <<'STUB'
 #!/bin/sh
@@ -86,6 +93,10 @@ install_as() {
 install_user() { install_as 1000 "$@"; }
 install_root() { install_as 0 "$@" QLOT_BASE="$dir/base"; }
 uninstall_user() { run 1000 "$@" sh "$ROOT/scripts/qlot-uninstaller.sh"; }
+uninstall_root() {
+  sed "s|/usr/local|$dir/base|g" "$ROOT/scripts/qlot-uninstaller.sh" > "$dir/uninstaller.sh"
+  run 0 "$@" sh "$dir/uninstaller.sh"
+}
 
 #
 # Checks
@@ -98,8 +109,8 @@ fail() {
 check_installed() {
   [ ! -L "$1" ] || fail "$1 is a link"
   [ -d "$1" ] || fail "$1 is not a directory"
-  [ "$(cat "$1/version")" = "$2" ] || fail "$1 does not hold version $2"
-  [ -f "$1/setup-done" ] || fail "$1 is not set up"
+  [ "$(cat "$1/src/version")" = "$2" ] || fail "$1 does not hold version $2"
+  [ -f "$1/src/setup-done" ] || fail "$1 is not set up"
 }
 
 check_checkout() {
@@ -117,6 +128,48 @@ check_gone() {
   if [ -e "$1" ] || [ -L "$1" ]; then
     fail "$1 is left"
   fi
+}
+
+# Everything under the given directories: names, links and contents
+snapshot() {
+  find "$@" -exec ls -ld {} + | awk '{ $2 = $5 = $6 = $7 = $8 = ""; print }' | sort
+  find "$@" -type f -exec cksum {} + | sort
+}
+
+check_unchanged() {
+  snapshot "$1" > "$dir/after"
+  diff "$dir/before" "$dir/after" || fail "$1 is changed"
+}
+
+# Files of the user in QLOT_HOME, some with names close to those of Qlot
+make_own_files() {
+  mkdir -p "$1/tmp/qlot-notes" "$1/tmp/extract.abcdef" "$1/logs" "$1/bin" "$1/my dir"
+  for file in notes .hidden "my dir/a b" tmp/notes tmp/.hidden tmp/qlot-notes/a \
+    tmp/extract.abcdef/a logs/install-notes.log logs/other bin/other; do
+    echo "own $file" > "$1/$file"
+  done
+}
+
+check_own_files() {
+  for file in notes .hidden "my dir/a b" tmp/notes tmp/.hidden tmp/qlot-notes/a \
+    tmp/extract.abcdef/a logs/install-notes.log logs/other bin/other; do
+    [ "$(cat "$1/$file")" = "own $file" ] || fail "$1/$file is changed"
+  done
+}
+
+# What an installer of 1.8.0 to 1.8.8 leaves when it is killed while extracting
+make_interrupted_tmp() {
+  mkdir -p "$1/qlot-1.8.7/scripts" "$1/extract.Ab12Cd/qlot/src"
+  (
+    cd "$dir"
+    make_source_tree qlot-1.8.7
+    make_source_tree qlot
+    echo v0 > qlot/src/version
+    tar czf "$1/qlot.tar.gz" qlot-1.8.7 qlot
+    rm -r qlot-1.8.7 qlot
+  )
+  touch "$1/qlot-1.8.7/scripts/qlot-installer.sh"
+  echo v > "$1/extract.Ab12Cd/qlot/src/version"
 }
 
 check_no_temporary_files() {
@@ -148,7 +201,7 @@ case_second_installation() {
 }
 
 case_plain_directory() {
-  mkdir -p "$home/.qlot/qlot"
+  make_source_tree "$home/.qlot/qlot"
   touch "$home/.qlot/qlot/old"
   install_user v1
   check_installed "$home/.qlot/qlot" v1
@@ -286,11 +339,199 @@ case_root_checkout_in_tmpdir() {
   check_no_temporary_files
 }
 
+case_own_files() {
+  make_own_files "$home/.qlot"
+  install_user v1
+  check_installed "$home/.qlot/qlot" v1
+  check_own_files "$home/.qlot"
+  install_user v2
+  check_installed "$home/.qlot/qlot" v2
+  check_own_files "$home/.qlot"
+  [ "$(find "$home/.qlot/tmp" -type f | wc -l)" -eq 4 ] || fail "the installer left files in tmp"
+
+  uninstall_user
+  check_own_files "$home/.qlot"
+  grep -Fq -- "$home/.qlot/notes" "$dir/out" || fail "the output does not say what is left"
+  [ "$(find "$home/.qlot" -type f | wc -l)" -eq 10 ] || fail "files of Qlot are left"
+  check_gone "$home/.qlot/qlot"
+  check_gone "$home/.qlot/bin/qlot"
+}
+
+# check_refused [NAME=VALUE...]: the installer stops and changes nothing under $home and $dir/own
+check_refused() {
+  mkdir -p "$dir/own"
+  snapshot "$home" "$dir/own" "$tmp" > "$dir/before"
+  if install_user v1 "$@"; then
+    fail "the installer succeeded"
+  fi
+  snapshot "$home" "$dir/own" "$tmp" > "$dir/after"
+  diff "$dir/before" "$dir/after" || fail "the installer changed something"
+}
+
+case_refuse_other_directory() {
+  make_checkout "$dir/own/checkout"
+  check_refused QLOT_SOURCE_DIR="$dir/own/checkout"
+  check_refused QLOT_SOURCE_DIR="$dir/own/checkout//"
+  mkdir "$dir/own/hidden"
+  touch "$dir/own/hidden/.file"
+  check_refused QLOT_SOURCE_DIR="$dir/own/hidden"
+  # One file with the name of a Qlot file does not make a source tree
+  echo '(defsystem "qlot"' > "$dir/own/hidden/qlot.asd"
+  check_refused QLOT_SOURCE_DIR="$dir/own/hidden"
+  make_checkout "$home/.qlot/qlot"
+  check_refused
+}
+
+# Nothing Qlot installed is a Git repository
+case_refuse_git_checkout() {
+  make_source_tree "$home/.qlot/qlot"
+  mkdir "$home/.qlot/qlot/.git"
+  check_refused
+  uninstall_user
+  [ -d "$home/.qlot/qlot/.git" ] || fail "the checkout is removed"
+}
+
+# The installer works in QLOT_HOME while it replaces QLOT_SOURCE_DIR
+case_refuse_source_over_home() {
+  make_source_tree "$dir/own/tree"
+  echo own > "$dir/own/tree/notes"
+  check_refused QLOT_HOME="$dir/own/tree" QLOT_SOURCE_DIR="$dir/own/tree"
+  check_refused QLOT_HOME="$dir/own/tree/home" QLOT_SOURCE_DIR="$dir/own/tree"
+}
+
+case_refuse_own_command() {
+  mkdir "$dir/own"
+  echo "own script" > "$dir/own/qlot"
+  check_refused QLOT_BIN_DIR="$dir/own"
+}
+
+case_source_dir() {
+  mkdir "$dir/empty"
+  install_user v1 QLOT_SOURCE_DIR="$dir/empty"
+  check_installed "$dir/empty" v1
+  install_user v2 QLOT_SOURCE_DIR="$dir/empty"
+  check_installed "$dir/empty" v2
+  install_user v1 QLOT_SOURCE_DIR="$dir/new"
+  check_installed "$dir/new" v1
+}
+
+case_interrupted_installation() {
+  mkdir -p "$home/.qlot/tmp"
+  make_interrupted_tmp "$home/.qlot/tmp"
+  install_user v1
+  check_installed "$home/.qlot/qlot" v1
+  check_gone "$home/.qlot/tmp"
+
+  mkdir "$home/.qlot/tmp"
+  make_interrupted_tmp "$home/.qlot/tmp"
+  uninstall_user
+  check_gone "$home/.qlot"
+}
+
+# Killed at the first or the second entry that it moves into the source tree
+case_interrupted_replacement() {
+  mkdir "$dir/stubs"
+  cat > "$dir/stubs/mv" <<'STUB'
+#!/bin/sh
+echo >> "$TMPDIR/moves"
+[ "$(wc -l < "$TMPDIR/moves")" -lt "$KILL_AT" ] || kill -9 "$PPID"
+exec /bin/mv "$@"
+STUB
+  chmod +x "$dir/stubs/mv"
+  for uid in 1000 0; do
+    source_dir="$home/.qlot/qlot"
+    [ "$uid" -ne 0 ] || source_dir="$dir/base/lib/qlot"
+    for kill_at in 1 2 1 2; do
+      rm -f "$tmp/moves"
+      if install_as "$uid" v1 QLOT_BASE="$dir/base" KILL_AT="$kill_at" PATH="$dir/stubs:$STUBS:/usr/bin:/bin"; then
+        fail "the installer was not killed"
+      fi
+      install_as "$uid" v2 QLOT_BASE="$dir/base"
+      check_installed "$source_dir" v2
+      [ "$(find "$source_dir" -maxdepth 1 -name '.qlot-*' | wc -l)" -eq 0 ] || fail "a marker is left"
+    done
+  done
+}
+
+case_interrupted_download() {
+  mkdir -p "$home/.qlot/tmp"
+  echo broken > "$home/.qlot/tmp/qlot.tar.gz"
+  uninstall_user
+  check_gone "$home/.qlot"
+}
+
+case_root_own_files() {
+  install_root v1
+  echo own > "$dir/base/lib/qlot/notes"
+  install_root v2
+  check_installed "$dir/base/lib/qlot" v2
+  [ "$(cat "$dir/base/lib/qlot/notes")" = own ] || fail "notes is changed"
+  uninstall_root
+  [ "$(find "$dir/base/lib/qlot" | wc -l)" -eq 2 ] || fail "other files than notes are left"
+  [ "$(cat "$dir/base/lib/qlot/notes")" = own ] || fail "notes is changed"
+}
+
+case_root_refuse_other_directory() {
+  make_checkout "$dir/base/lib/qlot"
+  snapshot "$dir/base" > "$dir/before"
+  if install_root v1; then
+    fail "the installer succeeded"
+  fi
+  check_unchanged "$dir/base"
+  check_no_temporary_files
+  uninstall_root
+  check_unchanged "$dir/base"
+}
+
+# The scripts list the entries of a source tree. A new one must be added there.
+case_source_entries() {
+  for script in qlot-installer.sh qlot-uninstaller.sh; do
+    entries=$(sed -n "/^SOURCE_ENTRIES='/,/'\$/p" "$ROOT/scripts/$script" | tr "'\n" '  ')
+    for entry in $(git -c safe.directory="$ROOT" -C "$ROOT" ls-tree --name-only HEAD); do
+      case "$entries" in
+        *" $entry "*) ;;
+        *) fail "$script does not list $entry" ;;
+      esac
+    done
+  done
+}
+
 #
 # Cases: uninstallation
 
 case_uninstall() {
   install_user v1
+  uninstall_user
+  check_gone "$home/.qlot"
+}
+
+case_uninstall_root() {
+  install_root v1
+  uninstall_root
+  check_gone "$dir/base/lib/qlot"
+  check_gone "$dir/base/bin/qlot"
+}
+
+case_uninstall_other_directory() {
+  make_checkout "$dir/other"
+  make_checkout "$dir/other/qlot"
+  mkdir -p "$home/.local/share/common-lisp/systems"
+  echo own > "$home/.local/share/common-lisp/systems/qlot.asd"
+  snapshot "$dir/other" "$home" > "$dir/before"
+  uninstall_user QLOT_HOME="$dir/other"
+  snapshot "$dir/other" "$home" > "$dir/after"
+  diff "$dir/before" "$dir/after" || fail "the uninstaller changed something"
+}
+
+# Up to 1.7.2 the command was a script
+case_uninstall_script_command() {
+  install_user v1
+  rm "$home/.qlot/bin/qlot"
+  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$home/.qlot/qlot" > "$home/.qlot/bin/qlot"
+  install_user v2
+  [ -L "$home/.qlot/bin/qlot" ] || fail "the command is not replaced"
+  rm "$home/.qlot/bin/qlot"
+  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$home/.qlot/qlot" > "$home/.qlot/bin/qlot"
   uninstall_user
   check_gone "$home/.qlot"
 }
@@ -383,7 +624,12 @@ case "${1:-stub}" in
     for name in make_installer clean second_installation plain_directory link_to_directory \
       link_with_trailing_slashes link_to_nothing plain_file leftover_in_tmp bad_archive \
       xdg_data_home qlot_home_is_link dot_qlot_is_link root root_link_to_directory \
-      root_link_to_nothing root_plain_file root_checkout_in_tmpdir uninstall \
+      root_link_to_nothing root_plain_file root_checkout_in_tmpdir \
+      own_files refuse_other_directory refuse_git_checkout refuse_source_over_home \
+      refuse_own_command source_dir interrupted_installation interrupted_replacement \
+      interrupted_download \
+      root_own_files root_refuse_other_directory source_entries \
+      uninstall uninstall_root uninstall_other_directory uninstall_script_command \
       uninstall_linked_source uninstall_linked_home uninstall_linked_home_with_slash
     do
       run_case "$name"

@@ -25,6 +25,55 @@ strip_trailing_slashes() {
   printf '%s\n' "$path"
 }
 
+# What a Qlot source tree holds at its top, in any 1.8 version, and what the setup adds
+SOURCE_ENTRIES='.bundle-libs .dockerignore .gitattributes .github .gitignore .mallet.lisp .qlot
+  Dockerfile LICENSE.txt Makefile README.markdown bin local-init qlfile qlfile.lock
+  qlot-tests.asd qlot.asd quicklisp-client roswell scripts src tests'
+
+# This file is in a source tree while its entries are replaced or removed, so that the tree is
+# still known when that is interrupted
+MARKER=.qlot-incomplete
+
+# A Git repository is not of the installer, even if it is one of Qlot
+is_source_tree() {
+  [ ! -e "$1/.git" ] || return 1
+  [ ! -f "$1/$MARKER" ] || return 0
+  [ -f "$1/scripts/qlot-installer.sh" ] && [ -f "$1/qlot.asd" ] &&
+    grep -q '^(defsystem "qlot"' "$1/qlot.asd"
+}
+
+# Qlot installs a link, and up to 1.7.2 a script
+is_qlot_command() {
+  [ -L "$1" ] || grep -q '^exec [^"].*/scripts/run\.sh "\$@"$' "$1" 2>/dev/null
+}
+
+# Remove what an interrupted installation left in the directory $1: the archive, and the
+# directories extracted from it unless they hold a file that is not in the archive.
+remove_leftovers() {
+  [ ! -L "$1" ] || return 0
+  for left in "$1"/qlot* "$1"/extract.??????; do
+    if [ -L "$left" ] || [ ! -d "$left" ]; then
+      continue
+    fi
+    case "${left##*/}" in
+      extract.*) base=$left; top=. ;;
+      *) base=$1; top=./${left##*/} ;;
+    esac
+    others=$({
+      tar tzf "$1/qlot.tar.gz" 2>/dev/null || :
+      echo ''
+      (CDPATH='' cd -- "$base" && find "$top" ! -type d) || echo unreadable
+    } | sed 's|^\./||' | awk '
+      !listed && $0 == "" { listed = 1; next }
+      !listed { archived[$0]; next }
+      !($0 in archived)')
+    [ -n "$others" ] || rm -rf "$left"
+  done
+  if [ -f "$1/qlot.tar.gz" ] || [ -L "$1/qlot.tar.gz" ]; then
+    rm -f "$1/qlot.tar.gz"
+  fi
+}
+
 if [ "$(id -u)" -eq 0 ]; then
   QLOT_BASE=${QLOT_BASE:-/usr/local}
   QLOT_HOME=${QLOT_HOME:-"$QLOT_BASE/lib/qlot"}
@@ -94,6 +143,30 @@ qlot_version() {
 check_requirement "curl" "wget"
 check_requirement "tar"
 
+# Stop unless QLOT_SOURCE_DIR may be replaced
+check_source_dir() {
+  if [ ! -L "$QLOT_SOURCE_DIR" ] && [ -d "$QLOT_SOURCE_DIR" ] &&
+     ! is_source_tree "$QLOT_SOURCE_DIR" && [ -n "$(ls -A "$QLOT_SOURCE_DIR")" ]; then
+    errmsg "'$QLOT_SOURCE_DIR' is not empty and was not installed by this installer. Move it away, or set another directory."
+    exit 1
+  fi
+}
+
+# Before anything is changed
+check_source_dir
+if [ "$(id -u)" -ne 0 ]; then
+  case "$QLOT_HOME/" in
+    "$QLOT_SOURCE_DIR"/*)
+      errmsg "QLOT_SOURCE_DIR '$QLOT_SOURCE_DIR' must not hold QLOT_HOME '$QLOT_HOME'."
+      exit 1
+      ;;
+  esac
+fi
+if [ -f "$QLOT_BIN_DIR/qlot" ] && ! is_qlot_command "$QLOT_BIN_DIR/qlot"; then
+  errmsg "'$QLOT_BIN_DIR/qlot' was not installed by Qlot. Move it away, or set QLOT_BIN_DIR."
+  exit 1
+fi
+
 success 'Welcome to Qlot automatic installer!'
 echo ''
 echo "Installation path: $QLOT_HOME"
@@ -106,6 +179,7 @@ if [ "$(id -u)" -eq 0 ]; then
 else
   mkdir -p "$QLOT_HOME"
   mkdir -p "$QLOT_TMP_DIR"
+  remove_leftovers "$QLOT_TMP_DIR"
 fi
 
 #
@@ -137,16 +211,37 @@ if [ ! -d "$new_source_dir" ]; then
   exit 1
 fi
 
+check_source_dir
 if [ -L "$QLOT_SOURCE_DIR" ]; then
   notice "Replacing '$QLOT_SOURCE_DIR', a link to '$(readlink "$QLOT_SOURCE_DIR")'."
   rm -f "$QLOT_SOURCE_DIR"
 elif [ -d "$QLOT_SOURCE_DIR" ]; then
-  rm -rf "${QLOT_SOURCE_DIR:?}"
+  : > "$QLOT_SOURCE_DIR/$MARKER"
+  if [ "$(id -u)" -eq 0 ]; then
+    # This is QLOT_HOME, which may hold other files
+    for entry in $SOURCE_ENTRIES; do
+      rm -rf "${QLOT_SOURCE_DIR:?}/$entry"
+    done
+  else
+    find "$QLOT_SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name "$MARKER" -exec rm -rf {} +
+  fi
 elif [ -e "$QLOT_SOURCE_DIR" ]; then
   notice "Replacing '$QLOT_SOURCE_DIR', a file."
   rm -f "$QLOT_SOURCE_DIR"
 fi
-mv "$new_source_dir" "$QLOT_SOURCE_DIR"
+if [ ! -d "$QLOT_SOURCE_DIR" ]; then
+  mkdir "$QLOT_SOURCE_DIR"
+  # Other users run the Qlot that root installs
+  [ "$(id -u)" -ne 0 ] || chmod 755 "$QLOT_SOURCE_DIR"
+fi
+: > "$QLOT_SOURCE_DIR/$MARKER"
+for entry in "$new_source_dir"/.[!.]* "$new_source_dir"/*; do
+  if [ -e "$entry" ] || [ -L "$entry" ]; then
+    rm -rf "${QLOT_SOURCE_DIR:?}/${entry##*/}"
+    mv "$entry" "$QLOT_SOURCE_DIR/"
+  fi
+done
+rm -f "$QLOT_SOURCE_DIR/$MARKER"
 
 #
 # Setup
@@ -175,7 +270,14 @@ if [ "$install_success" -ne 0 ]; then
   exit "$install_success"
 fi
 
-rm -rf "$QLOT_TMP_DIR"
+if [ "$(id -u)" -eq 0 ]; then
+  rm -rf "$QLOT_TMP_DIR"
+else
+  rm -rf "$extract_dir"
+  rm -f "$QLOT_TMP_DIR/qlot.tar.gz"
+  # Other files may be there
+  rmdir "$QLOT_TMP_DIR" 2>/dev/null || :
+fi
 
 echo ''
 success "Qlot v$(qlot_version) has been successfully installed under '$QLOT_HOME'."
