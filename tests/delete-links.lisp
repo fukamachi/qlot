@@ -74,7 +74,10 @@
 (defun install-empty-project (root quicklisp)
   "Install a qlfile in ROOT with only the dist QUICKLISP, offline. Return the error, if any."
   (let ((qlfile (merge-pathnames "qlfile" root)))
-    (write-test-lines qlfile "dist quicklisp http://example.invalid/quicklisp.txt")
+    (write-test-lines qlfile
+                      "(:qlot-version \"2.0\")"
+                      "(:dists"
+                      "  (:dist \"quicklisp\" \"http://example.invalid/quicklisp.txt\"))")
     (qlot/utils/qlot:dump-qlfile-lock (merge-pathnames "qlfile.lock" root) (list quicklisp))
     (call-with-offline-downloads
      nil

@@ -1641,9 +1641,12 @@ keeps an earlier definition from hiding a call ahead of its defun."
        (lambda ()
          (flet ((install (ref)
                   (write-test-lines qlfile
-                                    "dist quicklisp http://example.invalid/quicklisp.txt"
-                                    (format nil "github owner/mylib :ref ~A" ref)
-                                    "github owner/other :branch main")
+                                    "(:qlot-version \"2.0\")"
+                                    "(:dists"
+                                    "  (:dist \"quicklisp\" \"http://example.invalid/quicklisp.txt\"))"
+                                    "(:overrides"
+                                    (format nil "  (\"mylib\" :github \"owner/mylib\" :ref ~S)" ref)
+                                    "  (\"other\" :github \"owner/other\" :branch \"main\"))")
                   (handler-case
                       (progn
                         (qlot/install:install-qlfile qlfile :quicklisp-home home
