@@ -10,7 +10,7 @@
   (:import-from #:qlot/utils/qlot)
   ;; The helpers of the cache tests.
   (:import-from #:qlot-tests/cache
-                #:make-symlink
+                #-win32 #:make-symlink
                 #:write-test-file
                 #:write-test-lines
                 #:test-file-content
