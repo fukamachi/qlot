@@ -32,9 +32,16 @@
            (funcall function))
       (setf (uiop:getenv "HOME") (or original "")))))
 
+;; Windows writes a backslash between directories.
+(defun relative-name (path root)
+  (let ((name (uiop:native-namestring (uiop:enough-pathname path root))))
+    (if (uiop:os-windows-p)
+        (substitute #\/ #\\ name)
+        name)))
+
 (defun root-contents (root)
   (sort (mapcar (lambda (path)
-                  (uiop:native-namestring (uiop:enough-pathname path root)))
+                  (relative-name path root))
                 (append (uiop:directory-files root)
                         (uiop:subdirectories root)))
         #'string<))
@@ -77,6 +84,10 @@
      (ok (search (case-name entry root client) message))
      (unless client
        (ok (equal (root-contents dest) '("before")))))
+    ;; The Lisp itself fails on the name, and its message may not include it.
+    ((eq expected :failed)
+     (ok (plusp (length message)))
+     (ok (equal (root-contents dest) '("before"))))
     ((eq expected :contained)
      (ok (or (plusp (length message)) (payload-below-p dest))))
     (t
@@ -100,8 +111,7 @@
     (declare (ignore type prefix))
     (unless (or (named-home-exists-p name)
                 (and (uiop:os-windows-p)
-                     (or (uiop:string-prefix-p "drive" id)
-                         (find-if (lambda (c) (find c "*?")) name))))
+                     (find-if (lambda (c) (find c "*?")) name)))
       (with-tmp-directory (root)
         (let ((dest (merge-pathnames "dest/" root))
               (tarball (merge-pathnames "test.tar.gz" root))
@@ -137,7 +147,7 @@
                     (path (extract-tarball
                            (write-tarball (merge-pathnames "test.tar.gz" root) entries)
                            dest))
-                    (name (uiop:native-namestring (uiop:enough-pathname path dest))))
+                    (name (relative-name path dest)))
                (ok (equal name expected))))))
 
 (defun call-with-fetch (function thunk)
