@@ -68,7 +68,7 @@
               (file-md5 "good.tgz")))
 
 (defun make-project (system-options)
-  (write-text "project/qlfile" "(:qlot-version \"2.0\")~%(:dists~%  (:dist \"quicklisp\" \"https://example.org/dist.txt\"))~%")
+  (write-text "project/qlfile" "(:qlot \"2.0\")~%(:dists~%  (:dist \"quicklisp\" \"https://example.org/dist.txt\"))~%")
   (write-text "project/app.asd" "(defsystem \"app\" ~A)~%" system-options)
   ;; Child processes load this after Qlot's own local-init files.
   (write-text "project/.qlot/local-init/stub-network.lisp" "

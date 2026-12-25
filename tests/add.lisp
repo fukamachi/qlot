@@ -50,7 +50,7 @@
 
 ;; No line ending at the end and a CRLF, to catch a rewrite of the old content.
 (defvar *qlfile-content*
-  (format nil "; comment~C~%(:qlot-version \"2.0\")~%(:overrides~%  (\"alexandria\"))~%(:dists~%  (:quicklisp))" #\Return))
+  (format nil "; comment~C~%(:qlot \"2.0\")~%(:overrides~%  (\"alexandria\"))~%(:dists~%  (:quicklisp))" #\Return))
 
 (deftest failed-fetch-keeps-qlfile
   (dolist (run (list #'run-add #'run-init))
@@ -71,6 +71,20 @@
         (ok (signals (funcall run tmp))))
       (ok (null (file-names tmp))))))
 
+(deftest written-header-has-the-comment
+  (dolist (run (list (lambda (dir) (init-project dir))
+                     (lambda (dir) (add-project '("ql" "a") (merge-pathnames "qlfile" dir)))))
+    (dolist (before (list nil ""))
+      (with-tmp-directory (tmp)
+        (let ((qlfile (merge-pathnames "qlfile" tmp)))
+          (when before
+            (write-file qlfile before))
+          ;; init keeps a qlfile which is there.
+          (funcall run tmp)
+          (unless (equal (uiop:read-file-string qlfile) "")
+            (ok (equal (first (uiop:read-file-lines qlfile))
+                       "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer"))))))))
+
 (deftest failed-freeze-keeps-qlfile-lock
   (with-tmp-directory (tmp)
     (let ((lock (merge-pathnames "qlfile.lock" tmp)))
@@ -87,10 +101,10 @@
     (let ((link (merge-pathnames "qlfile" tmp))
           (target (merge-pathnames "shared/deps" tmp)))
       (ensure-directories-exist target)
-      (write-file target (format nil "(:qlot-version \"2.0\")~%(:overrides~%  (\"alexandria\"))~%"))
+      (write-file target (format nil "(:qlot \"2.0\")~%(:overrides~%  (\"alexandria\"))~%"))
       (uiop:run-program (list "ln" "-s" "shared/deps" (uiop:native-namestring link)))
       (add-project '("ql" "split-sequence") link)
       (ok (qlot/cache:symlink-p link))
       (ok (equal (uiop:read-file-lines target)
-                 '("(:qlot-version \"2.0\")" "(:overrides" "  (\"alexandria\")" "  (\"split-sequence\"))")))
+                 '("(:qlot \"2.0\")" "(:overrides" "  (\"alexandria\")" "  (\"split-sequence\"))")))
       (ok (equal (file-names (merge-pathnames "shared/" tmp)) '("deps"))))))

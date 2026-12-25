@@ -419,7 +419,7 @@ Qlot stops with an error when the MD5 of a downloaded archive is not the one lis
 "qlfile" starts with the version of its format, followed by sections:
 
 ```common-lisp
-(:qlot-version "2.0")
+(:qlot "2.0") ; this file needs Qlot 2.0 or newer
 (:overrides
   ("mito" :ql :upstream)
   ("dexador" :github "fukamachi/dexador" :tag "v0.9.0"))

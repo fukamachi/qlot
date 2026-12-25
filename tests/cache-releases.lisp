@@ -263,7 +263,7 @@ Without REF or ARCHIVE, such a request fails."
         (cache-dist root source (format nil "~A-aaa1111"
                                         (qlot/source/base:source-project-name source))))
       (write-lines qlfile
-                   "(:qlot-version \"2.0\")"
+                   "(:qlot \"2.0\")"
                    "(:dists"
                    "  (:dist \"quicklisp\" \"http://example.invalid/quicklisp.txt\"))"
                    "(:overrides"
@@ -419,7 +419,7 @@ FUNCTION is called with the network back."
 #-win32
 (deftest test-install-after-retried-update
   (call-with-failed-update
-   '("(:qlot-version \"2.0\")"
+   '("(:qlot \"2.0\")"
      "(:dists"
      "  (:quicklisp))"
      "(:overrides"
@@ -433,7 +433,7 @@ FUNCTION is called with the network back."
 #-win32
 (deftest test-install-after-failed-update-of-ql-dist
   (call-with-failed-update
-   '("(:qlot-version \"2.0\")"
+   '("(:qlot \"2.0\")"
      "(:dists"
      "  (:dist \"quicklisp\" \"https://beta.quicklisp.org/dist/quicklisp.txt\"))"
      "(:overrides"

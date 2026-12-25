@@ -1641,7 +1641,7 @@ keeps an earlier definition from hiding a call ahead of its defun."
        (lambda ()
          (flet ((install (ref)
                   (write-test-lines qlfile
-                                    "(:qlot-version \"2.0\")"
+                                    "(:qlot \"2.0\")"
                                     "(:dists"
                                     "  (:dist \"quicklisp\" \"http://example.invalid/quicklisp.txt\"))"
                                     "(:overrides"

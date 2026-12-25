@@ -62,7 +62,7 @@
   (format nil "~C~A" (code-char #xFEFF) content))
 
 (defun sectioned (&rest body)
-  (apply #'lines ";; a comment" "" "(:qlot-version \"2.0\")" body))
+  (apply #'lines ";; a comment" "" "(:qlot \"2.0\")" body))
 
 (defparameter *library-entries*
   '(("(\"alexandria\")" "ql alexandria")
@@ -126,7 +126,7 @@
   (ok (null (read-content "")))
   (ok (null (read-content (sectioned))))
   (ok (null (read-content (sectioned "(:overrides)" "#| block |#"))))
-  (ok (equal (read-content (lines "#| block" " |#" "(:qlot-version \"2.0\")"))
+  (ok (equal (read-content (lines "#| block" " |#" "(:qlot \"2.0\")"))
              '()))
   (ok (equal (read-content (lines "#| not a block" "ql alexandria"))
              (read-content "ql alexandria"))))
@@ -200,7 +200,7 @@
     (("(:overrides" "  (\"x\" :path my dir/\"))") 3 nil "A string is not closed" "Write the missing `\"")
     (("(:overrides" "  (\"x\" :path \"my dir/))") 3 nil "A string is not closed" "Write the missing `\"")
     (("(:overrides" "  (\"a\"" "   :git \"u))") 4 nil "A string is not closed" "Write the missing `\"")
-    (("(:qlot-version \"2.0\")") 2 nil "written twice" "Delete `(:qlot-version \"2.0\")`")
+    (("(:qlot \"2.0\")") 2 nil "written twice" "Delete `(:qlot \"2.0\")`")
     (("(") 2 ")" "not closed")
     (("(:overrides" "#| open") 3 "|#" "not closed")
     (("(:overrides)" "#| open") 3 "|#" "not closed")
@@ -226,7 +226,7 @@
 
 (deftest refused
   (loop for (body lineno line . texts) in *refused*
-        for message = (refusal (apply #'lines "(:qlot-version \"2.0\")" body))
+        for message = (refusal (apply #'lines "(:qlot \"2.0\")" body))
         do (ok message (format nil "~S" body))
            (ok (and message (search (format nil "line ~A" lineno) message)) message)
            (ok (and message (search "qlfile" message)))
@@ -280,16 +280,16 @@
 
 (deftest refused-suggestion-closes-what-the-line-closed
   (loop for (body . expected) in *closed*
-        for message = (refusal (apply #'lines "(:qlot-version \"2.0\")" body))
+        for message = (refusal (apply #'lines "(:qlot \"2.0\")" body))
         for fixed = (and (suggestion message) (apply-suggestion body message))
         do (ok (and fixed
-                    (equal (read-content (apply #'lines "(:qlot-version \"2.0\")" fixed))
-                           (read-content (apply #'lines "(:qlot-version \"2.0\")" expected))))
+                    (equal (read-content (apply #'lines "(:qlot \"2.0\")" fixed))
+                           (read-content (apply #'lines "(:qlot \"2.0\")" expected))))
                (format nil "~S: ~A" body message))))
 
 ;; The entry after one which misses its ')' must not be named among the lines to replace.
 (deftest refused-unreadable-in-an-unclosed-entry
-  (let ((message (refusal (lines "(:qlot-version \"2.0\")"
+  (let ((message (refusal (lines "(:qlot \"2.0\")"
                                  "(:overrides"
                                  "  (\"a\" :git https://example.com/a"
                                  "  (\"b\")))"))))
@@ -354,23 +354,151 @@
                             message))))))
 
 (deftest refused-header
-  (loop for (content line) in (list (list (lines "; c" "(:overrides)") "(:qlot-version \"2.0\")")
-                                    (list (lines "; c" "(:qlot-version 2)") "(:qlot-version \"2.0\")")
-                                    (list (lines "; c" "(:qlot-version \"1.0\")") "(:qlot-version \"2.0\")"))
+  (loop for (content line) in (list (list (lines "; c" "(:overrides)") "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer")
+                                    (list (lines "; c" "(:qlot 2)") "(:qlot \"2.0\")")
+                                    (list (lines "; c" "(:qlot \"1.0\")") "(:qlot \"2.0\")"))
         do (let ((message (refusal content)))
              (ok (and message (search "line 2" message)) message)
              (ok (and message (search "header" message)))
              (ok (equal (suggestion message) line))))
   ;; The header without its ')' holds the whole file: only its line changes.
-  (let ((message (refusal (lines "(:qlot-version \"2.0\"" "(:overrides" "  (\"a\")" "  (\"b\")))"))))
+  (let ((message (refusal (lines "(:qlot \"2.0\"" "(:overrides" "  (\"a\")" "  (\"b\")))"))))
     (ok (and message (search "line 1" message)) message)
-    (ok (equal (suggestion message) "(:qlot-version \"2.0\")") message))
+    (ok (equal (suggestion message) "(:qlot \"2.0\")") message))
   (dolist (version '("3" "3.1" "2.1" "2.0.1"))
-    (let ((message (refusal (lines (format nil "(:qlot-version ~S)" version) "(:new-section)"))))
+    (let ((message (refusal (lines (format nil "(:qlot ~S)" version) "(:new-section)"))))
       (ok (and message (search (format nil "of version ~A," version) message)) message)
       (ok (and message (search "Upgrade Qlot" message)) message)
       (ok (and message (search "line 1" message)))
-      (ok (equal (suggestion message) "(:qlot-version \"2.0\")")))))
+      (ok (equal (suggestion message) "(:qlot \"2.0\")")))))
+
+;; The header lines are written out here: they are what the user reads.
+(defun apply-to-file (content message)
+  "Return CONTENT, the text of a qlfile, changed as MESSAGE tells."
+  (let* ((lines (butlast (uiop:split-string content :separator '(#\Newline))))
+         (on (search "on lines " message))
+         (first (parse-integer message
+                               :start (if on
+                                          (+ on (length "on lines "))
+                                          (+ (search "line " message) (length "line ")))
+                               :junk-allowed t))
+         (last (if on
+                   (parse-integer message :start (+ (search " to " message :start2 on) 4)
+                                          :junk-allowed t)
+                   first))
+         (written (suggestion message))
+         (new (cond
+                ((search "at the end of the file" message)
+                 (append lines (list written)))
+                ((search "at the top of the file" message)
+                 (cons written lines))
+                ((search "as a new line above this one" message)
+                 (append (subseq lines 0 (1- first)) (list written) (subseq lines (1- first))))
+                ((search "Delete `)`" message)
+                 (let* ((line (nth (1- first) lines))
+                        (paren (position #\) line :from-end t)))
+                   (append (subseq lines 0 (1- first))
+                           ;; A line with nothing left is deleted.
+                           (remove "" (list (remove #\) line :start paren :count 1))
+                                   :test #'equal)
+                           (nthcdr first lines))))
+                (t
+                 (append (subseq lines 0 (1- first)) (list written) (nthcdr last lines))))))
+    (apply #'lines new)))
+
+(deftest header-qlot-is-read
+  (dolist (header '("(:qlot \"2.0\")"
+                    "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer"))
+    (ok (equal (read-content (lines header "(:overrides" "  (\"a\"))"))
+               (read-content (lines "ql a")))
+        header))
+  (dolist (version '("2.1" "3.0"))
+    (let ((message (refusal (lines (format nil "(:qlot ~S)" version)))))
+      (ok (and message (search "Upgrade Qlot" message)) message))))
+
+(defun run-qlot (directory argv)
+  "Run `qlot ARGV...` in DIRECTORY without ending this process. Return the exit
+status (NIL when it returns) and everything it printed."
+  (let ((quit (fdefinition 'uiop:quit))
+        (output (make-string-output-stream))
+        status)
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'uiop:quit)
+                 (lambda (&optional (code 0) finish-output)
+                   (declare (ignore finish-output))
+                   (throw 'quit code)))
+           (uiop:with-current-directory (directory)
+             (let ((*default-pathname-defaults* directory)
+                   (*standard-output* output)
+                   (*error-output* output))
+               (setf status (catch 'quit
+                              (apply #'qlot/cli:qlot-command argv)
+                              nil)))))
+      (setf (fdefinition 'uiop:quit) quit))
+    (values status (get-output-stream-string output))))
+
+(deftest qlot-version-header-is-refused
+  (dolist (content (list (lines "(:qlot-version \"2.0\")")
+                         (lines "(:qlot-version \"2.0\")" "(:overrides" "  (\"a\"))")))
+    (let ((message (refusal content)))
+      (ok (and message (search "line 1" message)) message)
+      (ok (equal (suggestion message) "(:qlot \"2.0\")") message))
+    ;; It also checks that the commands leave the file as it was.
+    (with-tmp-directory (tmp)
+      (let ((file (merge-pathnames "qlfile" tmp)))
+        (write-file file content)
+        ;; 'qlot update' stops at a project which isn't set up, before it reads qlfile.
+        (loop for argv in '(("migrate")
+                            ("add" "--no-install" "new")
+                            ("add" "--no-install" "a")
+                            ("add" "--no-install" "--dev" "new")
+                            ("add" "--no-install" "dist" "https://example.com/d.txt")
+                            ("remove" "--no-install" "a")
+                            ("remove" "--no-install" "not-there")
+                            ("init" "--dist" "ultralisp"))
+              do (multiple-value-bind (status output) (run-qlot tmp argv)
+                   (ok (and status
+                            (not (eql status 0))
+                            (search "(:qlot \"2.0\")" output))
+                       (format nil "~S: ~S ~A" argv status output)))
+                 (ok (equalp (read-bytes file) (utf-8 content))))))))
+
+(deftest header-suggestion-gives-a-readable-file
+  (let ((comment "; this file needs Qlot 2.0 or newer")
+        (full "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer")
+        (a '("(:overrides" "  (\"a\"))")))
+    (loop for (before after)
+            in (list (list (cons "(:qlot-version \"2.0\")" a)
+                           (cons "(:qlot \"2.0\")" a))
+                     (list (cons (format nil "(:qlot-version \"2.0\") ~A" comment) a)
+                           (cons full a))
+                     (list '("(:qlot-version \"2.0\") (:overrides" "  (\"a\"))")
+                           '("(:qlot \"2.0\") (:overrides" "  (\"a\"))"))
+                     (list '("(:qlot-version \"2.0\") (:overrides (\"a\")) ; c")
+                           '("(:qlot \"2.0\") (:overrides (\"a\")) ; c"))
+                     (list '("(:qlot \"1.0\") (:overrides (\"a\"))")
+                           '("(:qlot \"2.0\") (:overrides (\"a\"))"))
+                     (list '("(:qlot-version" " \"2.0\") (:overrides (\"a\"))")
+                           '("(:qlot \"2.0\") (:overrides (\"a\"))"))
+                     ;; The header misses its ')', and a section starts on its line.
+                     (list '("(:qlot \"2.0\" (:overrides (\"a\")))")
+                           '("(:qlot \"2.0\") (:overrides (\"a\"))"))
+                     (list '("(:qlot-version \"2.0\" (:overrides" "  (\"a\")))")
+                           '("(:qlot \"2.0\") (:overrides" "  (\"a\"))"))
+                     (list '("(:qlot \"2.0\" (:overrides" "  (\"a\"))")
+                           '("(:qlot \"2.0\") (:overrides" "  (\"a\"))"))
+                     (list a (cons full a))
+                     (list '("#| about" "|# (:overrides (\"a\"))")
+                           (list full "#| about" "|# (:overrides (\"a\"))")))
+          do (let ((content (apply #'lines before)))
+               (loop repeat 4
+                     for message = (refusal content)
+                     while message
+                     do (setf content (apply-to-file content message)))
+               (ok (equal content (apply #'lines after))
+                   (format nil "~S: ~S" before content))
+               (ok (null (refusal content)) content)))))
 
 ;; Set by the code of a '#.' form, if it ever runs.
 (defvar *evaluated* nil)
@@ -378,8 +506,8 @@
 (deftest read-eval-is-off
   ;; The symbols are qualified: a qlfile is read in a package which uses no other.
   (let ((code "#.(cl:setf qlot-tests/qlfile-form::*evaluated* cl:t)")
-        (header "(:qlot-version \"2.0\")"))
-    (dolist (content (list (lines (format nil "(:qlot-version ~A)" code))
+        (header "(:qlot \"2.0\")"))
+    (dolist (content (list (lines (format nil "(:qlot ~A)" code))
                            (lines header (format nil "(~A)" code))
                            (lines header (format nil "(:overrides (~A))" code))
                            (lines header (format nil "(:overrides (\"a\" :ql ~A))" code))
@@ -473,8 +601,8 @@
     (check (sectioned "(:dev-dependencies" "  (\"a\"))") "new"
            (sectioned "(:dev-dependencies" "  (\"a\"))" "(:overrides" "  (\"new\"))")))
   ;; No line end at the end of the file
-  (ok (equalp (add-to "(:qlot-version \"2.0\") ; é" "new")
-              (utf-8 (lines "(:qlot-version \"2.0\") ; é" "(:overrides" "  (\"new\"))")))))
+  (ok (equalp (add-to "(:qlot \"2.0\") ; é" "new")
+              (utf-8 (lines "(:qlot \"2.0\") ; é" "(:overrides" "  (\"new\"))")))))
 
 (deftest add-replaces-the-entry
   (flet ((check (before definitions after)
@@ -874,7 +1002,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
              (multiple-value-bind (new failed) (migrate old)
                (ok (not failed) old)
                (ok (equal new (apply #'lines expected)) old)))
-           (header () "(:qlot-version \"2.0\")"))
+           (header () "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer"))
       (check "" (header) "(:dists" "  (:quicklisp :latest))")
       (check (lines "# only" "" ";; comments ##")
              ";; only" ";; comments ##" (header) "(:dists" "  (:quicklisp :latest))")
@@ -1008,7 +1136,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                    (ok (not failed) line)
                    ;; Quicklisp comes before the other dists, and it had priority over 'ql a'
                    (ok (= 1 (length warnings)) line)
-                   (ok (equal new (lines "(:qlot-version \"2.0\")"
+                   (ok (equal new (lines "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer"
                                          "(:overrides" "  (\"a\")" "  (\"b\" :ql-dist \"quicklisp\"))"
                                          "(:dists" (format nil "  ~A)" entry)))
                        new)
@@ -1110,7 +1238,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
 
 ;; What Qlot writes into a qlfile it creates.
 (defparameter *new-qlfile*
-  (lines "(:qlot-version \"2.0\")"
+  (lines "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer"
          "(:dists"
          "  (:quicklisp :latest))"))
 
@@ -1157,7 +1285,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
     (check nil (lambda (dir) (create-by-install (merge-pathnames "qlfile" dir))))
     (with-distinfo
       (check nil (lambda (dir) (run-in dir #'init-command "--dist" "https://example.com/d.txt"))
-             (lines "(:qlot-version \"2.0\")" "(:dists" "  (:quicklisp :latest)"
+             (lines "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer" "(:dists" "  (:quicklisp :latest)"
                     "  (:dist \"https://example.com/d.txt\"))"))
       ;; Quicklisp's own URL is still written as (:quicklisp ...)
       (let ((url "https://beta.quicklisp.org/dist/quicklisp.txt"))
@@ -1172,7 +1300,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
           (check before (add "--dev" "a")
                  (format nil "~A~A" *new-qlfile* (lines "(:dev-dependencies" "  (\"a\"))")))
           (check before (add "ql" ":all" "2020-01-01")
-                 (lines "(:qlot-version \"2.0\")" "(:dists" "  (:quicklisp \"2020-01-01\"))")))))))
+                 (lines "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer" "(:dists" "  (:quicklisp \"2020-01-01\"))")))))))
 
 ;; The commands which edit qlfile or rewrite qlfile.lock from it.
 (defparameter *editing-commands*
@@ -1215,7 +1343,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                                       (list (with-bom (crlf (lines "" "" ";; only"))) 3))
         do (let ((message (refusal content)))
              (ok (and message (search (format nil "line ~A:" lineno) message)) message)
-             (ok (equal (suggestion message) "(:qlot-version \"2.0\")") message)
+             (ok (equal (suggestion message) "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer") message)
              (ok (and message (search "`qlot migrate`" message)) message))
            (check-refused-by-commands content)
            (multiple-value-bind (new failed) (migrate content)

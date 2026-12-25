@@ -8,6 +8,7 @@
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
   (:export #:*format-version*
+           #:*header-line*
            #:sectioned-qlfile-p
            #:blank-qlfile-p
            #:read-file-content
@@ -19,12 +20,18 @@
 
 ;;; A qlfile written as sections:
 ;;;
-;;;   (:qlot-version "2.0")
+;;;   (:qlot "2.0")
 ;;;   (:overrides ("name" :github "owner/repo") ...)
 ;;;   (:dev-dependencies ("name") ...)
 ;;;   (:dists (:quicklisp) (:dist "name" "url") (:asdf "tag"))
 
 (defparameter *format-version* "2.0")
+
+;; The header replacing a part of a line, and the line written as a new one.  An old Qlot prints
+;; the line as it is written, so its comment tells what to do.
+(defparameter *header* (format nil "(:qlot ~S)" *format-version*))
+(defparameter *header-line*
+  (format nil "~A ; this file needs Qlot ~A or newer" *header* *format-version*))
 
 (defparameter *section-names* '(:overrides :dev-dependencies :dists))
 (defparameter *source-keys* '(:github :git :path :http :ql :ultralisp :ql-dist))
@@ -291,21 +298,63 @@ A list written in place of the whole of LIST would delete what follows the missi
                          written))
             do (setf end (nth-value 1 (read-datum reader start)))))))
 
-(defparameter *header* "(:qlot-version \"2.0\")")
+(defun inside-block-comment-p (content pos)
+  "Whether the line of POS starts inside of a '#| ... |#' comment."
+  (let ((start (line-start content pos))
+        (i 0))
+    (loop while (< i start)
+          do (multiple-value-bind (kind end) (scan content i)
+               (when (and (eq kind :block) (< start end))
+                 (return t))
+               (setf i end)))))
+
+(defun nested-list-start (content pos)
+  "Return the position of the first list inside of the one at POS."
+  (loop with i = (1+ pos)
+        do (multiple-value-bind (kind end) (scan content i)
+             (when (and (eq kind :char) (char= (char content i) #\())
+               (return i))
+             (setf i end))))
+
+(defun refuse-header (reader pos end form control &rest args)
+  "Refuse the header FORM read from POS to END, telling to write the header in its place.
+A section which the header holds, as its ')' is missing, is kept."
+  (let ((content (reader-content reader))
+        (nested (and (proper-list-p* form)
+                     (find-if #'consp (rest form)))))
+    (if (and nested (keywordp (first nested)))
+        (let ((start (nested-list-start content pos)))
+          (if (find #\Newline content :start start :end end)
+              (apply #'refuse-span reader pos start (format nil "~A " *header*) control args)
+              ;; The ')' of the header is at the end.
+              (apply #'refuse-span reader pos end
+                     (format nil "~A ~A" *header* (subseq content start (1- end)))
+                     control args)))
+        (apply #'refuse-span reader pos end *header* control args))))
 
 (defun check-header (reader pos end form)
   (unless (and (consp form)
-               (eq (first form) :qlot-version))
-    (refuse-at reader pos "The header is missing. Write `~A` as a new line above this one."
-               *header*))
+               (member (first form) '(:qlot :qlot-version)))
+    (refuse-at reader pos "The header is missing. Write `~A` ~A."
+               *header-line*
+               ;; A line written above this one would be a part of the comment.
+               (if (inside-block-comment-p (reader-content reader) pos)
+                   "as a new line at the top of the file"
+                   "as a new line above this one")))
   (check-closed reader pos form)
+  (when (eq (first form) :qlot-version)
+    (refuse-header reader pos end form "The header is ~A, not (:qlot-version ...)." *header*))
   (let* ((version (and (proper-list-p* form)
                        (= (length form) 2)
                        (stringp (second form))
                        (second form)))
-         (numbers (and version
+         ;; Also of a header which holds more than its version.
+         (written (and (consp (rest form))
+                       (stringp (second form))
+                       (second form)))
+         (numbers (and written
                        (handler-case
-                           (mapcar #'parse-integer (split-with #\. version))
+                           (mapcar #'parse-integer (split-with #\. written))
                          (error () nil)))))
     (unless (equal version *format-version*)
       (if (and numbers
@@ -314,10 +363,10 @@ A list written in place of the whole of LIST would delete what follows the missi
                      (and (= 2 major)
                           (or (< 0 minor)
                               (some #'plusp more))))))
-          (refuse-span reader pos end *header*
-                       "This qlfile is of version ~A, but this Qlot reads version ~A. Upgrade Qlot, or go back to version ~:*~A."
-                       version *format-version*)
-          (refuse-span reader pos end *header* "Invalid header.")))))
+          (refuse-header reader pos end form
+                         "This qlfile is of version ~A, but this Qlot reads version ~A. Upgrade Qlot, or go back to version ~:*~A."
+                         written *format-version*)
+          (refuse-header reader pos end form "Invalid header.")))))
 
 (defun read-section (reader name start pos)
   "Read the entries of the section NAME from POS.
@@ -335,7 +384,7 @@ START is where the section opens."
          (multiple-value-bind (entry end)
              (read-datum reader pos :template (entry-template name))
            (when (and (consp entry)
-                      (member (first entry) (cons :qlot-version *section-names*)))
+                      (member (first entry) (list* :qlot :qlot-version *section-names*)))
              (refuse-at reader pos
                         "The ~(~S~) section is not closed. Write `)` as a new line above this one."
                         name))
@@ -347,7 +396,7 @@ START is where the section opens."
 
 (defun refuse-outside (reader pos head head-end)
   "Refuse the list at POS, whose first element HEAD ends at HEAD-END and isn't a section."
-  (if (not (or (eq head :qlot-version)
+  (if (not (or (member head '(:qlot :qlot-version))
                (stringp head)
                (member head '(:quicklisp :dist :asdf))))
       (refuse-span reader pos head-end "(:overrides"
@@ -359,7 +408,7 @@ START is where the section opens."
                            (entry-string form)
                            (entry-string (list head)))))
           (cond
-            ((eq head :qlot-version)
+            ((member head '(:qlot :qlot-version))
              (refuse-extra reader pos written "The header is written twice."))
             ((stringp head)
              (refuse-span reader pos end (format nil "(:overrides ~A)" written)

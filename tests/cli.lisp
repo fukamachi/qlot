@@ -439,7 +439,7 @@
           (original-no-cache (uiop:getenv "QLOT_NO_CACHE"))
           (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY")))
       (with-open-file (out (merge-pathnames "qlfile" tmp) :direction :output)
-        (format out "(:qlot-version \"2.0\")~%(:dists~%  (:dist \"quicklisp\" ~S))~%"
+        (format out "(:qlot \"2.0\")~%(:dists~%  (:dist \"quicklisp\" ~S))~%"
                 (princ-to-string *offline-quicklisp*))
         (when (equal command "remove")
           (format out "(:overrides~%  (\"foo\" :git ~S)~%  (\"bar\" :git ~S))~%"
@@ -487,7 +487,7 @@
           (original-no-cache (uiop:getenv "QLOT_NO_CACHE"))
           (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY")))
       (with-open-file (out (merge-pathnames "qlfile" tmp) :direction :output)
-        (format out "(:qlot-version \"2.0\")~%(:dists~%  (:dist \"quicklisp\" ~S))~%"
+        (format out "(:qlot \"2.0\")~%(:dists~%  (:dist \"quicklisp\" ~S))~%"
                 (princ-to-string *offline-quicklisp*))
         (unless (equal command "add")
           (format out "(:overrides~%  (\"foo\" :git ~S)~%  (\"bar\" :git ~S))~%"
@@ -629,13 +629,31 @@
                      (qlfile-backups backup-directory))))
         (setf uiop:*temporary-directory* original-temporary-directory)))))
 
+(deftest written-header-has-the-comment
+  (loop for (before . argv) in '((nil "init")
+                                 (nil "add" "--no-install" "a")
+                                 ("" "add" "--no-install" "a")
+                                 ("ql a" "migrate")
+                                 ("" "migrate"))
+        do (with-tmp-directory (tmp)
+             ;; Without a qlfile, this marks the project root.
+             (ensure-directories-exist (merge-pathnames ".git/" tmp))
+             (let ((qlfile (merge-pathnames "qlfile" tmp)))
+               (when before
+                 (with-open-file (out qlfile :direction :output)
+                   (write-string before out)))
+               (apply #'run-cli tmp argv)
+               (ok (equal (first (uiop:read-file-lines qlfile))
+                          "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer")
+                   (format nil "~S ~S" before argv))))))
+
 (deftest add-and-remove-leave-no-backup
   (with-tmp-directory (repositories)
     (let* ((foo (make-git-project repositories "foo"))
            (foo-entry (format nil "  (\"foo\" :git ~S)" foo))
            (missing (uiop:native-namestring (merge-pathnames "missing/" repositories)))
            (broken-entry (format nil "  (\"broken\" :git ~S)" missing))
-           (head (list "(:qlot-version \"2.0\")"
+           (head (list "(:qlot \"2.0\")"
                        "(:dists"
                        (format nil "  (:dist \"quicklisp\" ~S))" (princ-to-string *offline-quicklisp*))))
            (empty head)

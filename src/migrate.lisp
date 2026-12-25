@@ -9,7 +9,9 @@
                 #:parse-qlfile-lines)
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
+                #:read-file-content
                 #:check-content
+                #:*header-line*
                 #:entry-string)
   (:import-from #:qlot/source
                 #:source-identifier
@@ -75,8 +77,8 @@
                 (error 'qlot-simple-error
                        :format-control "Sections can't fetch a dist over http. Write an https URL."))))))))
     ;; Never write what can't be read back.
-    (check-content qlfile (format nil "(:qlot-version \"2.0\")~%(~(~S~) ~A)"
-                                  section (entry-string entry)))
+    (check-content qlfile (format nil "~A~%(~(~S~) ~A)"
+                                  *header-line* section (entry-string entry)))
     (values section entry source)))
 
 (defun read-definitions (content qlfile)
@@ -217,7 +219,7 @@
                                :entry '(:quicklisp :latest))
               dists))
       (append head
-              (list "(:qlot-version \"2.0\")")
+              (list *header-line*)
               (section-lines :overrides (in-section :overrides))
               (section-lines :dists dists)
               tail))))
@@ -227,6 +229,8 @@
   (unless (uiop:file-exists-p qlfile)
     (error 'qlfile-not-found :path qlfile))
   (when (sectioned-qlfile-p qlfile)
+    ;; A file which can't be read is refused for what's wrong in it.
+    (check-content qlfile (read-file-content qlfile))
     (error 'qlot-simple-error
            :format-control "'~A' is already written in sections."
            :format-arguments (list qlfile)))

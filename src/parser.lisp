@@ -15,7 +15,8 @@
   (:import-from #:qlot/sectioned
                 #:sectioned-qlfile-p
                 #:blank-qlfile-p
-                #:read-sectioned-qlfile)
+                #:read-sectioned-qlfile
+                #:*header-line*)
   (:import-from #:qlot/source/ql-dist
                 #:resolve-ql-dist-sources)
   (:import-from #:qlot/logger
@@ -69,7 +70,8 @@
            :line line
            :error (make-condition
                    'qlot-simple-error
-                   :format-control "This qlfile holds only comments. Write `(:qlot-version \"2.0\")` as a new line above this one, or run `qlot migrate`."))))
+                   :format-control "This qlfile holds only comments. Write `~A` as a new line above this one, or run `qlot migrate`."
+                   :format-arguments (list *header-line*)))))
 
 (defun drop-bom (line)
   "Return LINE without its BOM if nothing but a comment follows it."

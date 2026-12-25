@@ -8,6 +8,7 @@
   (:export #:sectioned-qlfile-p
            #:blank-qlfile-p
            #:check-not-old-qlfile
+           #:*header-line*
            #:new-qlfile-content
            #:write-new-qlfile
            #:read-sectioned-qlfile
@@ -23,7 +24,7 @@
 
 (defun new-qlfile-content ()
   "Return the text of a qlfile with nothing added yet."
-  (format nil "(:qlot-version ~S)~%(:dists~%  (:quicklisp :latest))~%" *format-version*))
+  (format nil "~A~%(:dists~%  (:quicklisp :latest))~%" *header-line*))
 
 (defun write-new-qlfile (file)
   (with-open-file (out file :direction :output)
