@@ -31,6 +31,7 @@
                "qlot-tests/utils/ql"
                "qlot-tests/utils/asdf"
                "qlot-tests/credentials"
+               "qlot-tests/utils/archive"
                "qlot-tests/shell"
                "qlot-tests/bundle"
                "qlot-tests/bundle-conditional"

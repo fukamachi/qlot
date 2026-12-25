@@ -5,6 +5,8 @@
   (:export #:qlot-error
            #:qlot-simple-error
            #:archive-md5-mismatch
+           #:unsafe-archive-entry
+           #:unsafe-archive-entry-name
            #:unknown-source
            #:invalid-definition
            #:invalid-project-name
@@ -34,6 +36,16 @@
 
 ;; Signaled by local-init/qlot-30-cache.lisp
 (define-condition archive-md5-mismatch (qlot-simple-error) ())
+
+(define-condition unsafe-archive-entry (qlot-error)
+  ((name :initarg :name
+         :reader unsafe-archive-entry-name)
+   (source-name :initarg :source-name
+                :initform nil))
+  (:report (lambda (condition stream)
+             (with-slots (name source-name) condition
+               (format stream "The archive~@[ of '~A'~] has an entry with an unsafe name: '~A'"
+                       source-name name)))))
 
 (define-condition qlot-syntax-error (qlot-error) ())
 
