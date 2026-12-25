@@ -45,7 +45,17 @@ jobs:
           ros +Q -L sbcl-bin run -- --noinform --non-interactive \
             --load .qlot/setup.lisp \
             --eval "(ql:quickload :rove)" \
-            --eval "(or (rove:run :qlot-tests/patched) (uiop:quit -1))"
+            --eval "(unless (every #'identity
+                             (loop for system in '(:qlot-tests/cache-integration :qlot-tests/quicklisp/clean)
+                                   collect (multiple-value-bind (passedp results) (rove:run system)
+                                             (let ((count (loop for result in results
+                                                                sum (loop for suite in (append (rove:passed-tests result)
+                                                                                               (rove:failed-tests result))
+                                                                          sum (+ (length (rove:passed-tests suite))
+                                                                                 (length (rove:failed-tests suite)))))))
+                                               (print (list system count))
+                                               (and passedp (plusp count))))))
+                      (uiop:quit 1))"
       - name: Run install.sh
         run: scripts/install.sh
       - name: Run qlot install for Lem
