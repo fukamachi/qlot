@@ -354,7 +354,7 @@ case_own_files() {
   grep -Fq -- "$home/.qlot/notes" "$dir/out" || fail "the output does not say what is left"
   [ "$(find "$home/.qlot" -type f | wc -l)" -eq 10 ] || fail "files of Qlot are left"
   check_gone "$home/.qlot/qlot"
-  check_gone "$home/.qlot/bin/qlot"
+  check_gone "$home/.qlot/bin/qlot2"
 }
 
 # check_refused [NAME=VALUE...]: the installer stops and changes nothing under $home and $dir/own
@@ -401,7 +401,7 @@ case_refuse_source_over_home() {
 
 case_refuse_own_command() {
   mkdir "$dir/own"
-  echo "own script" > "$dir/own/qlot"
+  echo "own script" > "$dir/own/qlot2"
   check_refused QLOT_BIN_DIR="$dir/own"
 }
 
@@ -488,7 +488,7 @@ make_legacy_root() {
     mkdir "$tree/$folder"
     touch "$tree/$folder/legacy"
   done
-  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$tree" > "$dir/base/bin/qlot"
+  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$tree" > "$dir/base/bin/qlot2"
   echo own > "$tree/notes"
   mkdir "$tree/tmp"
   tar czf "$tree/tmp/qlot.tar.gz" -C "$tree" qlot.asd
@@ -518,7 +518,7 @@ case_root_legacy_uninstall() {
   check_legacy_gone
   [ "$(find "$dir/base/lib/qlot" | wc -l)" -eq 2 ] || fail "other files than notes are left"
   [ "$(cat "$dir/base/lib/qlot/notes")" = own ] || fail "notes is changed"
-  check_gone "$dir/base/bin/qlot"
+  check_gone "$dir/base/bin/qlot2"
   snapshot "$dir/base" > "$dir/before"
   if install_root v1; then
     fail "the installer succeeded with notes left"
@@ -618,7 +618,7 @@ case_uninstall_root() {
   install_root v1
   uninstall_root
   check_gone "$dir/base/lib/qlot"
-  check_gone "$dir/base/bin/qlot"
+  check_gone "$dir/base/bin/qlot2"
 }
 
 case_uninstall_other_directory() {
@@ -635,12 +635,12 @@ case_uninstall_other_directory() {
 # Up to 1.7.2 the command was a script
 case_uninstall_script_command() {
   install_user v1
-  rm "$home/.qlot/bin/qlot"
-  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$home/.qlot/qlot" > "$home/.qlot/bin/qlot"
+  rm "$home/.qlot/bin/qlot2"
+  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$home/.qlot/qlot" > "$home/.qlot/bin/qlot2"
   install_user v2
-  [ -L "$home/.qlot/bin/qlot" ] || fail "the command is not replaced"
-  rm "$home/.qlot/bin/qlot"
-  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$home/.qlot/qlot" > "$home/.qlot/bin/qlot"
+  [ -L "$home/.qlot/bin/qlot2" ] || fail "the command is not replaced"
+  rm "$home/.qlot/bin/qlot2"
+  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$home/.qlot/qlot" > "$home/.qlot/bin/qlot2"
   uninstall_user
   check_gone "$home/.qlot"
 }

@@ -179,8 +179,8 @@ if [ "$(id -u)" -ne 0 ]; then
       ;;
   esac
 fi
-if [ -f "$QLOT_BIN_DIR/qlot" ] && ! is_qlot_command "$QLOT_BIN_DIR/qlot"; then
-  errmsg "'$QLOT_BIN_DIR/qlot' was not installed by Qlot. Move it away, or set QLOT_BIN_DIR."
+if [ -f "$QLOT_BIN_DIR/qlot2" ] && ! is_qlot_command "$QLOT_BIN_DIR/qlot2"; then
+  errmsg "'$QLOT_BIN_DIR/qlot2' was not installed by Qlot. Move it away, or set QLOT_BIN_DIR."
   exit 1
 fi
 
