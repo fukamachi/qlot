@@ -78,9 +78,11 @@
 
 (defun strip-trailing-slash (path)
   "Remove trailing slash from PATH, a pathname or a native namestring."
-  (let ((str (if (pathnamep path)
-                 (uiop:native-namestring path)
-                 path)))
+  (let ((str (cond
+               ((not (pathnamep path)) path)
+               ;; Windows separates with "\\" there.
+               ((uiop:os-windows-p) (substitute #\/ #\\ (uiop:native-namestring path)))
+               (t (uiop:native-namestring path)))))
     (if (and (< 1 (length str))
              (char= (char str (1- (length str))) #\/))
         (subseq str 0 (1- (length str)))

@@ -572,14 +572,9 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
 
 (defun apply-qlfile-to-qlhome (qlfile qlhome &key ignore-lock projects concurrency)
   (check-type concurrency (or null (integer 0)))
-  (let* ((qlfile-lock (make-pathname :defaults qlfile
-                                     :name (file-namestring qlfile)
-                                     :type "lock"))
-         (sources-from-lock (and (not ignore-lock)
-                                 (uiop:file-exists-p qlfile-lock)))
-         (sources (read-qlfile-for-install qlfile
-                                           :ignore-lock ignore-lock
-                                           :projects projects)))
+  (let ((sources (read-qlfile-for-install qlfile
+                                          :ignore-lock ignore-lock
+                                          :projects projects)))
     (when projects
       (let ((missing (set-difference projects (mapcar #'source-project-name sources)
                                      :test #'string=)))
@@ -587,8 +582,9 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
           (error 'missing-projects :projects missing))))
     (let ((tmp-dir (tmp-directory)))
       (ensure-directories-exist tmp-dir)
-      (unless sources-from-lock
-        (mapc #'prepare-source sources))
+      ;; A source which is new or changed against the lock has no version yet.
+      ;; This doesn't resolve again the ones the lock pins.
+      (mapc #'prepare-source sources)
       (unwind-protect
            (let* ((sources-non-local
                     (remove-if (lambda (source)

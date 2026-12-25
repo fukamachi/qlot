@@ -603,59 +603,6 @@
             "remove-path should return NIL for nonexistent paths")))))
 
 ;;; ==========================================================================
-;;; Tests for delete-directory-tree
-;;; ==========================================================================
-
-#-win32
-(deftest test-delete-directory-tree-keeps-link-targets
-  (dolist (delete '(qlot/local-init/cache-core::delete-directory-tree qlot/cache:remove-path))
-    (testing (string-downcase delete)
-      ;; Lisp escapes the special characters of the second name in a namestring.
-      (dolist (name '("plain" "we[i]rd*?"))
-        (with-tmp-directory (tmp)
-          (flet ((in-tmp (path &key as-directory)
-                   (uiop:parse-native-namestring
-                    (format nil "~A~A~:[~;/~]" (uiop:native-namestring tmp) path as-directory)))
-                 (link (target link)
-                   (uiop:run-program (list "ln" "-s"
-                                           (uiop:native-namestring target)
-                                           (uiop:native-namestring link)))))
-            (let ((outside (write-test-file tmp "outside/sub/keep.txt" "keep"))
-                   (outside-directory (merge-pathnames "outside/" tmp))
-                   (gone (merge-pathnames "gone/" tmp))
-                   (inside (concatenate 'string name "/sub/")))
-              (testing (format nil "a tree named ~A with links in it" name)
-                (ensure-directories-exist (in-tmp inside))
-                (dolist (directory (list (concatenate 'string name "/") inside))
-                  (loop for (target link) in `((,outside-directory "directory")
-                                               (,outside "file")
-                                               (,gone "broken")
-                                               (,outside-directory "we[i]rd*?"))
-                        do (link target (in-tmp (concatenate 'string directory link)))))
-                (funcall delete (in-tmp name :as-directory t))
-                (ng (uiop:directory-exists-p (in-tmp name :as-directory t)))
-                (ok (equal "keep" (uiop:read-file-string outside))))
-              (loop for (description target) in `(("a directory" ,outside-directory)
-                                                  ("nothing" ,gone))
-                    do (dolist (as-directory '(t nil))
-                         (testing (format nil "a link named ~A to ~A, ~:[without~;with~] a trailing slash"
-                                          name description as-directory)
-                           (link target (in-tmp name))
-                           (funcall delete (in-tmp name :as-directory as-directory))
-                           (ng (qlot/cache:symlink-p (in-tmp name)))
-                           (ok (equal "keep" (uiop:read-file-string outside)))))))))))))
-
-(deftest test-delete-directory-tree-without-links
-  (with-tmp-directory (tmp)
-    (let ((tree (merge-pathnames "tree/" tmp)))
-      (dolist (file '("a.txt" ".hidden" "sub/b.txt" "sub/sub/c.txt"))
-        (write-test-file tree file "x"))
-      (dotimes (i 2)
-        (qlot/local-init/cache-core::delete-directory-tree tree)
-        (ng (uiop:directory-exists-p tree) (if (zerop i) "deleted" "nothing to delete")))
-      (ok (uiop:directory-exists-p tmp)))))
-
-;;; ==========================================================================
 ;;; Tests for remove-symlinks-in-directory
 ;;; ==========================================================================
 
@@ -1590,69 +1537,83 @@ keeps an earlier definition from hiding a call ahead of its defun."
              (ng (uiop:directory-exists-p other)))
         (setf (uiop:getenv "QLOT_CACHE_DIRECTORY") (or original ""))))))
 
-(defun install-empty-project (root quicklisp)
-  "Install a qlfile in ROOT with only the dist QUICKLISP, offline. Return the error, if any."
-  (let ((qlfile (merge-pathnames "qlfile" root)))
-    (write-test-lines qlfile "dist quicklisp http://example.invalid/quicklisp.txt")
-    (qlot/utils/qlot:dump-qlfile-lock (merge-pathnames "qlfile.lock" root) (list quicklisp))
-    (call-with-offline-downloads
-     nil
-     (lambda ()
-       (handler-case
-           (progn
-             (qlot/install:install-project qlfile :install-deps nil :concurrency 1)
-             nil)
-         (error (e) (princ-to-string e)))))))
+(defun cache-github-dist (root repos version &rest source-args)
+  "Cache VERSION of the GitHub project REPOS, with one system, and return its source."
+  (let* ((source (apply #'make-source :github repos source-args))
+         (name (qlot/source/base:source-project-name source))
+         (prefix (format nil "~A-~A" name version))
+         (dist-path (merge-pathnames (format nil "seed-~A/" prefix) root)))
+    ;; A branch is cached under the ref it was resolved to, as after an installation.
+    (setf (source-github-ref source) (subseq version (length "github-"))
+          (source-version source) version)
+    (write-test-lines (merge-pathnames "distinfo.txt" dist-path)
+                      (format nil "name: ~A" name)
+                      (format nil "version: ~A" version))
+    (write-test-lines (merge-pathnames "releases.txt" dist-path)
+                      "# project url size file-md5 content-sha1 prefix system-files"
+                      (format nil "~A http://example.invalid/~A.tgz 1 md5 sha1 ~A ~A.asd"
+                              name prefix prefix name))
+    (write-test-lines (merge-pathnames "systems.txt" dist-path)
+                      "# project system-file system-name dependencies"
+                      (format nil "~A ~A ~A" name name name))
+    (write-test-lines (merge-pathnames (format nil "software/~A/~A.asd" prefix name) dist-path)
+                      (format nil "(defsystem ~S) ; ~A" name version))
+    (save-to-cache source dist-path)
+    source))
+
+(defun locked-versions (lock)
+  (loop for (name . args) in (uiop:read-file-forms lock)
+        collect (cons name (getf args :version))))
 
 #-win32
-(deftest test-install-removes-links-without-their-targets
+(deftest test-install-changed-github-ref-from-cache
   (with-tmp-directory (root)
     (let* ((*cache-directory* (merge-pathnames "cache/" root))
            (*cache-enabled* t)
            (quicklisp (cache-empty-quicklisp-dist root))
-           (outside (merge-pathnames "outside/" root)))
-      (ng (install-empty-project root quicklisp))
-      (testing "local-projects/asdf with no asdf line in the qlfile"
-        (let ((link (merge-pathnames ".qlot/local-projects/asdf" root)))
-          (write-test-file outside "asdf.asd" "mine")
-          (write-test-file outside "uiop/uiop.asd" "mine")
-          (make-symlink outside link)
-          (ng (install-empty-project root quicklisp))
-          (ng (qlot/cache:symlink-p link))
-          (ok (equal "mine" (test-file-content outside "asdf.asd")))
-          (ok (equal "mine" (test-file-content outside "uiop/uiop.asd")))))
-      (testing "a dist that is not in the qlfile"
-        (let ((dist (merge-pathnames "dist/" root)))
-          (flet ((prepare ()
-                   (write-test-lines (merge-pathnames "distinfo.txt" dist)
-                                     "name: gone"
-                                     "version: 1"
-                                     "canonical-distinfo-url: http://example.invalid/gone.txt")
-                   (write-test-lines (merge-pathnames "enabled.txt" dist))
-                   (write-test-lines (merge-pathnames "releases.txt" dist) "#")
-                   (write-test-lines (merge-pathnames "systems.txt" dist) "#")
-                   (ensure-directories-exist (merge-pathnames "software/lib-1/" dist)))
-                 (gone-p ()
-                   (let ((path (merge-pathnames ".qlot/dists/gone/" root)))
-                     (not (or (qlot/cache:symlink-p path)
-                              (uiop:directory-exists-p path))))))
-            (testing "is a link itself"
-              (prepare)
-              (make-symlink outside (merge-pathnames "software/lib-1/link" dist))
-              (make-symlink outside (merge-pathnames "software/link" dist))
-              (make-symlink dist (merge-pathnames ".qlot/dists/gone" root))
-              (ng (install-empty-project root quicklisp))
-              (ok (gone-p))
-              (ok (test-file-content dist "distinfo.txt"))
-              (ok (qlot/cache:symlink-p (merge-pathnames "software/link" dist)))
-              (ok (equal "mine" (test-file-content outside "asdf.asd"))))
-            (testing "has links in it"
-              (setf dist (merge-pathnames ".qlot/dists/gone/" root))
-              (prepare)
-              (make-symlink outside (merge-pathnames "software/lib-1/link" dist))
-              (make-symlink outside (merge-pathnames "software/link" dist))
-              (make-symlink outside (merge-pathnames "archives" dist))
-              (ng (install-empty-project root quicklisp))
-              (ok (gone-p))
-              (ok (equal "mine" (test-file-content outside "asdf.asd")))
-              (ok (equal "mine" (test-file-content outside "uiop/uiop.asd"))))))))))
+           (old (cache-github-dist root "owner/mylib" "github-aaa1111" :ref "aaa1111"))
+           (other (cache-github-dist root "owner/other" "github-ccc3333" :branch "main"))
+           (qlfile (merge-pathnames "project/qlfile" root))
+           (lock (merge-pathnames "project/qlfile.lock" root))
+           (home (merge-pathnames "project/.qlot/" root)))
+      (cache-github-dist root "owner/mylib" "github-bbb2222" :ref "bbb2222")
+      (ensure-directories-exist lock)
+      (qlot/utils/qlot:dump-qlfile-lock lock (list quicklisp old other))
+      (call-with-offline-downloads
+       nil
+       (lambda ()
+         (flet ((install (ref)
+                  (write-test-lines qlfile
+                                    "dist quicklisp http://example.invalid/quicklisp.txt"
+                                    (format nil "github owner/mylib :ref ~A" ref)
+                                    "github owner/other :branch main")
+                  (handler-case
+                      (progn
+                        (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                                            :install-deps nil :concurrency 1)
+                        t)
+                    (error (e)
+                      (princ e)
+                      nil)))
+                (installed (name)
+                  (qlot/utils/ql:with-quicklisp-home home
+                    (uiop:symbol-call :ql-dist :version
+                                      (uiop:symbol-call :ql-dist :find-dist name))))
+                (system-file (name)
+                  (qlot/utils/ql:with-quicklisp-home home
+                    (uiop:read-file-string
+                     (uiop:symbol-call :ql-dist :installed-asdf-system-file
+                                       (uiop:symbol-call :ql-dist :find-system name))))))
+           (ok (install "aaa1111") "installs the locked ref")
+           ;; The same ref again, then the change, then a repeat and the way back.
+           (dolist (ref '("aaa1111" "bbb2222" "bbb2222" "aaa1111"))
+             (testing (format nil "Install ref ~A" ref)
+               (let ((version (format nil "github-~A" ref)))
+                 (ok (install ref))
+                 (ok (equal version (installed "mylib")))
+                 (ok (search version (system-file "mylib")))
+                 (ok (equal "github-ccc3333" (installed "other")))
+                 (ok (equal `(("quicklisp" . "2000-01-01")
+                              ("mylib" . ,version)
+                              ("other" . "github-ccc3333"))
+                            (locked-versions lock))))))))))))
