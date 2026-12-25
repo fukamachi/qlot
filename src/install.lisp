@@ -64,6 +64,7 @@
                 #:restore-from-cache
                 #:save-to-cache
                 #:validate-dist-installation
+                #:delete-directory-tree
                 #:canonicalize-dist-url
                 #:release-cache-exists-p
                 #:restore-release-from-cache
@@ -190,6 +191,19 @@ This makes Quicklisp recognize the release as installed."
               (release-cache-install-around release next-method)
               (funcall next-method)))))
 
+(defun use-delete-directory-tree-in-quicklisp ()
+  "Make Quicklisp delete directory trees with Qlot's function, as its own follows links.
+Quicklisp does it to uninstall and clean, and to replace software/ of a bundle."
+  (let ((implementation (symbol-value (uiop:find-symbol* '#:*implementation* '#:ql-impl))))
+    ;; The method is defined at load time, once the ql-impl-util package exists.
+    #+mallet (declaim (mallet:suppress-next :no-eval))
+    (eval
+     `(defmethod ,(uiop:find-symbol* '#:%delete-directory-tree '#:ql-impl-util) :around
+          ((implementation ,(class-name (class-of implementation))) pathname)
+        (if (uiop:directory-pathname-p pathname)
+            (delete-directory-tree pathname)
+            (call-next-method))))))
+
 (defun load-release-cache-method ()
   "Set up the archive check, release-level caching and the corresponding uninstall methods.
 Caching itself is left to WITH-RELEASE-CACHE, so this is also for when the cache is disabled.
@@ -218,10 +232,10 @@ Should be called after Quicklisp is loaded."
           ;; installedp returns NIL (system files are gone), and the primary
           ;; uninstall method skips deletion entirely.
           (let* ((base-dir (,base-directory-sym release))
-                 (path (string-right-trim "/" (namestring base-dir))))
+                 (path (uiop:native-namestring base-dir)))
             (when (qlot/cache:symlink-p path)
               (uiop:delete-file-if-exists (,local-archive-file-sym release))
-              (delete-file (parse-namestring path))
+              (delete-directory-tree path)
               (ensure-directories-exist base-dir)))
           (call-next-method)))
       ;; Patch dist-level uninstall to handle symlinked release directories.
@@ -238,9 +252,11 @@ Should be called after Quicklisp is loaded."
       #+mallet (declaim (mallet:suppress-next :no-eval))
       (eval
        `(defmethod ,uninstall-sym :around ((dist ,dist-class-sym))
-          (let ((software-dir (merge-pathnames "software/" (,base-directory-sym dist))))
-            (qlot/cache:remove-symlinks-in-directory software-dir))
+          (let ((base-dir (,base-directory-sym dist)))
+            (unless (qlot/cache:symlink-p base-dir)
+              (qlot/cache:remove-symlinks-in-directory (merge-pathnames "software/" base-dir))))
           (call-next-method))))
+    (use-delete-directory-tree-in-quicklisp)
     (enable-cli-release-cache)
     (setf *release-cache-method-loaded* t)))
 
@@ -552,7 +568,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
   ;; This hides a failure to delete the broken dist, which then stays on disk.
   #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
   (ignore-errors
-    (uiop:delete-directory-tree dist-path :validate t)))
+    (delete-directory-tree dist-path)))
 
 (defun apply-qlfile-to-qlhome (qlfile qlhome &key ignore-lock projects concurrency)
   (check-type concurrency (or null (integer 0)))
@@ -727,7 +743,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
         (t
          (when (uiop:directory-exists-p asdf-dir)
            (message "Removing ASDF at '~A'." asdf-dir)
-           (uiop:delete-directory-tree asdf-dir :validate t :if-does-not-exist :ignore)))))
+           (delete-directory-tree asdf-dir)))))
 
     (with-open-file (out (merge-pathnames #P"source-registry.conf" qlhome)
                          :direction :output

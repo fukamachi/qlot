@@ -32,6 +32,7 @@
                 #:split-path
                 #:staging-path
                 #:symlink-p
+                #:delete-directory-tree
                 #:remove-path
                 #:create-symlink
                 #:stage-directory
@@ -68,6 +69,7 @@
            #:save-release-to-cache
            #:symlink-p
            #:create-symlink
+           #:delete-directory-tree
            #:remove-path
            #:remove-symlinks-in-directory))
 (in-package #:qlot/cache)
@@ -153,11 +155,7 @@
   (dolist (directory (list (metadata-directory)
                            (sources-directory)
                            (releases-directory)))
-    (cond
-      ((symlink-p directory)
-       (remove-path directory))
-      ((uiop:directory-exists-p directory)
-       (uiop:delete-directory-tree directory :validate t)))))
+    (delete-directory-tree directory)))
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
@@ -170,7 +168,7 @@
       ;; Cleanup is best effort. A staging directory that can't be deleted stays, unreported.
       #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
       (ignore-errors
-        (uiop:delete-directory-tree dir :validate t)))))
+        (delete-directory-tree dir)))))
 
 (defgeneric cache-key (source)
   (:documentation "Return list components representing cache path for SOURCE."))
@@ -377,7 +375,9 @@ symlinks-to-directories and dangling symlinks from `(directory ...
 them behind and rmdir then fails with ENOTEMPTY. Enumerate via `find`
 with -print0 instead, which sees them reliably and handles paths with
 embedded newlines."
-  (when (uiop:directory-exists-p directory)
+  ;; Through a link, it would be the links of another directory.
+  (when (and (not (symlink-p directory))
+             (uiop:directory-exists-p directory))
     (let* ((dir (uiop:native-namestring directory))
            (output (handler-case
                        (uiop:run-program
@@ -416,11 +416,11 @@ and unpacks a release into software/, through any link left there."
   (let ((installed (merge-pathnames "installed/" dist-path))
         (software (merge-pathnames "software/" dist-path)))
     (when (uiop:directory-exists-p installed)
-      (uiop:delete-directory-tree installed :validate t))
+      (delete-directory-tree installed))
     (when (uiop:directory-exists-p software)
       ;; Unlink first: the targets are shared with other projects.
       (remove-symlinks-in-directory software)
-      (uiop:delete-directory-tree software :validate t))))
+      (delete-directory-tree software))))
 
 (defun restore-from-cache (source dist-path)
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
@@ -559,12 +559,12 @@ Returns T unless one of them is left only in the cache."
         ;; A leftover staging directory may not exist. This also hides a failure to delete one,
         ;; whose files would then be published with the new entry.
         #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-        (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
+        (ignore-errors (delete-directory-tree metadata-staging))
         (when sources-staging
           ;; A leftover staging directory may not exist. This also hides a failure to delete one,
           ;; whose files would then be published with the new entry.
           #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-          (ignore-errors (uiop:delete-directory-tree sources-staging :validate t)))
+          (ignore-errors (delete-directory-tree sources-staging)))
         (unwind-protect
              (progn
                ;; metadata
@@ -611,12 +611,12 @@ Returns T unless one of them is left only in the cache."
           ;; Cleanup must not replace the error being unwound. A directory that can't be
           ;; deleted stays, unreported.
           #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-          (ignore-errors (uiop:delete-directory-tree metadata-staging :validate t))
+          (ignore-errors (delete-directory-tree metadata-staging))
           (when (and sources-staging restored)
             ;; Cleanup must not replace the error being unwound. A directory that can't be
             ;; deleted stays, unreported.
             #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-            (ignore-errors (uiop:delete-directory-tree sources-staging :validate t))))))))
+            (ignore-errors (delete-directory-tree sources-staging))))))))
 
 (defun parse-releases-txt (dist-path)
   "Parse releases.txt and return an alist mapping prefix to (release-name . system-files)."
