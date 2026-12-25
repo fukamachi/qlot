@@ -156,7 +156,8 @@ This makes Quicklisp recognize the release as installed."
              (prefix (prefix release))
              (software-dir (relative-to dist
                                         (make-pathname :directory '(:relative "software")))))
-        ;; Check cache first
+        (unless dist-url
+          (return-from release-cache-install-impl (funcall default-fn)))
         (cond
           ((release-cache-exists-p dist-url release-name archive-md5)
            ;; Cache hit - try to restore, fall back to normal install on failure

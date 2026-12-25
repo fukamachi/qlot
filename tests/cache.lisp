@@ -166,6 +166,11 @@
         (ng (cached-after-save-p
              (make-source :dist "lib" "https://TOKEN@example.com/dist.txt")
              "dist"))
+        (ng (cached-after-save-p
+             (make-instance 'qlot/source/ql-dist:source-ql-dist
+                            :project-name "lib" :dist-name "private" :%version :latest
+                            :distribution "https://TOKEN@example.com/dist.txt")
+             "ql-dist"))
         (ng (uiop:directory-exists-p *cache-directory*)
             "Nothing is written to the cache")
         (ok (cached-after-save-p

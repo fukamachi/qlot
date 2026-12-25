@@ -623,11 +623,17 @@ status (NIL when it returns) and everything it printed."
     ;; Comments inside the entry are kept, above it
     (check (sectioned "(:overrides" "  (\"new\" ; why ) \"" "   :ql #| old |# \"1;\"))")
            '("new")
-           (sectioned "(:overrides" "  ; why ) \"" "  #| old |#" "  (\"new\"))"))
-    ;; Two entries of the name in one section
-    (check (sectioned "(:overrides" "  (\"new\")" "  (\"a\")" "  (\"new\" :ql-dist \"d\"))")
-           '("ql new 1")
-           (sectioned "(:overrides" "  (\"new\" :ql \"1\")" "  (\"a\")" "  )"))))
+           (sectioned "(:overrides" "  ; why ) \"" "  #| old |#" "  (\"new\"))")))
+  (let ((content (sectioned "(:overrides" "  (\"new\")" "  (\"a\")" "  (\"new\" :ql-dist \"d\"))")))
+    (with-tmp-directory (tmp)
+      (let ((file (merge-pathnames "qlfile" tmp)))
+        (write-file file content)
+        (dolist (argv '(("add" "--no-install" "new") ("remove" "--no-install" "new")))
+          (multiple-value-bind (status output) (run-qlot tmp argv)
+            (ok (and status (not (zerop status))))
+            (ok (search "line 5" output))
+            (ok (search "line 7" output)))
+          (ok (equalp (read-bytes file) (utf-8 content))))))))
 
 (deftest add-refuses
   (dolist (case '(("(\"other\" :github \"owner/new\")" "owner/new")

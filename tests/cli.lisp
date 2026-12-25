@@ -30,7 +30,8 @@
   (:import-from #:qlot/utils/ql
                 #:quicklisp-distinfo-url)
   (:import-from #:qlot/main)
-  (:import-from #:bordeaux-threads))
+  (:import-from #:bordeaux-threads)
+  (:import-from #:ironclad))
 (in-package #:qlot-tests/cli)
 
 (defun make-missing-lock-fixture (dir)
@@ -66,6 +67,13 @@
         (collect (asdf:find-system name nil))
         (collect (asdf:find-system (asdf:primary-system-name name) nil))))
     (nreverse dirs)))
+
+(defun child-lisp-command (lisp-args)
+  (if (find-package "ROSWELL")
+      (list* "ros" "run" "--" lisp-args)
+      (list* #+sbcl (namestring sb-ext:*runtime-pathname*)
+             #-sbcl "sbcl"
+             lisp-args)))
 
 (defun run-exec-subprocess (project-dir inner-cmd)
   "Run qlot-command-exec in a fresh SBCL chdir'd to PROJECT-DIR, with INNER-CMD
@@ -105,11 +113,7 @@
                           "--eval" "(asdf:load-system :qlot/cli)"
                           "--eval" setup-form
                           "--eval" exec-form))
-         (command (if (find-package "ROSWELL")
-                      (list* "ros" "run" "--" lisp-args)
-                      (list* #+sbcl (namestring sb-ext:*runtime-pathname*)
-                             #-sbcl "sbcl"
-                             lisp-args))))
+         (command (child-lisp-command lisp-args)))
     (uiop:run-program command
                       :output :string
                       :error-output :string
@@ -788,11 +792,7 @@
                              "--eval" "(require :asdf)"
                              "--load" (uiop:native-namestring loader))))
         (multiple-value-bind (output error-output status)
-            (uiop:run-program (if (find-package "ROSWELL")
-                                  (list* "ros" "run" "--" lisp-args)
-                                  (list* #+sbcl (namestring sb-ext:*runtime-pathname*)
-                                         #-sbcl "sbcl"
-                                         lisp-args))
+            (uiop:run-program (child-lisp-command lisp-args)
                               :output :string
                               :error-output :string
                               :ignore-error-status t)
@@ -887,6 +887,26 @@
        (uiop:file-exists-p (merge-pathnames "system-index.txt" directory))
        (uiop:file-exists-p (merge-pathnames "software/dep-1/dep.asd" directory))
        t))
+
+(deftest bundle-refuses-unconditional-missing-dependency
+  (dolist (local-p '(nil t))
+    (with-tmp-directory (root)
+      (with-tmp-directory (local)
+        (make-bundle-project root)
+        (put-file root ".qlot/dists/test/systems.txt" "#" "dep dep dep qlot-test-absent")
+        (put-file root ".qlot/dists/test/software/dep-1/dep.asd"
+                  "(defsystem \"dep\" :depends-on ((:feature :miser \"qlot-test-absent\")))")
+        (cond
+          (local-p
+           (put-file root "qlfile" "(:qlot \"2.0\")"
+                     (format nil "(:overrides (\"local\" :path ~S))" (namestring local)))
+           (put-file root "app.asd" "(defsystem \"app\" :depends-on (\"dep\" \"local\"))")
+           (put-file local "local.asd" "(defsystem \"local\" :depends-on (\"qlot-test-absent\"))"))
+          (t
+           (put-file root "app.asd" "(defsystem \"app\" :depends-on (\"dep\" \"qlot-test-absent\"))")))
+        (multiple-value-bind (status output) (run-cli root "bundle")
+          (ok (eql status -1) output)
+          (ok (search "System \"qlot-test-absent\" not found" output)))))))
 
 (deftest bundle-refuses-to-replace-what-is-not-a-bundle
   (with-tmp-directory (root)
@@ -1372,3 +1392,229 @@
                  (ok (zerop status) stderr)
                  (ok (equal stdout outside)))))
         (set-env "PATH" path)))))
+
+#-win32
+(deftest first-setup-registers-its-own-qlot
+  (with-tmp-directory (tmp)
+    (let ((script (merge-pathnames "scripts/setup.sh" tmp))
+          (other (merge-pathnames "other/" tmp)))
+      (uiop:copy-file (merge-pathnames "scripts/setup.sh" (asdf:system-source-directory :qlot))
+                      (ensure-directories-exist script))
+      (put-file other "qlot.asd"
+                "(format t \"OTHER-ASD-EVALUATED~%\")"
+                "(asdf:defsystem \"qlot\")")
+      (put-file tmp "qlot.asd"
+                "(asdf:defsystem \"qlot\")"
+                "(asdf:defsystem \"qlot/install/quicklisp\" :components ((:file \"installer\")))")
+      (put-file tmp "installer.lisp"
+                "(defpackage :qlot/install/quicklisp (:use :cl) (:export :install-quicklisp))"
+                "(in-package :qlot/install/quicklisp)"
+                "(defun install-quicklisp (root)"
+                "  (let ((setup (merge-pathnames \"setup.lisp\" root)))"
+                "    (ensure-directories-exist setup)"
+                "    (with-open-file (out setup :direction :output)"
+                "      (write-line \"(require :asdf)\" out)"
+                "      (write-line \"(asdf:find-system :qlot nil)\" out)"
+                "      (write-line \"(defpackage :ql-dist (:use :cl) (:export :install-dist))\" out)"
+                "      (write-line \"(defun ql-dist:install-dist (&rest args) (declare (ignore args)))\" out)"
+                "      (write-line \"(defpackage :ql (:use :cl) (:export :quickload))\" out)"
+                "      (write-line \"(defun ql:quickload (&rest args) (declare (ignore args)))\" out))))")
+      (ensure-directories-exist
+       (merge-pathnames ".qlot/local-projects/cl-plus-ssl-6f2054573e91fc786baa1284722014cf6e792524/" tmp))
+      (multiple-value-bind (output stderr status)
+          (uiop:run-program (list "env" (format nil "CL_SOURCE_REGISTRY=~A" other)
+                                  "sh" (namestring script))
+                            :output :string :error-output :string :ignore-error-status t)
+        (ok (zerop status) stderr)
+        (ng (search "OTHER-ASD-EVALUATED" output))))))
+
+(deftest sectioned-duplicates-name-both-lines
+  (dolist (section '(("(:overrides" "  (\"a\" :ql-dist \"one\")" "  (\"a\" :ql-dist \"two\"))")
+                     ("(:dev-dependencies" "  (\"a\" :git \"https://example.org/a\")" "  (\"a\"))")
+                     ("(:dists" "  (:dist \"one\" \"https://example.org/one.txt\")" "  (:dist \"one\" \"https://example.org/two.txt\"))")
+                     ("(:dists" "  (:quicklisp)" "  (:dist \"quicklisp\" \"https://example.org/one.txt\"))")))
+    (with-tmp-directory (tmp)
+      (let ((file (merge-pathnames "qlfile" tmp)))
+        (with-open-file (out file :direction :output)
+          (format out "(:qlot \"2.0\")~%~{~A~%~}" section))
+        (multiple-value-bind (status output) (run-cli tmp "install" "--no-deps")
+          (ok (eql status -1))
+          (ok (search "line 3" output))
+          (ok (search "line 4" output)))))))
+
+(deftest sectioned-running-version-is-readable
+  (with-tmp-directory (tmp)
+    (install-empty-quicklisp-dist tmp)
+    (let* ((file (merge-pathnames "qlfile" tmp))
+           (system (asdf:find-system :qlot))
+           (running (asdf:component-version system)))
+      (flet ((check (version accepted)
+               (with-open-file (out file :direction :output :if-exists :supersede)
+                 (format out "(:qlot ~S)~%(:dists (:dist \"quicklisp\" ~S))~%" version *offline-quicklisp*))
+               (multiple-value-bind (status output) (run-cli tmp "install" "--no-deps")
+                 (ok (eq accepted (null status)) output)
+                 (when (uiop:version< (asdf:component-version system) version)
+                   (ok (search "Upgrade Qlot" output))))))
+        (dolist (version (list "2.0" "2.0.0" running))
+          (check version t))
+        (check "1.9" nil)
+        (unwind-protect
+             (progn
+               (setf (asdf:component-version system) "2.5.1")
+               (dolist (version '("2.1" "2.5" "2.5.1"))
+                 (check version t))
+               (check "2.5.2" nil))
+          (setf (asdf:component-version system) running))))))
+
+(deftest migrate-through-lisp-api
+  (call-with-api-project
+   (lambda (tmp)
+     (let ((file (put-file tmp "qlfile" "ql a")))
+       (qlot:migrate)
+       (let ((migrated (uiop:read-file-string file)))
+         (ok (search "(:qlot \"2.0\")" migrated))
+         (put-file tmp "qlfile" "ql a")
+         (run-cli tmp "migrate")
+         (ok (equal migrated (uiop:read-file-string file))))))))
+
+#+(and sbcl (not win32))
+(deftest failing-edit-keeps-link-and-mode
+  (dolist (command '("add" "remove"))
+    (dolist (case '((t #o644) (t #o444) (nil #o444)))
+      (destructuring-bind (linked mode) case
+        (with-tmp-directory (tmp)
+          (install-empty-quicklisp-dist tmp)
+          (let* ((file (merge-pathnames "qlfile" tmp))
+                 (target (if linked (merge-pathnames "original" tmp) file))
+                 (missing (namestring (merge-pathnames "missing/" tmp)))
+                 (content (format nil "(:qlot \"2.0\")~%(:dists (:dist \"quicklisp\" ~S))~%(:overrides (\"a\")~A)~%"
+                                  *offline-quicklisp*
+                                  (if (equal command "remove")
+                                      (format nil " (\"broken\" :git ~S)" missing) ""))))
+            (with-open-file (out target :direction :output)
+              (write-string content out))
+            (when linked (create-symlink target file))
+            (sb-posix:chmod (namestring target) mode)
+            (multiple-value-bind (status output)
+                (if (equal command "add")
+                    (run-cli tmp command "git" "broken" missing)
+                    (run-cli tmp command "a"))
+              (ok (eql status -1))
+              (ok (eq linked (not (null (symlink-p file)))))
+              (ok (equal content (uiop:read-file-string target)))
+              (ok (= mode (logand #o777 (sb-posix:stat-mode (sb-posix:stat (namestring target))))))
+              (ng (search "not writable" output)))))))))
+
+#-win32
+(deftest canonical-dist-token-is-not-a-cache-path
+  (dolist (quickload-p '(nil t))
+    (with-tmp-directory (tmp)
+      (install-empty-quicklisp-dist tmp)
+      (install-quicklisp (merge-pathnames ".qlot/" tmp))
+      (let* ((dist (merge-pathnames ".qlot/dists/quicklisp/" tmp))
+             (archive (ensure-directories-exist (merge-pathnames "archives/token-lib.tgz" dist)))
+             (cache (merge-pathnames "cache/" tmp))
+             (*cache-directory* cache)
+             (*cache-enabled* t))
+        (with-tmp-directory (source)
+          (put-file source "token-lib-1/token-lib.asd" "(asdf:defsystem \"token-lib\")")
+          (uiop:run-program (list "tar" "czf" (namestring archive) "token-lib-1") :directory source))
+        (put-file dist "distinfo.txt" "name: quicklisp" "version: 2000-01-01"
+                  (format nil "distinfo-subscription-url: ~A" *offline-quicklisp*)
+                  "canonical-distinfo-url: https://TOKEN@example.invalid/quicklisp.txt"
+                  "release-index-url: https://example.invalid/releases.txt"
+                  "system-index-url: https://example.invalid/systems.txt")
+        (put-file dist "enabled.txt")
+        (put-file dist "systems.txt" "#" "token-lib token-lib token-lib")
+        (put-file dist "releases.txt" "#"
+                  (format nil "token-lib https://example.invalid/token-lib.tgz ~D ~A sha1 token-lib-1 token-lib.asd"
+                          (with-open-file (in archive :element-type '(unsigned-byte 8)) (file-length in))
+                          (ironclad:byte-array-to-hex-string (ironclad:digest-file :md5 archive))))
+        (put-file tmp "qlfile" "(:qlot \"2.0\")"
+                  (format nil "(:dists (:dist \"quicklisp\" ~S))" *offline-quicklisp*))
+        (put-file tmp "app.asd" "(asdf:defsystem \"app\" :depends-on (\"token-lib\"))")
+        (call-with-environment
+         (list (cons "QLOT_CACHE_DIRECTORY" (namestring cache)) (cons "QLOT_NO_CACHE" nil))
+         (lambda ()
+           (multiple-value-bind (status output)
+               (apply #'run-cli tmp "install" (when quickload-p '("--no-deps")))
+             (ok (null status) output))
+           (when quickload-p
+             (multiple-value-bind (output stderr status)
+                 (uiop:run-program (child-lisp-command
+                                    (list "--noinform" "--non-interactive" "--load"
+                                          (namestring (merge-pathnames ".qlot/setup.lisp" tmp))
+                                          "--eval" "(ql:quickload \"token-lib\")"))
+                                   :directory tmp :output :string :error-output :string :ignore-error-status t)
+               (declare (ignore output))
+               (ok (zerop status) stderr)))
+           (ok (uiop:file-exists-p (merge-pathnames "software/token-lib-1/token-lib.asd" dist)))
+           (ng (search "TOKEN" (uiop:run-program (list "find" (namestring cache) "-name" "*TOKEN*")
+                                                  :output :string)))
+           (unless quickload-p
+             (let* ((file (put-file tmp "qlfile" "(:qlot \"2.0\")"
+                                    "(:dists (:dist \"quicklisp\" \"https://TOKEN@example.invalid/quicklisp.txt\"))"
+                                    "(:overrides (\"token-lib\" :ql-dist \"quicklisp\"))"))
+                    (source (second (read-qlfile-for-install file :ignore-lock t :silent t)))
+                    (*cache-directory* (merge-pathnames "source-cache/" tmp)))
+               (setf (source-version source) "ql-dist-2000-01-01")
+               (handler-bind ((warning #'muffle-warning))
+                 (qlot/cache:save-to-cache source dist))
+               (ng (uiop:directory-exists-p *cache-directory*))))))))))
+
+#-win32
+(deftest unreadable-cache-version-disables-cache
+  (dolist (directory-p '(t nil))
+    (with-tmp-directory (tmp)
+      (install-empty-quicklisp-dist tmp)
+      (let* ((cache (merge-pathnames "cache/" tmp))
+             (version (merge-pathnames "VERSION" cache))
+             (*cache-directory* cache)
+             (*cache-enabled* t)
+             (original-directory (uiop:getenv "QLOT_CACHE_DIRECTORY")))
+        (with-open-file (out (merge-pathnames "qlfile" tmp) :direction :output)
+          (format out "(:qlot \"2.0\")~%(:dists (:dist \"quicklisp\" ~S))~%" *offline-quicklisp*))
+        (if directory-p
+            (ensure-directories-exist (uiop:ensure-directory-pathname version))
+            (progn
+              (with-open-file (out (ensure-directories-exist version) :direction :output)
+                (write-string "1" out))
+              (uiop:run-program (list "chmod" "000" (namestring version)))))
+        (unwind-protect
+             (multiple-value-bind (status output)
+                 (run-cli tmp "install" "--no-deps" "--cache" (namestring cache))
+               (ok (null status))
+               (ok (search "VERSION" output))
+               (ng *cache-enabled*))
+          (set-env "QLOT_CACHE_DIRECTORY" original-directory)
+          (unless directory-p
+            (uiop:run-program (list "chmod" "600" (namestring version)))))))))
+
+(deftest migrated-quicklisp-keeps-aliased-lock
+  (with-tmp-directory (tmp)
+    (let ((file (merge-pathnames "qlfile" tmp))
+          (lock (merge-pathnames "qlfile.lock" tmp))
+          (url (quicklisp-distinfo-url)))
+      (with-open-file (out file :direction :output)
+        (write-string "(:qlot \"2.0\")
+(:dists (:quicklisp))
+(:overrides (\"a\" :ql-dist \"quicklisp\"))
+" out))
+      (with-open-file (out lock :direction :output)
+        (format out "(\"myql\" :class qlot/source/dist:source-dist :initargs (:distribution ~S :%version :latest) :version \"2020-01-01\")~%" url)
+        (format out "(\"a\" :class qlot/source/ql-dist:source-ql-dist :initargs (:dist-name \"myql\" :%version :latest) :distribution ~S :distinfo ~S :dist-name \"myql\" :version \"ql-dist-2020-01-01\")~%" url url))
+      (put-file tmp ".qlot/setup.lisp")
+      (dolist (dist '(("quicklisp" "2020-01-01") ("a" "ql-dist-2020-01-01")))
+        (destructuring-bind (name version) dist
+          (let ((directory (merge-pathnames (format nil ".qlot/dists/~A/" name) tmp)))
+            (put-file directory "distinfo.txt" (format nil "name: ~A" name)
+                      (format nil "version: ~A" version)
+                      (format nil "distinfo-subscription-url: ~A" url))
+            (put-file directory "enabled.txt")
+            (put-file directory "releases.txt" "#")
+            (put-file directory "systems.txt" "#"))))
+      (multiple-value-bind (status output) (run-cli tmp "install" "--no-deps")
+        (ok (null status) output))
+      (let ((sources (read-qlfile-for-install file :silent t)))
+        (ok (equal (mapcar #'source-project-name sources) '("quicklisp" "a")))
+        (ok (equal (mapcar #'source-version sources) '("2020-01-01" "ql-dist-2020-01-01")))))))

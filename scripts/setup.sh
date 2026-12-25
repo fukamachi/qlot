@@ -41,6 +41,8 @@ if [ ! -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ]; then
       --eval "(qlot/install/quicklisp:install-quicklisp \"$lisp_source_dir/.qlot/\")"
     if [ ! -d "$QLOT_SOURCE_DIR/.qlot/dists/quicklisp" ]; then
       $lisp --noinform --no-sysinit --no-userinit --non-interactive \
+        --eval '(require :asdf)' \
+        --eval "$register" \
         --load "$QLOT_SOURCE_DIR/.qlot/setup.lisp" \
         --eval '(ql-dist:install-dist "https://beta.quicklisp.org/dist/quicklisp.txt" :prompt nil)'
     fi

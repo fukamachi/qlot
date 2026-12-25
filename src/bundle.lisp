@@ -3,7 +3,8 @@
   (:import-from #:qlot/utils/project
                 #:check-local-quicklisp
                 #:qlot-directory-not-found
-                #:local-quicklisp-home)
+                #:local-quicklisp-home
+                #:unconditional-project-dependency-p)
   (:import-from #:qlot/utils/dependencies
                 #:project-dependencies-in-child-process)
   (:import-from #:qlot/utils/ql
@@ -261,7 +262,14 @@ Non-existent paths are skipped. A local project that is already there is left as
                                        (let ((name (uiop:symbol-call '#:ql-bundle '#:system-not-found-system e)))
                                          (when (or (asdf:find-system name nil)
                                                    (member name omitted :test #'string=)
-                                                   (when (only-feature-conditional-p name dependencies)
+                                                   (when (and (only-feature-conditional-p name dependencies)
+                                                              (not (unconditional-project-dependency-p
+                                                                    name project-root :exclude exclude
+                                                                    :ignore-directories (list bundle-directory)))
+                                                              (not (some (lambda (path)
+                                                                           (unconditional-project-dependency-p
+                                                                            name path :ignore-directories (list bundle-directory)))
+                                                                         local-project-paths)))
                                                      (message "Omitting '~A': no dist has it, and it is only required under a feature condition."
                                                               name)
                                                      (push name omitted)))
