@@ -45,7 +45,7 @@ if [ ! -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ] && \
   exit 1
 fi
 
-ln -sf "$QLOT_SOURCE_DIR/bin/qlot" "$QLOT_BIN_DIR/qlot"
+ln -sf "$QLOT_SOURCE_DIR/bin/qlot2" "$QLOT_BIN_DIR/qlot2"
 
 if [ "$(id -u)" -eq 0 ]; then
   REGISTRY_DIR=/usr/local/share/common-lisp/systems

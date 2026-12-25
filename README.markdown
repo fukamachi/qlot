@@ -7,7 +7,8 @@
 
 ## Trying Qlot 2.0
 
-This is the `next` branch, where Qlot 2.0 is developed. You can try it beside a released Qlot: it lives in its own directory and is run as `qlot-next`, and nothing the released Qlot installed is touched.
+This is the `next` branch, where Qlot 2.0 is developed. You can try it beside a released Qlot: it lives in its own directory and is run as `qlot2`, beside the released `qlot` command. Both use the same project-local `.qlot/` and shared cache (normally `$HOME/.cache/qlot/`). Qlot 2 can change the dependencies installed in a project and migrate its qlfile.
+The released `qlot` cannot read a `qlfile` written by `qlot2 init` or `qlot2 migrate`.
 
 On Linux and macOS:
 
@@ -15,18 +16,24 @@ On Linux and macOS:
 $ git clone --branch next https://github.com/fukamachi/qlot ~/.local/share/qlot-next
 $ ~/.local/share/qlot-next/scripts/setup.sh
 $ mkdir -p ~/.local/bin
-$ ln -s ~/.local/share/qlot-next/bin/qlot ~/.local/bin/qlot-next
-$ qlot-next --version
+$ ln -s "$HOME/.local/share/qlot-next/bin/qlot2" "$HOME/.local/bin/qlot2"
+$ qlot2 --version
 Qlot 2.0.0 (in development)
 ```
 
-`~/.local/bin` needs to be in your `PATH`.
-
-Windows is not covered yet.
+`$HOME/.local/bin` needs to be in your `PATH`. Windows can use the Roswell script below.
 
 To update it, run `git -C ~/.local/share/qlot-next pull` and then `scripts/setup.sh` there again.
 
-Note that `qlot` called inside `qlot-next exec` is the released one.
+If you already installed the development version as `qlot-next`, update the checkout as above. Replace its old symbolic link, which now points to a missing file:
+
+```shell
+$ unlink "$HOME/.local/bin/qlot-next"
+$ ln -s "$HOME/.local/share/qlot-next/bin/qlot2" "$HOME/.local/bin/qlot2"
+```
+
+A `qlot` called inside `qlot2 exec` is still the released command on your PATH.
+Both versions use the ASDF system and Lisp package `qlot`, so a Lisp image or Roswell installation holds one version at a time.
 
 ## Table of Contents
 
@@ -34,7 +41,7 @@ Note that `qlot` called inside `qlot-next exec` is the released one.
 * [What Qlot is trying to solve](#what-qlot-is-trying-to-solve)
 * [Requirements](#requirements)
 * [Installation](#installation)
-  * [Automatic installer](#automatic-installer-recommended)
+  * [Automatic installer](#automatic-installer-released-qlot)
   * [via Roswell](#via-roswell)
   * [via Quicklisp](#via-quicklisp)
   * [Manual installation](#manual-installation)
@@ -64,29 +71,29 @@ Note that `qlot` called inside `qlot-next exec` is the released one.
 $ cd /path/to/myapp
 
 # Initialize the project to start using Qlot.
-$ qlot init
+$ qlot2 init
 
 # Install libraries project-locally.
-$ qlot install
+$ qlot2 install
 
 # Add the upstream version of a library
-$ qlot add mito --upstream
+$ qlot2 add mito --upstream
 
 # Add a library from GitHub
-$ qlot add fukamachi/anypool
+$ qlot2 add fukamachi/anypool
 
 # Update specific libraries
-$ qlot update mito
+$ qlot2 update mito
 
 # Run a REPL with a project-local Quicklisp
-$ qlot exec sbcl
+$ qlot2 exec sbcl
 ```
 
 ### REPL (experimental)
 
 ```common-lisp
 ;; Move to the project root
-;; (not necessary if the REPL is invoked by 'qlot exec')
+;; (not necessary if the REPL is invoked by 'qlot2 exec')
 (setf qlot:*project-root* #P"/path/to/project/")
 
 ;; Initialize the project to start using Qlot.
@@ -129,7 +136,7 @@ This is what Qlot is trying to solve.
 
 ## Installation
 
-### Automatic installer (recommended)
+### Automatic installer (released Qlot)
 
 ```shell
 $ curl -L https://qlot.tech/installer | sh
@@ -166,6 +173,17 @@ $ which qlot
 
 Run `ros update qlot` to update Qlot.
 
+To try Qlot 2 with Roswell, clone the next branch and install its scripts from the checkout.
+
+```shell
+$ git clone --branch next https://github.com/fukamachi/qlot
+$ cd qlot
+$ ros -S "$PWD" install qlot
+```
+
+This installs the `qlot2` script into `$HOME/.roswell/bin`, and running `git pull` and `ros -S "$PWD" install qlot` updates it.
+Both versions share the ASDF system `qlot`, so a Roswell installation holds only one version at a time.
+
 ### via Quicklisp
 
 If [Quicklisp](https://www.quicklisp.org/) is set up on your home directory, Qlot can be installed by `ql:quickload`.
@@ -200,8 +218,10 @@ $ sudo scripts/install.sh
 
 ### Install from source
 
+These steps install the `qlot2` command.
+
 ```shell
-$ git clone https://github.com/fukamachi/qlot
+$ git clone --branch next https://github.com/fukamachi/qlot
 $ cd qlot
 $ scripts/setup.sh
 $ sudo scripts/install.sh
@@ -216,13 +236,13 @@ To update Qlot, run `git pull && scripts/setup.sh`.
 [![Docker Pulls](https://img.shields.io/docker/pulls/fukamachi/qlot.svg)](https://hub.docker.com/r/fukamachi/qlot/)
 
 ```shell
-$ docker run --rm -it fukamachi/qlot
+$ docker run --rm -it fukamachi/qlot:next
 ```
 
 You can build it by yourself with `docker build`:
 
 ```shell
-$ git clone https://github.com/fukamachi/qlot
+$ git clone --branch next https://github.com/fukamachi/qlot
 $ cd qlot
 $ docker build -t qlot .
 ```
@@ -253,10 +273,10 @@ Qlot sends requests through the proxy in `http_proxy` (or `HTTP_PROXY`). For HTT
 ### Start using Qlot
 
 ```
-$ qlot init
+$ qlot2 init
 ```
 
-It creates "qlfile" at the root of your project directory, and adds "/.qlot/" to ".gitignore" if the directory is a Git repository. Then run `qlot install`, which creates "qlfile.lock" and a directory ".qlot/".
+It creates "qlfile" at the root of your project directory, and adds "/.qlot/" to ".gitignore" if the directory is a Git repository. Then run `qlot2 install`, which creates "qlfile.lock" and a directory ".qlot/".
 
 `qlfile` is a file clarifying the project dependencies. See [qlfile syntax](#qlfile-syntax) for the details.
 
@@ -271,26 +291,26 @@ $ git commit -m 'Start using Qlot.'
 
 ### Adding a new dependency
 
-To use a library from Quicklisp, add it to `:depends-on` in your `.asd` file and run `qlot install`. It needs no entry in `qlfile`. Use `qlot add` for a library from another source, or to choose its version:
+To use a library from Quicklisp, add it to `:depends-on` in your `.asd` file and run `qlot2 install`. It needs no entry in `qlfile`. Use `qlot2 add` for a library from another source, or to choose its version:
 
 ```
-$ qlot add <library name>              # Add an entry for a Quicklisp library to qlfile
-$ qlot add <library name> --upstream   # Add an upstream version of a Quicklisp library
-$ qlot add <username/repository>       # Add a new library from a GitHub repository
+$ qlot2 add <library name>              # Add an entry for a Quicklisp library to qlfile
+$ qlot2 add <library name> --upstream   # Add an upstream version of a Quicklisp library
+$ qlot2 add <username/repository>       # Add a new library from a GitHub repository
 ```
 
-You can also edit a `qlfile` file directly. See [qlfile syntax](#qlfile-syntax) section to know how to write it. Be sure to run `qlot install` to install new dependencies.
+You can also edit a `qlfile` file directly. See [qlfile syntax](#qlfile-syntax) section to know how to write it. Be sure to run `qlot2 install` to install new dependencies.
 
 ### Updating the project-local Quicklisp
 
 You can update the version of dependencies via:
 
 ```
-$ qlot update
+$ qlot2 update
 
 # Update a specific project
-$ qlot update mito
-$ qlot update mito sxql
+$ qlot2 update mito
+$ qlot2 update mito sxql
 ```
 
 It will also overwrite `qlfile.lock`.
@@ -299,105 +319,105 @@ It will also overwrite `qlfile.lock`.
 
 ### install
 
-`qlot install` will install Quicklisp and libraries that are declared in `qlfile` project-locally. `qlfile.lock` will be used with precedence if it exists.
+`qlot2 install` will install Quicklisp and libraries that are declared in `qlfile` project-locally. `qlfile.lock` will be used with precedence if it exists.
 
 ```
-$ qlot install
-$ qlot install --no-cache   # Disable shared cache for this invocation
+$ qlot2 install
+$ qlot2 install --no-cache   # Disable shared cache for this invocation
 ```
 
 ### update
 
-`qlot update` will update the project-local `.qlot/` directory using `qlfile`.
+`qlot2 update` will update the project-local `.qlot/` directory using `qlfile`.
 
 ```
-$ qlot update
-$ qlot update --no-cache    # Disable shared cache for this invocation
+$ qlot2 update
+$ qlot2 update --no-cache    # Disable shared cache for this invocation
 
 # Update a specific project
-$ qlot update mito
-$ qlot update mito sxql
+$ qlot2 update mito
+$ qlot2 update mito sxql
 ```
 
 ### add
 
-`qlot add` will add an entry to `qlfile` and invoke `qlot install` internally. It replaces an existing entry if a library with the same name already exists. A missing or empty `qlfile` is created.
+`qlot2 add` will add an entry to `qlfile` and invoke `qlot2 install` internally. It replaces an existing entry if a library with the same name already exists. A missing or empty `qlfile` is created.
 
-It takes a source, a name and the arguments of the source, as in `qlot add git datafly https://github.com/fukamachi/datafly.git`. The source can be left out for Quicklisp and GitHub. With `--dev`, the library goes into `:dev-dependencies`.
+It takes a source, a name and the arguments of the source, as in `qlot2 add git datafly https://github.com/fukamachi/datafly.git`. The source can be left out for Quicklisp and GitHub. With `--dev`, the library goes into `:dev-dependencies`.
 
 ```
-$ qlot add mito                                # ("mito")
-$ qlot add mito --upstream                     # ("mito" :ql :upstream)
-$ qlot add fukamachi/datafly                   # ("datafly" :github "fukamachi/datafly")
-$ qlot add fukamachi/datafly --branch stable   # ("datafly" :github "fukamachi/datafly" :branch "stable")
-$ qlot add ultralisp egao1980-cl-idna          # ("egao1980-cl-idna" :ultralisp :latest)
-$ qlot add --dev fukamachi/rove                # into :dev-dependencies
+$ qlot2 add mito                                # ("mito")
+$ qlot2 add mito --upstream                     # ("mito" :ql :upstream)
+$ qlot2 add fukamachi/datafly                   # ("datafly" :github "fukamachi/datafly")
+$ qlot2 add fukamachi/datafly --branch stable   # ("datafly" :github "fukamachi/datafly" :branch "stable")
+$ qlot2 add ultralisp egao1980-cl-idna          # ("egao1980-cl-idna" :ultralisp :latest)
+$ qlot2 add --dev fukamachi/rove                # into :dev-dependencies
 ```
 
 ### remove
 
-`qlot remove` will remove libraries from `qlfile` and invoke `qlot install` internally.
+`qlot2 remove` will remove libraries from `qlfile` and invoke `qlot2 install` internally.
 
 ```
-$ qlot remove mito
-$ qlot remove mito datafly   # can specify multiple names
+$ qlot2 remove mito
+$ qlot2 remove mito datafly   # can specify multiple names
 ```
 
 ### migrate
 
-`qlot migrate` rewrites a `qlfile` of the old form into sections. See [Migrating an old qlfile](#migrating-an-old-qlfile).
+`qlot2 migrate` rewrites a `qlfile` of the old form into sections. See [Migrating an old qlfile](#migrating-an-old-qlfile).
 
 ### exec
 
-`qlot exec` does following:
+`qlot2 exec` does following:
 
 * configures ASDF's source registries;
 * executes given command with arguments.
 
 Here are few useful commands:
 
-* `qlot exec ros emacs` - starts Emacs for development. Inferior lisp will use only
-  systems, installed by `qlot install`. If you want to use systems from directories other than
-  current and `./.qlot/`, then set `CL_SOURCE_REGISTRY` variable before starting `qlot`.
+* `qlot2 exec ros emacs` - starts Emacs for development. Inferior lisp will use only
+  systems, installed by `qlot2 install`. If you want to use systems from directories other than
+  current and `./.qlot/`, then set `CL_SOURCE_REGISTRY` variable before starting `qlot2`.
   This can be useful in case, if you have development versions of some systems, for example,
   in `~/common-lisp/` directory and want to use them during project development:
 
   ```
-  CL_SOURCE_REGISTRY=~/common-lisp// qlot exec ros emacs
+  CL_SOURCE_REGISTRY="$HOME/common-lisp//" qlot2 exec ros emacs
   ```
 
   Read more about `CL_SOURCE_REGISTRY` in
   [asdf's documentation](https://common-lisp.net/project/asdf/asdf/Shell_002dfriendly-syntax-for-configuration.html).
-* `qlot exec ros build some-app.ros` - another command, useful, to build a binary
+* `qlot2 exec ros build some-app.ros` - another command, useful, to build a binary
   from systems, fixed in `qlfile` and `qlfile.lock`. This way you can be sure that your builds are stable.
 
 ### bundle
 
-`qlot bundle` collects and copies all dependencies into a dedicated directory, making your application runnable without requiring Qlot or Quicklisp at runtime.
+`qlot2 bundle` collects and copies all dependencies into a dedicated directory, making your application runnable without requiring Qlot or Quicklisp at runtime.
 
 ```
-$ qlot bundle                           # Install into '.bundle-libs'
-$ qlot bundle --exclude myapp-test      # Install dependencies except for myapp-test
-$ qlot bundle --output vendor           # Install into 'vendor'
+$ qlot2 bundle                           # Install into '.bundle-libs'
+$ qlot2 bundle --exclude myapp-test      # Install dependencies except for myapp-test
+$ qlot2 bundle --output vendor           # Install into 'vendor'
 ```
 
 To load the bundled libraries, simply load `.bundle-libs/setup.lisp`.
 
-`qlot bundle` is ideal for creating self-contained Common Lisp projects, enabling reliable and portable deployment.
+`qlot2 bundle` is ideal for creating self-contained Common Lisp projects, enabling reliable and portable deployment.
 
 ## Shared Dependency Cache
 
 Qlot includes a shared dependency cache that reduces disk space and speeds up installations across multiple projects. Dependencies are cached globally in `~/.cache/qlot/` and shared via symbolic links.
 
-When you run `qlot install`, Qlot checks if each dependency already exists in the cache. If cached, it creates a symbolic link; otherwise, it downloads normally and saves to the cache. This means multiple projects using the same version of a library share a single copy on disk.
+When you run `qlot2 install`, Qlot checks if each dependency already exists in the cache. If cached, it creates a symbolic link. Otherwise, it downloads the dependency and saves it to the cache. This means multiple projects using the same version of a library share a single copy on disk.
 
 ### Disabling the Cache
 
 To disable caching for a specific invocation, use `--no-cache`:
 
 ```shell
-qlot install --no-cache
-qlot update --no-cache
+qlot2 install --no-cache
+qlot2 update --no-cache
 ```
 
 ### Clearing the Cache
@@ -408,11 +428,11 @@ To clear the cache, simply delete the cache directory:
 rm -rf ~/.cache/qlot/
 ```
 
-After clearing the cache, run `qlot install` in your projects to reinstall dependencies.
+After clearing the cache, run `qlot2 install` in your projects to reinstall dependencies.
 
 If you use `--cache` or `QLOT_CACHE_DIRECTORY`, delete that directory instead.
 
-Qlot stops with an error when the MD5 of a downloaded archive is not the one listed in its dist, and removes the archive. Earlier versions of Qlot compared only the size, and what they installed or cached is not checked again. To clear it, delete both the cache directory and the `.qlot/` directory of your project, then run `qlot install`.
+Qlot stops with an error when the MD5 of a downloaded archive is not the one listed in its dist, and removes the archive. Earlier versions of Qlot compared only the size, and what they installed or cached is not checked again. To clear it, remove both the cache directory and the `.qlot/` directory of your project, then run `qlot2 install`.
 
 ## `qlfile` syntax
 
@@ -434,7 +454,7 @@ Qlot stops with an error when the MD5 of a downloaded archive is not the one lis
 * `:dev-dependencies` lists the libraries used while developing. They are written and installed the same way, and a name can't be in both sections.
 * `:dists` lists the distributions, and the version of ASDF.
 
-Every section is optional. Comments start with `;`. `qlot init` creates a `qlfile` with `(:quicklisp :latest)` in `:dists`.
+Every section is optional. Comments start with `;`. `qlot2 init` creates a `qlfile` with `(:quicklisp :latest)` in `:dists`.
 
 ### Libraries
 
@@ -521,12 +541,12 @@ Add a directory to the ASDF's source registry.
 Before Qlot 2.0, a `qlfile` was written in lines, like `git clack https://github.com/fukamachi/clack.git`. To rewrite it into sections:
 
 ```
-$ qlot migrate
+$ qlot2 migrate
 ```
 
 It keeps the comments and doesn't change `qlfile.lock`.
 
-Until then, `install`, `exec`, `bundle`, `check` and `outdated` work with the old file, while `add`, `remove`, `update` and `init --dist` stop without changing anything. A file holding only comments is refused by all of them; `qlot migrate` rewrites it too.
+Until then, `install`, `exec`, `bundle`, `check` and `outdated` work with the old file, while `add`, `remove`, `update` and `init --dist` stop without changing anything. A file holding only comments is refused by all of them. `qlot2 migrate` rewrites it too.
 
 ## Priorities of distributions
 
@@ -539,6 +559,8 @@ When several distributions in `:dists` provide the same library, the one listed 
 Here's quick steps to start project-local REPL with SLIME for each text editor:
 
 ### Lem
+
+Lem's built-in Qlot commands run `qlot`, not `qlot2`, so this example starts the released Qlot.
 
 1. Add [lem-project/micros](https://github.com/lem-project/micros) to `.qlot/local-projects`.
 
@@ -568,7 +590,7 @@ $ git clone https://github.com/lem-project/micros .qlot/local-projects/micros
 ```emacs-lisp
 (setq slime-lisp-implementations
       '((sbcl ("sbcl") :coding-system utf-8-unix)
-        (qlot ("qlot" "exec" "sbcl") :coding-system utf-8-unix)))
+        (qlot ("qlot2" "exec" "sbcl") :coding-system utf-8-unix)))
 ```
 
 See the [SLIME manual](https://slime.common-lisp.dev/doc/html/Multiple-Lisps.html#Multiple-Lisps) to set up multiple Lisps.
@@ -578,7 +600,7 @@ See the [SLIME manual](https://slime.common-lisp.dev/doc/html/Multiple-Lisps.htm
 ```emacs-lisp
 (setq sly-lisp-implementations
       '((sbcl ("sbcl") :coding-system utf-8-unix)
-        (qlot ("qlot" "exec" "sbcl") :coding-system utf-8-unix)))
+        (qlot ("qlot2" "exec" "sbcl") :coding-system utf-8-unix)))
 ```
 
 See the [Sly manual](https://joaotavora.github.io/sly/#Multiple-Lisps) to set up multiple Lisps.
@@ -596,7 +618,7 @@ See the [Sly manual](https://joaotavora.github.io/sly/#Multiple-Lisps) to set up
    let g:vlime_cl_use_terminal = v:true
    let s:vlime_path = '/path/to/vlime'
    function! VlimeBuildServerCommandFor_qlot(vlime_loader, vlime_eval)
-       return ["qlot", "exec", "ros", "run",
+       return ["qlot2", "exec", "ros", "run",
                  \ "--load", s:vlime_path . "/lisp/load-vlime.lisp",
                  \ "--eval", a:vlime_eval]
    endfunction
@@ -610,7 +632,7 @@ See the [Sly manual](https://joaotavora.github.io/sly/#Multiple-Lisps) to set up
    let g:vlime_cl_use_terminal = v:true
    let s:vlime_path = '/path/to/vlime'
    function! VlimeBuildServerCommandFor_qlot(vlime_loader, vlime_eval)
-       return ["qlot", "exec", "sbcl",
+       return ["qlot2", "exec", "sbcl",
                  \ "--load", s:vlime_path . "/lisp/load-vlime.lisp",
                  \ "--eval", a:vlime_eval]
    endfunction
@@ -631,11 +653,11 @@ See the [Sly manual](https://joaotavora.github.io/sly/#Multiple-Lisps) to set up
 ### Building a Docker image
 
 ```dockerfile
-FROM fukamachi/qlot AS qlot-env
+FROM fukamachi/qlot:next AS qlot-env
 
 WORKDIR /app
 COPY qlfile* myapp.asd .
-RUN qlot bundle
+RUN qlot2 bundle
 
 FROM debian:bookworm-slim AS main
 

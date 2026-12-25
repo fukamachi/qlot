@@ -183,7 +183,7 @@ echo ''
 
 if [ "$(id -u)" -ne 0 ]; then
   if ! check_in_path "$QLOT_BIN_DIR"; then
-    echo "$(ansi 33)The executable script is located at '$QLOT_BIN_DIR/qlot'.$(ansi 0)"
+    echo "$(ansi 33)The executable script is located at '$QLOT_BIN_DIR/qlot2'.$(ansi 0)"
     echo "To make it runnable by your shell, please add '$QLOT_BIN_DIR' to '\$PATH'."
     echo ''
     echo "    export PATH=\"$QLOT_BIN_DIR:\$PATH\""

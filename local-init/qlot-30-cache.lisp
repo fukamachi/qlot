@@ -1,7 +1,7 @@
 ;;; qlot-30-cache.lisp - Release-level cache for ql:quickload
 ;;;
 ;;; This file sets up release-level caching so that ql:quickload can use the global cache
-;;; after qlot install. It runs in the user's Quicklisp environment, where Qlot's own ASDF
+;;; after qlot2 install. It runs in the user's Quicklisp environment, where Qlot's own ASDF
 ;;; systems are not loaded.
 ;;;
 ;;; What it shares with src/cache.lisp is in qlot-20-cache-core.lisp, which it loads from
@@ -10,7 +10,7 @@
 ;;;
 ;;; The cache settings are separate from src/cache.lisp's, as the qlot process loads this file
 ;;; too. initialize-cache is simpler here, without ensure-cache-writable, check-cache-version
-;;; and cleanup-orphaned-staging (handled by qlot install).
+;;; and cleanup-orphaned-staging (handled by qlot2 install).
 ;;;
 ;;; This file also checks the MD5 of release archives (see "Archive check"). The qlot process
 ;;; loads it for that check, too.
@@ -208,7 +208,7 @@ This makes Quicklisp recognize the release as installed."
                                       ~2Tactual:   ~A~@
                                     The archive file was removed. An earlier version of Qlot may have installed ~
                                     and cached such an archive without this check. To clear it, delete these ~
-                                    directories and run 'qlot install':~@
+                                    directories and run 'qlot2 install':~@
                                       ~2T~A~@
                                       ~2T~A"
                    :format-arguments

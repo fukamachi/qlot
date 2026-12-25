@@ -9,11 +9,11 @@ exec ros -Q -L sbcl-bin -- $0 "$@"
         (*trace-output* (make-broadcast-stream)))
     (funcall (intern (string '#:load-system) '#:asdf) '#:qlot/cli)))
 
-(defpackage #:ros/script/qlot
+(defpackage #:ros/script/qlot2
   (:use #:cl)
   (:import-from #:qlot/cli
                 #:qlot-command))
-(in-package #:ros/script/qlot)
+(in-package #:ros/script/qlot2)
 
 (defun main (&optional $1 &rest argv)
   (apply #'qlot-command $1 argv))

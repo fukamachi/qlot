@@ -70,7 +70,7 @@
            :line line
            :error (make-condition
                    'qlot-simple-error
-                   :format-control "This qlfile holds only comments. Write `~A` as a new line above this one, or run `qlot migrate`."
+                   :format-control "This qlfile holds only comments. Write `~A` as a new line above this one, or run `qlot2 migrate`."
                    :format-arguments (list *header-line*)))))
 
 (defun drop-bom (line)

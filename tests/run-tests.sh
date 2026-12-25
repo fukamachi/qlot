@@ -5,4 +5,4 @@
 
 cat scripts/qlot-installer.sh | sh
 
-[ -d ~/.qlot ] && [ -f /usr/local/bin/qlot ] || exit 1
+[ -d ~/.qlot ] && [ -f /usr/local/bin/qlot2 ] || exit 1

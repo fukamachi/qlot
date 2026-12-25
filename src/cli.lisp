@@ -106,8 +106,8 @@ COMMANDS:
     init      Initialize a project to start using Qlot.
     install   Install libraries to './.qlot'.
     update    Update specific libraries and rewrite their versions in 'qlfile.lock'.
-    add       Add a new library to qlfile and trigger 'qlot install'.
-    remove    Remove specific projects from 'qlfile' and trigger 'qlot install'.
+    add       Add a new library to qlfile and trigger 'qlot2 install'.
+    remove    Remove specific projects from 'qlfile' and trigger 'qlot2 install'.
     migrate   Rewrite 'qlfile' written in lines into sections.
     check     Verify if dependencies are satisfied.
     outdated  Check available updates of libraries.
@@ -128,9 +128,9 @@ TOPLEVEL OPTIONS:
     --help
         Show help
 
-Run 'qlot COMMAND --help' for more information on a subcommand.
+Run 'qlot2 COMMAND --help' for more information on a subcommand.
 "
-          "qlot"))
+          "qlot2"))
 
 (defun print-version ()
   (format t "~&Qlot ~A (in development)~%"
@@ -191,7 +191,7 @@ Run 'qlot COMMAND --help' for more information on a subcommand.
   (setf (uiop:getenv "CL_SOURCE_REGISTRY")
         (extend-source-registry
          (uiop:getenvp "CL_SOURCE_REGISTRY")
-         ;; Allow to find Qlot even in the subcommand with recursive 'qlot exec'.
+         ;; Allow to find Qlot even in the subcommand with recursive 'qlot2 exec'.
          (uiop:native-namestring (asdf:system-source-directory :qlot)))))
 
 (defun change-directory (dir)
@@ -270,10 +270,10 @@ Run 'qlot COMMAND --help' for more information on a subcommand.
        (setf (uiop:getenv "QLOT_NO_CACHE") "1"))
       ("--help"
        (format *error-output*
-               "~&qlot install - Install libraries to './.qlot'.
+               "~&qlot2 install - Install libraries to './.qlot'.
 
 SYNOPSIS:
-    qlot install [--no-deps] [--cache DIRECTORY] [--no-cache]
+    qlot2 install [--no-deps] [--cache DIRECTORY] [--no-cache]
 
 OPTIONS:
     --no-deps
@@ -289,9 +289,9 @@ OPTIONS:
 ")
        (uiop:quit -1))
       (otherwise
-       (error-message "qlot: '~A' is an unknown argument" option)
+       (error-message "qlot2: '~A' is an unknown argument" option)
        (unless (starts-with "--" option)
-         (message "~A" (color-text :yellow "Did you mean:~%    qlot add ~A" option)))
+         (message "~A" (color-text :yellow "Did you mean:~%    qlot2 add ~A" option)))
        (uiop:quit -1)))
     (ensure-package-loaded :qlot/install)
     (when cache
@@ -313,7 +313,7 @@ OPTIONS:
         concurrency)
     (do-options (option argv)
       (("--project" name)
-       (qlot/errors:ros-command-warn "'--project' option is deprecated. Please use 'qlot update <name>' instead.")
+       (qlot/errors:ros-command-warn "'--project' option is deprecated. Please use 'qlot2 update <name>' instead.")
        (setf projects
              (append projects
                      (cl:remove ""
@@ -335,10 +335,10 @@ OPTIONS:
        (setf (uiop:getenv "QLOT_NO_CACHE") "1"))
       ("--help"
        (format *error-output*
-               "~&qlot update - Update specific libraries.
+               "~&qlot2 update - Update specific libraries.
 
 SYNOPSIS:
-    qlot update [name...] [--no-deps] [--cache DIRECTORY] [--no-cache]
+    qlot2 update [name...] [--no-deps] [--cache DIRECTORY] [--no-cache]
 
 OPTIONS:
     --no-deps
@@ -374,10 +374,10 @@ OPTIONS:
 
 (defun qlot-command-init (argv)
   (flet ((print-init-usage ()
-           (format *error-output* "~&qlot init - Initialize a project for Qlot
+           (format *error-output* "~&qlot2 init - Initialize a project for Qlot
 
 SYNOPSIS:
-    qlot init [--dist NAME-OR-URL]
+    qlot2 init [--dist NAME-OR-URL]
 
 OPTIONS:
     --dist [<name>|<url>]
@@ -391,12 +391,12 @@ OPTIONS:
          (print-init-usage))
         ("--dist"
          (when primary-dist
-           (error-message "qlot: Can't specify multiple --dist")
+           (error-message "qlot2: Can't specify multiple --dist")
            (uiop:quit -1))
          (setf primary-dist (pop argv)))
         (otherwise
-         (error-message "qlot: extra arguments for 'qlot init'")
-         (warn-message "Run 'qlot init --help' to see the usage.")
+         (error-message "qlot2: extra arguments for 'qlot2 init'")
+         (warn-message "Run 'qlot2 init --help' to see the usage.")
          (uiop:quit -1)))
 
       (ensure-package-loaded :qlot/init)
@@ -408,21 +408,21 @@ OPTIONS:
           (when created
             (message (color-text :green "Successfully initialized!")))
           (unless (uiop:file-exists-p qlfile.lock)
-            (message "Run 'qlot install' to set up the project-local Quicklisp.")))))))
+            (message "Run 'qlot2 install' to set up the project-local Quicklisp.")))))))
 
 (defun qlot-command-exec (argv)
   (flet ((print-exec-usage ()
-           (format *error-output* "~&qlot exec - Invoke the following shell-command with the project-local Quicklisp
+           (format *error-output* "~&qlot2 exec - Invoke the following shell-command with the project-local Quicklisp
 
 SYNOPSYS:
-    qlot exec [shell-args..]
+    qlot2 exec [shell-args..]
 
 EXAMPLES:
-    qlot exec sbcl
-    qlot exec ros run
+    qlot2 exec sbcl
+    qlot2 exec ros run
 
 NOTE:
-    `qlot exec` only affects `ros`, `sbcl` or Roswell scripts.
+    `qlot2 exec` only affects `ros`, `sbcl` or Roswell scripts.
     Since it's the same as loading `.qlot/setup.lisp`, you can still use the project-local Quicklisp by loading it, like: `ccl --load .qlot/setup.lisp`.
 ")
            (uiop:quit -1)))
@@ -443,8 +443,8 @@ NOTE:
            (return)))))
 
     (unless argv
-      (error-message "qlot: no command given to exec")
-      (warn-message "Run 'qlot exec --help' to see the usage.")
+      (error-message "qlot2: no command given to exec")
+      (warn-message "Run 'qlot2 exec --help' to see the usage.")
       (uiop:quit -1)))
 
   (check-local-quicklisp *default-pathname-defaults*)
@@ -460,7 +460,7 @@ NOTE:
         (uiop:symbol-call '#:qlot/check '#:check-project *default-pathname-defaults*
                           :quiet t)
       ((or missing-projects unnecessary-projects qlfile-not-found qlfile-lock-not-found) ()
-        (exec-warn "Some installed libraries are different from specified versions.~%Run 'qlot install' to fix this problem.")))
+        (exec-warn "Some installed libraries are different from specified versions.~%Run 'qlot2 install' to fix this problem.")))
 
     (use-local-quicklisp)
 
@@ -519,29 +519,29 @@ QLFILE is restored if the installation fails."
 
 (defun qlot-command-add (argv)
   (flet ((print-add-usage ()
-           (format *error-output* "~&qlot add - Add a new library to qlfile and trigger 'qlot install'.
+           (format *error-output* "~&qlot2 add - Add a new library to qlfile and trigger 'qlot2 install'.
 
 SYNOPSIS:
-    qlot add [name] [arg1, arg2..]
-    qlot add [username/repository] [arg1, arg2..]
-    qlot add [source] [name] [arg1, arg2..]
+    qlot2 add [name] [arg1, arg2..]
+    qlot2 add [username/repository] [arg1, arg2..]
+    qlot2 add [source] [name] [arg1, arg2..]
 
 DESCRIPTION:
-    `qlot add` takes a definition as a line in qlfile syntax with the following extensions:
+    `qlot2 add` takes a definition as a line in qlfile syntax with the following extensions:
 
      * If source type is omitted, Qlot assumes that it's `ql` or `github` source.
-       * `qlot add mito` = `qlot add ql mito`
-       * `qlot add fukamachi/mito` = `qlot add github fukamachi/mito`
+       * `qlot2 add mito` = `qlot2 add ql mito`
+       * `qlot2 add fukamachi/mito` = `qlot2 add github fukamachi/mito`
      * Shell options (ex. `--upstream`) is treated as a keyword.
-       * `qlot add mito --upstream` = `qlot add mito :upstream`
+       * `qlot2 add mito --upstream` = `qlot2 add mito :upstream`
 
 EXAMPLES:
-    qlot add mito
-    qlot add mito --upstream
-    qlot add fukamachi/mito
-    qlot add fukamachi/mito --ref 8c795b
-    qlot add ultralisp egao1980-cl-idna
-    qlot add git datafly https://github.com/fukamachi/datafly
+    qlot2 add mito
+    qlot2 add mito --upstream
+    qlot2 add fukamachi/mito
+    qlot2 add fukamachi/mito --ref 8c795b
+    qlot2 add ultralisp egao1980-cl-idna
+    qlot2 add git datafly https://github.com/fukamachi/datafly
 
 OPTIONS:
     --dev
@@ -580,8 +580,8 @@ OPTIONS:
               argv (remove "--dev" argv :test 'equal)))
 
       (unless argv
-        (error-message "qlot: requires a new library information")
-        (warn-message "Run 'qlot add --help' to see the usage.")
+        (error-message "qlot2: requires a new library information")
+        (warn-message "Run 'qlot2 add --help' to see the usage.")
         (uiop:quit -1))
 
       ;; Complete the source type
@@ -612,10 +612,10 @@ OPTIONS:
 
 (defun qlot-command-remove (argv)
   (flet ((print-remove-usage ()
-           (format *error-output* "~&qlot remove - Remove specific libraries.
+           (format *error-output* "~&qlot2 remove - Remove specific libraries.
 
 SYNOPSIS:
-    qlot remove [name...]
+    qlot2 remove [name...]
 
 OPTIONS:
     --no-install
@@ -644,8 +644,8 @@ OPTIONS:
                  (append names (list option))))))
 
       (unless names
-        (error-message "qlot: requires library names to remove")
-        (warn-message "Run 'qlot remove --help' to see the usage.")
+        (error-message "qlot2: requires library names to remove")
+        (warn-message "Run 'qlot2 remove --help' to see the usage.")
         (uiop:quit -1))
 
       (ensure-package-loaded '(:qlot/add :qlot/install))
@@ -663,10 +663,10 @@ OPTIONS:
 
 (defun qlot-command-migrate (argv)
   (flet ((print-migrate-usage ()
-           (format *error-output* "~&qlot migrate - Rewrite 'qlfile' written in lines into sections.
+           (format *error-output* "~&qlot2 migrate - Rewrite 'qlfile' written in lines into sections.
 
 SYNOPSIS:
-    qlot migrate
+    qlot2 migrate
 
 DESCRIPTION:
     Comments are kept, and 'qlfile.lock' isn't changed.
@@ -678,8 +678,8 @@ DESCRIPTION:
       ("--debug"
        (qlot-option-debug))
       (otherwise
-       (error-message "qlot: extra arguments for 'qlot migrate'")
-       (warn-message "Run 'qlot migrate --help' to see the usage.")
+       (error-message "qlot2: extra arguments for 'qlot2 migrate'")
+       (warn-message "Run 'qlot2 migrate --help' to see the usage.")
        (uiop:quit -1))))
 
   (ensure-package-loaded :qlot/migrate)
@@ -687,10 +687,10 @@ DESCRIPTION:
 
 (defun qlot-command-check (argv)
   (flet ((print-check-usage ()
-           (format *error-output* "~&qlot check - Verify if dependencies are installed.
+           (format *error-output* "~&qlot2 check - Verify if dependencies are installed.
 
 SYNOPSIS:
-    qlot check
+    qlot2 check
 ")
            (uiop:quit -1)))
 
@@ -701,8 +701,8 @@ SYNOPSIS:
       ("--debug"
        (qlot-option-debug))
       (otherwise
-       (error-message "qlot: extra arguments for 'qlot check'")
-       (warn-message "Run 'qlot check --help' to see the usage.")
+       (error-message "qlot2: extra arguments for 'qlot2 check'")
+       (warn-message "Run 'qlot2 check --help' to see the usage.")
        (uiop:quit -1))))
 
   (ensure-package-loaded :qlot/check)
@@ -710,10 +710,10 @@ SYNOPSIS:
 
 (defun qlot-command-outdated (argv)
   (flet ((print-outdated-usage ()
-           (format *error-output* "~&qlot outdated - Check available updates of libraries.
+           (format *error-output* "~&qlot2 outdated - Check available updates of libraries.
 
 SYNOPSIS:
-    qlot outdated [name...]
+    qlot2 outdated [name...]
 ")
            (uiop:quit -1)))
     (let (projects)
@@ -735,10 +735,10 @@ SYNOPSIS:
 
 (defun qlot-command-bundle (argv)
   (flet ((print-bundle-usage ()
-           (format *error-output* "~&qlot bundle - Bundle project dependencies.
+           (format *error-output* "~&qlot2 bundle - Bundle project dependencies.
 
 SYNOPSIS:
-    qlot bundle [--output DIRECTORY] [[--exclude SYSTEM-NAME]..]
+    qlot2 bundle [--output DIRECTORY] [[--exclude SYSTEM-NAME]..]
 
 DESCRIPTION:
     This command bundles project dependencies to a specific directory.
@@ -767,8 +767,8 @@ OPTIONS:
         ("--help"
          (print-bundle-usage))
         (otherwise
-         (error-message "qlot: '~A' is unknown option" option)
-         (warn-message "Run 'qlot bundle --help' to see the usage.")
+         (error-message "qlot2: '~A' is unknown option" option)
+         (warn-message "Run 'qlot2 bundle --help' to see the usage.")
          (uiop:quit -1)))
 
       (ensure-package-loaded :qlot/bundle)
@@ -869,23 +869,23 @@ OPTIONS:
           (uiop:quit -1))
         (qlot/errors:qlfile-not-found (e)
           (error-message (princ-to-string e))
-          (warn-message "Run 'qlot init' to start using Qlot.")
+          (warn-message "Run 'qlot2 init' to start using Qlot.")
           (uiop:quit -1))
         ((or qlot/errors:qlfile-lock-not-found
              qlot/errors:qlot-directory-not-found
              qlot/errors:qlot-directory-invalid) (e)
           (error-message (princ-to-string e))
-          (warn-message "Run 'qlot install' to set up the project-local Quicklisp.")
+          (warn-message "Run 'qlot2 install' to set up the project-local Quicklisp.")
           (uiop:quit -1))
         ((or qlot/errors:missing-projects
              qlot/errors:unnecessary-projects) (e)
           (message "~A" (color-text :red (princ-to-string e)))
-          (message (color-text :yellow "Make it up-to-date with `qlot install`."))
+          (message (color-text :yellow "Make it up-to-date with `qlot2 install`."))
           (uiop:quit 1))
         (qlot/errors:outdated-projects ()
           (uiop:quit 1))
         (qlot/errors:qlot-error (e)
-          (error-message "qlot: ~A" e)
+          (error-message "qlot2: ~A" e)
           (uiop:quit -1))))))
 
 (defun main ()

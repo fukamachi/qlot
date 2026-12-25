@@ -35,7 +35,7 @@
   (unless (or (blank-qlfile-p file)
               (sectioned-qlfile-p file))
     (error 'qlot-simple-error
-           :format-control "'~A' is written in lines. Run `qlot migrate` to rewrite it into sections, and try again."
+           :format-control "'~A' is written in lines. Run `qlot2 migrate` to rewrite it into sections, and try again."
            :format-arguments (list file))))
 
 ;;

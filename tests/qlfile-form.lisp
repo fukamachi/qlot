@@ -448,7 +448,7 @@ status (NIL when it returns) and everything it printed."
     (with-tmp-directory (tmp)
       (let ((file (merge-pathnames "qlfile" tmp)))
         (write-file file content)
-        ;; 'qlot update' stops at a project which isn't set up, before it reads qlfile.
+        ;; 'qlot2 update' stops at a project which isn't set up, before it reads qlfile.
         (loop for argv in '(("migrate")
                             ("add" "--no-install" "new")
                             ("add" "--no-install" "a")
@@ -519,7 +519,7 @@ status (NIL when it returns) and everything it printed."
         (ng *evaluated* content)))))
 
 (defun add-to (content &rest definitions)
-  "Run `qlot add` for each of DEFINITIONS on a qlfile of CONTENT. Return the new bytes of it and its sources."
+  "Run `qlot2 add` for each of DEFINITIONS on a qlfile of CONTENT. Return the new bytes of it and its sources."
   (with-tmp-directory (tmp)
     (let ((file (merge-pathnames "qlfile" tmp)))
       (write-file file content)
@@ -536,7 +536,7 @@ status (NIL when it returns) and everything it printed."
       (write-file file content)
       (read-bytes file))))
 
-;; What `qlot add` takes, and the old line of the same meaning.
+;; What `qlot2 add` takes, and the old line of the same meaning.
 (defparameter *definitions*
   '(("new" "ql new")
     ("new --upstream" "ql new :upstream")
@@ -664,7 +664,7 @@ status (NIL when it returns) and everything it printed."
 (defun quicklisp-count (sources)
   (count "quicklisp" sources :test #'equal :key #'second))
 
-;; What `qlot add` takes into :dists, and the old line of the same meaning.
+;; What `qlot2 add` takes into :dists, and the old line of the same meaning.
 (defparameter *dist-definitions*
   '(("dist https://example.com/d.txt" "dist https://example.com/d.txt")
     ("dist http://example.com/d.txt 1" "dist http://example.com/d.txt 1")
@@ -762,7 +762,7 @@ status (NIL when it returns) and everything it printed."
             (ok (equalp (read-bytes file) before))))))))
 
 (defun remove-from (content &rest names)
-  "Run `qlot remove` for NAMES on a qlfile of CONTENT.
+  "Run `qlot2 remove` for NAMES on a qlfile of CONTENT.
 Return the new bytes of it and whether the command failed."
   (with-tmp-directory (tmp)
     (let ((file (merge-pathnames "qlfile" tmp))
@@ -891,7 +891,7 @@ Return the new bytes of it and whether the command failed."
                  (sectioned "(:overrides" "  (\"a\")) ; keep" "  (:dists (:quicklisp))")))
 
 (defun migrate (content &key lock)
-  "Run `qlot migrate` on a qlfile of CONTENT, or on none if it's NIL, with a qlfile.lock of LOCK.
+  "Run `qlot2 migrate` on a qlfile of CONTENT, or on none if it's NIL, with a qlfile.lock of LOCK.
 Return the new text of qlfile, whether the command failed, the warnings and the bytes of qlfile.lock."
   (with-tmp-directory (tmp)
     (let ((file (merge-pathnames "qlfile" tmp))
@@ -1083,7 +1083,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                    (when (search "(:dist" shown)
                      (ok (and message (search ":dists" message)) message))))))))
 
-;; What `qlot install` does with qlfile and qlfile.lock, without installing.
+;; What `qlot2 install` does with qlfile and qlfile.lock, without installing.
 (defun lock-after (dir content)
   "Put CONTENT into the qlfile of DIR, write its qlfile.lock as install does and return the lock's text."
   (let ((file (merge-pathnames "qlfile" dir)))
@@ -1196,7 +1196,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                           "(:overrides" "  (\"d\"))")))
           (ok (equal (locked-names lock) '("quicklisp" "d" "d")))
           (ok (< (search (format nil "source-ql~%") lock) (search "d.txt" lock))))))
-    ;; A lock that can't be read is written over, as `qlot update` does
+    ;; A lock that can't be read is written over, as `qlot2 update` does
     (with-tmp-directory (tmp)
       (let ((file (merge-pathnames "qlfile" tmp)))
         (write-file file (sectioned "(:overrides" "  (\"a\"))"))
@@ -1256,7 +1256,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
        (uiop:read-file-string file)))
 
 (defun create-by-install (qlfile)
-  "Let `qlot install` create QLFILE, stopping before anything gets installed."
+  "Let `qlot2 install` create QLFILE, stopping before anything gets installed."
   (let ((original (fdefinition 'qlot/install::local-quicklisp-installed-p)))
     (unwind-protect
          (progn
@@ -1327,7 +1327,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                (let ((message (handler-case (progn (apply #'run-in tmp command args) nil)
                                 (qlot-error (e)
                                   (princ-to-string e)))))
-                 (ok (and message (search "`qlot migrate`" message))
+                 (ok (and message (search "`qlot2 migrate`" message))
                      (format nil "~S ~S" args message)))
                (ok (equalp (read-bytes file) (utf-8 content)))
                (ok (equalp (read-bytes lock-file) (utf-8 lock)))
@@ -1344,7 +1344,7 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
         do (let ((message (refusal content)))
              (ok (and message (search (format nil "line ~A:" lineno) message)) message)
              (ok (equal (suggestion message) "(:qlot \"2.0\") ; this file needs Qlot 2.0 or newer") message)
-             (ok (and message (search "`qlot migrate`" message)) message))
+             (ok (and message (search "`qlot2 migrate`" message)) message))
            (check-refused-by-commands content)
            (multiple-value-bind (new failed) (migrate content)
              (ok (not failed) content)

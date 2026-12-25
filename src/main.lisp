@@ -229,7 +229,7 @@ restored globally, so that new threads and child processes see those of the call
              (error "Requires Quicklisp to install, but it's not loaded and :quicklisp-home isn't given."))))
         (directory (uiop:ensure-directory-pathname destination)))
     (ensure-directories-exist directory)
-    (let ((qlot-path (merge-pathnames "qlot" directory)))
+    (let ((qlot-path (merge-pathnames "qlot2" directory)))
       (message "Installing a shell command to '~A'." qlot-path)
       (with-open-file (out qlot-path
                            :direction :output

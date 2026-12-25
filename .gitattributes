@@ -1,7 +1,7 @@
 # Linux
 *.sh text eol=lf
 *.screen text eol=lf
-bin/qlot text eol=lf
+bin/qlot2 text eol=lf
 
 ## Lighttpd stuff
 *.conf text eol=lf

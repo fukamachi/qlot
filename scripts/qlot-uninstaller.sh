@@ -51,8 +51,7 @@ ansi() {
 }
 [ -t 1 ] || ansi() { :; }
 
-# "$QLOT_HOME/bin/qlot" is for backward compatibility
-for bin in "$QLOT_BIN_DIR/qlot" "$QLOT_HOME/bin/qlot"; do
+for bin in "$QLOT_BIN_DIR/qlot2" "$QLOT_HOME/bin/qlot2"; do
   # If QLOT_HOME is a symlink, a real file may belong to the directory it points to
   if [ ! -L "$QLOT_HOME" ] || [ -L "$bin" ]; then
     rm -f "$bin"

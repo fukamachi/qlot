@@ -38,7 +38,7 @@ make_release() {
   release="$WORK/release-$1"
   mkdir -p "$release/qlot/scripts" "$release/qlot/bin"
   echo "$1" > "$release/qlot/version"
-  echo "qlot $1" > "$release/qlot/bin/qlot"
+  echo "qlot2 $1" > "$release/qlot/bin/qlot2"
   cat > "$release/qlot/scripts/setup.sh" <<'STUB'
 #!/bin/sh
 touch setup-done
@@ -47,7 +47,7 @@ STUB
 #!/bin/sh
 set -eu
 mkdir -p "$QLOT_BIN_DIR"
-ln -sf "$(pwd)/bin/qlot" "$QLOT_BIN_DIR/qlot"
+ln -sf "$(pwd)/bin/qlot2" "$QLOT_BIN_DIR/qlot2"
 STUB
   chmod +x "$release/qlot/scripts/setup.sh" "$release/qlot/scripts/install.sh"
   tar czf "$WORK/$1.tar.gz" -C "$release" qlot
@@ -58,7 +58,7 @@ STUB
 make_checkout() {
   mkdir -p "$1/bin"
   echo precious > "$1/canary"
-  echo "own script" > "$1/bin/qlot"
+  echo "own script" > "$1/bin/qlot2"
 }
 
 #
@@ -104,7 +104,7 @@ check_installed() {
 
 check_checkout() {
   [ "$(cat "$1/canary")" = precious ] || fail "$1/canary is changed"
-  [ "$(cat "$1/bin/qlot")" = "own script" ] || fail "$1/bin/qlot is changed"
+  [ "$(cat "$1/bin/qlot2")" = "own script" ] || fail "$1/bin/qlot2 is changed"
   [ "$(find "$1" | wc -l)" -eq 4 ] || fail "$1 has other files than before"
 }
 
@@ -230,7 +230,7 @@ case_qlot_home_is_link() {
 
   uninstall_user QLOT_HOME="$dir/link"
   check_gone "$dir/link"
-  check_gone "$dir/target/bin/qlot"
+  check_gone "$dir/target/bin/qlot2"
   check_installed "$dir/target/qlot" v1
 }
 
@@ -339,9 +339,9 @@ case_real() {
     }
     [ ! -L "$home/.qlot/qlot" ] || fail "$home/.qlot/qlot is a link"
     check_gone "$home/.qlot/qlot/from-first"
-    # `qlot --version` exits with non-zero even when it works. Only what it prints counts.
-    run 1000 PATH="$STUBS:$PATH" "$home/.qlot/bin/qlot" --version || :
-    grep -Fq -- "$version" "$dir/out" || fail "qlot --version does not print $version"
+    # `qlot2 --version` exits with non-zero even when it works. Only what it prints counts.
+    run 1000 PATH="$STUBS:$PATH" "$home/.qlot/bin/qlot2" --version || :
+    grep -Fq -- "$version" "$dir/out" || fail "qlot2 --version does not print $version"
     # The next installation must replace the directory
     touch "$home/.qlot/qlot/from-first"
   done

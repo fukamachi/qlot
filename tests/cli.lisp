@@ -123,7 +123,7 @@
       (ok (signals (check-project tmp) 'qlfile-lock-not-found)
           "check-project must signal qlfile-lock-not-found when qlfile.lock is absent"))))
 
-;; Missing lock with .qlot/ present: exec warns about 'qlot install' but still
+;; Missing lock with .qlot/ present: exec warns about 'qlot2 install' but still
 ;; runs the command. Before the fix it aborted with qlfile-lock-not-found.
 (deftest exec-warns-and-continues-when-lock-is-missing
   (with-tmp-directory (tmp)
@@ -138,8 +138,8 @@
         (ok (search "QLOT-MISSING-LOCK-MARKER" (or stdout ""))
             "marker should appear on stdout"))
       (testing "qlot-install advisory is emitted to stderr"
-        (ok (search "qlot install" (or stderr ""))
-            "stderr should contain 'qlot install' advisory")))))
+        (ok (search "qlot2 install" (or stderr ""))
+            "stderr should contain 'qlot2 install' advisory")))))
 
 (defun lock-error-message (content)
   "The message of the error signaled when a qlfile.lock holding CONTENT is read."
@@ -175,8 +175,8 @@
       (ok (search "qlfile.lock'" message))
       (ok (search "datafly" message)))))
 
-(defun run-linked-qlot (tmp)
-  "Run this checkout's bin/qlot with --version through a symbolic link named
+(defun run-linked-qlot (tmp &key direct)
+  "Run this checkout's bin/qlot2 with --version through a symbolic link named
    qlot-next, while the source registry holds an older qlot.asd, as an installed
    release does. Returns (values stdout stderr)."
   (let* ((source-dir (asdf:system-source-directory :qlot))
@@ -201,27 +201,31 @@
       ;; As local-init/qlot-10-https.lisp does while .qlot/setup.lisp is loaded
       (format out "(asdf:find-system :qlot nil)~%"))
     (uiop:run-program (list "ln" "-s"
-                            (namestring (merge-pathnames "bin/qlot" source-dir))
+                            (namestring (merge-pathnames "bin/qlot2" source-dir))
                             (namestring link)))
     (uiop:run-program (append (list "env"
                                     (format nil "QLOT_SETUP_FILE=~A" (namestring setup-file)))
                               ;; The fasls of a Roswell process need Roswell.
                               (and (find-package "ROSWELL") (list "LISP=ros"))
-                              (list (namestring link) "--version"))
+                              (list (namestring (if direct (merge-pathnames "bin/qlot2" source-dir) link)) "--version"))
                       :output :string
                       :error-output :string)))
 
-(deftest linked-qlot-loads-the-sources-beside-its-target
+(deftest qlot2-runs-through-a-link
   ;; MSYS2 copies the file instead of linking it
-  (if (uiop:os-windows-p)
-      (skip "No symbolic links on Windows")
-      (with-tmp-directory (tmp)
-        (multiple-value-bind (stdout stderr)
-            (run-linked-qlot tmp)
-          (ok (search (format nil "Qlot ~A" (asdf:component-version (asdf:find-system :qlot))) stdout)
-              (format nil "stdout: ~S stderr: ~A" stdout stderr))
-          (ng (search "Loaded the released qlot.asd" stdout)
-              "the other qlot.asd is not even read")))))
+  (cond
+    ((uiop:os-windows-p)
+     (skip "No symbolic links on Windows"))
+    (t
+     (ng (uiop:file-exists-p (merge-pathnames "bin/qlot" (asdf:system-source-directory :qlot))))
+     (dolist (direct '(nil t))
+       (with-tmp-directory (tmp)
+         (multiple-value-bind (stdout stderr)
+             (run-linked-qlot tmp :direct direct)
+           (ok (search (format nil "Qlot ~A" (asdf:component-version (asdf:find-system :qlot))) stdout)
+               (format nil "stdout: ~S stderr: ~A" stdout stderr))
+           (ng (search "Loaded the released qlot.asd" stdout)
+               "the other qlot.asd is not even read")))))))
 
 (defun install-error-message (qlfile-lines &key lock ignore-lock)
   "The message of the qlfile error signaled when a qlfile holding QLFILE-LINES is
@@ -1111,3 +1115,44 @@
         (set-env "QLOT_NO_CACHE" original-no-cache)
         (setf qlot/cache:*cache-directory* original-cache
               qlot/cache:*cache-enabled* original-enabled)))))
+
+(deftest messages-name-qlot2
+  (with-tmp-directory (tmp)
+    (dolist (command '(nil "init" "install" "update" "add" "remove" "migrate"
+                       "check" "outdated" "exec" "bundle"))
+      (multiple-value-bind (status output)
+          (apply #'run-cli tmp (append (when command (list command)) (list "--help")))
+        (declare (ignore status))
+        (ok (search (if command (format nil "qlot2 ~A" command) "Usage: qlot2") output) output)
+        (ng (search "qlot " output) output)))
+    (multiple-value-bind (status output)
+        (run-cli tmp "exec")
+      (declare (ignore status))
+      (ok (search "qlot2:" output) output))))
+
+#+sbcl
+(deftest install-shell-command-writes-qlot2
+  (with-tmp-directory (tmp)
+    (put-file tmp "setup.lisp")
+    (let ((old (put-file tmp "qlot" "original")))
+      (dotimes (i 2)
+        (qlot:install-shell-command tmp :quicklisp-home tmp)
+        (ok (uiop:file-exists-p (merge-pathnames "qlot2" tmp)))
+        (ok (equal (uiop:read-file-lines old) '("original")))))))
+
+#-win32
+(deftest qlot-inside-qlot2-exec-is-the-outer-one
+  (with-tmp-directory (tmp)
+    (make-missing-lock-fixture tmp)
+    (let ((stub (put-file tmp "qlot" "#!/bin/sh" "echo original-qlot"))
+           (path (uiop:getenv "PATH")))
+      (uiop:run-program (list "chmod" "+x" (namestring stub)))
+      (unwind-protect
+           (progn
+             (set-env "PATH" (format nil "~A:~A" (namestring tmp) path))
+             (let ((outside (uiop:run-program '("qlot") :output :string)))
+               (multiple-value-bind (stdout stderr status)
+                   (run-exec-subprocess tmp '("sh" "-c" "qlot"))
+                 (ok (zerop status) stderr)
+                 (ok (equal stdout outside)))))
+        (set-env "PATH" path)))))

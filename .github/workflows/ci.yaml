@@ -35,7 +35,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          PATH="~/.roswell/bin:$PATH"
+          PATH="$HOME/.roswell/bin:$PATH"
           rove qlot.asd
       - name: Run setup.sh
         run: scripts/setup.sh
@@ -59,12 +59,12 @@ jobs:
                       (uiop:quit 1))"
       - name: Run install.sh
         run: scripts/install.sh
-      - name: Run qlot install for Lem
+      - name: Run qlot2 install for Lem
         run: |
-          PATH="~/.qlot/bin:~/.local/bin:~/.roswell/bin:$PATH"
+          PATH="$HOME/.qlot/bin:$HOME/.local/bin:$HOME/.roswell/bin:$PATH"
           git clone https://github.com/lem-project/lem
           cd lem
-          qlot install --debug
+          qlot2 install --debug
           [ -f ".qlot/setup.lisp" ]
       - name: Test installation from tarball
         if: runner.os == 'Linux'
@@ -77,7 +77,16 @@ jobs:
       - name: Run qlot-uninstaller.sh
         run: |
           scripts/qlot-uninstaller.sh
-          ! command -v qlot
+          export PATH="$HOME/.qlot/bin:$HOME/.local/bin:$HOME/.roswell/bin:$PATH"
+          if command -v qlot2 || command -v qlot; then exit 1; fi
+
+      - name: Install Qlot 2 Roswell script
+        run: |
+          ros -S "$PWD" install qlot
+          export PATH="$HOME/.roswell/bin:$PATH"
+          output=$(qlot2 --version) || true
+          echo "$output"
+          echo "$output" | grep -Fx 'Qlot 2.0.0 (in development)'
 
   test-windows:
     name: ${{ matrix.lisp }} on ${{ matrix.os }}
@@ -116,6 +125,13 @@ jobs:
           ros install fukamachi/rove
       - name: Install dependencies
         run: ros install fukamachi/dexador
+      - name: Install Qlot 2 Roswell script
+        run: |
+          ros -S "$(cygpath -m "$PWD")" install qlot
+          export PATH="$HOME/.roswell/bin:$PATH"
+          output=$(cmd.exe //c qlot2.bat --version) || true
+          echo "$output"
+          echo "$output" | tr -d '\r' | grep -Fx 'Qlot 2.0.0 (in development)'
       - name: Run tests
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -161,7 +177,7 @@ jobs:
         run: ~/qlot-under-test/scripts/setup.sh
 
   test-exec:
-    name: qlot exec - ${{ matrix.lisp }} on ${{ matrix.os }}
+    name: qlot2 exec - ${{ matrix.lisp }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     # Allow failures due to Roswell compatibility issues with recent Lisp implementations
     # See: https://github.com/fukamachi/qlot/issues/333
@@ -191,7 +207,7 @@ jobs:
   # The commands of "Trying Qlot 2.0" in README.markdown, with the checkout under
   # test standing in for the branch `next` on GitHub.
   test-next-unix:
-    name: qlot-next on ${{ matrix.os }}
+    name: qlot2 on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -209,6 +225,10 @@ jobs:
       - name: Install SBCL (macOS)
         if: runner.os == 'macOS'
         run: brew install sbcl openssl
+      - name: Install released Qlot
+        run: |
+          git clone --branch 1.8.8 https://github.com/fukamachi/qlot "$RUNNER_TEMP/qlot-1.8.8"
+          "$RUNNER_TEMP/qlot-1.8.8/scripts/setup.sh"
       - name: Serve this checkout as the branch next
         run: |
           git update-ref refs/heads/next HEAD
@@ -223,16 +243,40 @@ jobs:
           git clone --branch next https://github.com/fukamachi/qlot ~/.local/share/qlot-next
           ~/.local/share/qlot-next/scripts/setup.sh
           mkdir -p ~/.local/bin
-          ln -s ~/.local/share/qlot-next/bin/qlot ~/.local/bin/qlot-next
-      - name: Run qlot-next in a new project
+          ln -s ~/.local/share/qlot-next/bin/qlot2 ~/.local/bin/qlot2
+      - name: Run qlot2 in a new project
         run: |
           PATH="$HOME/.local/bin:$PATH"
           mkdir "$RUNNER_TEMP/project"
           cd "$RUNNER_TEMP/project"
           # --version exits non-zero, so check the output
-          output=$(qlot-next --version) || true
+          output=$(qlot2 --version) || true
           echo "$output"
           echo "$output" | grep -Fx 'Qlot 2.0.0 (in development)'
+
+      - name: Run Qlot 1 and Qlot 2 together
+        run: |
+          export PATH="$HOME/.local/bin:$RUNNER_TEMP/qlot-1.8.8/bin:$PATH"
+          cd "$RUNNER_TEMP/project"
+          qlot2 init
+          qlot2 install --no-deps
+          output=$(qlot2 exec sh -c 'qlot --version; qlot2 --version') || true
+          echo "$output"
+          versions=$(printf '%s\n' "$output" | grep '^Qlot [12]\.')
+          test "$versions" = "$(printf '%s\n' 'Qlot 1.8.8' 'Qlot 2.0.0 (in development)')"
+
+  test-docker:
+    name: Build and inspect Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: docker build -t qlot-ci .
+      - run: |
+          entrypoint=$(docker inspect --format '{{json .Config.Entrypoint}}' qlot-ci)
+          echo "$entrypoint"
+          test "$entrypoint" = '["qlot2"]'
 
   test-installer:
     name: Installer on ${{ matrix.os }}
@@ -266,7 +310,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run ShellCheck
         run: |
-          docker run --rm -v "$PWD:/mnt" koalaman/shellcheck:stable scripts/* bin/qlot tests/installer.sh
+          docker run --rm -v "$PWD:/mnt" koalaman/shellcheck:stable scripts/* bin/qlot2 tests/installer.sh
 
   lint:
     name: Mallet
