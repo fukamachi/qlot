@@ -27,6 +27,8 @@
                 #:source-github
                 #:source-github-repos
                 #:source-github-ref)
+  (:import-from #:qlot/logger
+                #:warn-masked)
   (:import-from #:qlot/local-init/cache-core
                 #:reduce-cache-path
                 #:split-path
@@ -118,8 +120,8 @@
           test-file)
         t)
     (error (condition)
-      (warn "Cache directory ~A is not writable: ~A. Disabling cache."
-            *cache-directory* condition)
+      (warn-masked "Cache directory ~A is not writable: ~A. Disabling cache."
+                   *cache-directory* condition)
       (setf *cache-enabled* nil)
       nil)))
 
@@ -392,7 +394,7 @@ embedded newlines."
         (when (and (string/= path "") (string/= path dir))
           (handler-case (delete-file path)
             (error (e)
-              (warn "Failed to remove symlink ~S: ~A" path e))))))))
+              (warn-masked "Failed to remove symlink ~S: ~A" path e))))))))
 
 (defun cache-lock-file ()
   (qlot/local-init/cache-core::cache-lock-file *cache-directory*))
@@ -454,8 +456,8 @@ and unpacks a release into software/, through any link left there."
                   (create-install-markers dist-path))))
             t))
       ((or file-error type-error) (e)
-        (warn "Cache for ~A is unusable, will reinstall: ~A"
-              (source-project-name source) e)
+        (warn-masked "Cache for ~A is unusable, will reinstall: ~A"
+                     (source-project-name source) e)
         (dolist (path restored-paths)
           (when (symlink-p path)
             (handler-case (remove-path path)
@@ -476,9 +478,9 @@ and unpacks a release into software/, through any link left there."
   (handler-case
       (save-to-cache-impl source dist-path)
     (storage-condition (e)
-      (warn "Failed to cache ~A: storage error ~A" (source-project-name source) e))
+      (warn-masked "Failed to cache ~A: storage error ~A" (source-project-name source) e))
     (error (e)
-      (warn "Failed to cache ~A: ~A" (source-project-name source) e))))
+      (warn-masked "Failed to cache ~A: ~A" (source-project-name source) e))))
 
 (defun owned-source-dir-names (dist-path)
   (let ((software (merge-pathnames "software/" dist-path)))
@@ -527,8 +529,8 @@ Returns T unless one of them is left only in the cache."
                   (move-directory from library))
               (error (e)
                 (setf restored nil)
-                (warn "Failed to restore ~A, which is left in ~A: ~A"
-                      name (uiop:native-namestring from) e)))))))))
+                (warn-masked "Failed to restore ~A, which is left in ~A: ~A"
+                             name (uiop:native-namestring from) e)))))))))
 
 (defun save-to-cache-impl (source dist-path)
   (let ((metadata-cache (cache-metadata-path source))

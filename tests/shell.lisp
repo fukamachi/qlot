@@ -36,6 +36,33 @@
     (ng (search "SECRETTOKEN" (get-output-stream-string log-stream))
         "token must not appear in debug log")))
 
+#-win32
+(deftest stderr-that-is-not-utf-8-is-shown
+  (flet ((run (status)
+           "Run a command that writes a byte that isn't UTF-8 to stderr, and exits with STATUS."
+           (safety-shell-command
+            "sh" (list "-c" (format nil "echo done; printf 'caf\\351 %s\\n' \"$1\" >&2; exit ~D" status)
+                       "sh" "https://alice:s3cr3t-word@example.invalid/foo.git"))))
+    (dolist (debug '(t nil))
+      (testing (if debug "with --debug" "without --debug")
+        (let* ((*debug* debug)
+               (*logger-debug-stream* (make-broadcast-stream))
+               (shown (make-string-output-stream))
+               (*error-output* shown))
+          (ok (equal (string-right-trim '(#\Newline) (run 0)) "done")
+              "a command that succeeds returns its output")
+          (let* ((err (handler-case (run 1)
+                        (shell-command-error (e) e)))
+                 (message (princ-to-string err))
+                 (output (get-output-stream-string shown)))
+            (ok (typep err 'shell-command-error))
+            (dolist (text (if debug (list message output) (list message)))
+              (ok (search "caf" text))
+              (ok (search "@example.invalid/foo.git" text))
+              (ng (search "s3cr3t-word" text) text))
+            (unless debug
+              (ok (equal output "")))))))))
+
 (defun call-with-404-server (function)
   "Call FUNCTION with the base URL of a local server that answers every request with 404."
   (let* ((server (usocket:socket-listen "127.0.0.1" 0 :reuse-address t))
