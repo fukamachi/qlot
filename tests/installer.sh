@@ -471,6 +471,88 @@ case_root_own_files() {
   [ "$(cat "$dir/base/lib/qlot/notes")" = own ] || fail "notes is changed"
 }
 
+LEGACY_FILES='.gitmodules .travis.yml add.lisp bundle.lisp cli.lisp color.lisp distify.lisp
+  errors.lisp fetch.lisp http.lisp install.lisp logger.lisp main.lisp parser.lisp proxy.lisp
+  secure-downloader.lisp server.lisp source.lisp utils.lisp'
+LEGACY_DIRS='distify install quicklisp source utils'
+
+make_legacy_root() {
+  tree="$dir/base/lib/qlot"
+  mkdir -p "$tree/scripts" "$dir/base/bin"
+  printf '(defsystem "qlot"\n  :version "%s")\n' "$1" > "$tree/qlot.asd"
+  touch "$tree/scripts/qlot-installer.sh"
+  for file in $LEGACY_FILES; do
+    echo legacy > "$tree/$file"
+  done
+  for folder in $LEGACY_DIRS; do
+    mkdir "$tree/$folder"
+    touch "$tree/$folder/legacy"
+  done
+  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$tree" > "$dir/base/bin/qlot"
+  echo own > "$tree/notes"
+  mkdir "$tree/tmp"
+  tar czf "$tree/tmp/qlot.tar.gz" -C "$tree" qlot.asd
+}
+
+check_legacy_gone() {
+  for entry in $LEGACY_FILES $LEGACY_DIRS; do
+    check_gone "$dir/base/lib/qlot/$entry"
+  done
+}
+
+case_root_legacy_upgrade() {
+  make_legacy_root 1.3.3
+  install_root v1
+  check_installed "$dir/base/lib/qlot" v1
+  check_legacy_gone
+  check_gone "$dir/base/lib/qlot/tmp"
+  [ "$(cat "$dir/base/lib/qlot/notes")" = own ] || fail "notes is changed"
+  uninstall_root
+  [ "$(find "$dir/base/lib/qlot" | wc -l)" -eq 2 ] || fail "other files than notes are left"
+  [ "$(cat "$dir/base/lib/qlot/notes")" = own ] || fail "notes is changed"
+}
+
+case_root_legacy_uninstall() {
+  make_legacy_root 1.3.3
+  uninstall_root
+  check_legacy_gone
+  [ "$(find "$dir/base/lib/qlot" | wc -l)" -eq 2 ] || fail "other files than notes are left"
+  [ "$(cat "$dir/base/lib/qlot/notes")" = own ] || fail "notes is changed"
+  check_gone "$dir/base/bin/qlot"
+  snapshot "$dir/base" > "$dir/before"
+  if install_root v1; then
+    fail "the installer succeeded with notes left"
+  fi
+  check_unchanged "$dir/base"
+  rm "$dir/base/lib/qlot/notes"
+  for version in 1.2.9 1.2.10 1.2.16 1.3.0 1.3.2; do
+    make_legacy_root "$version"
+    rm "$dir/base/lib/qlot/notes"
+    uninstall_root
+    check_gone "$dir/base/lib/qlot"
+    install_root v1
+    check_installed "$dir/base/lib/qlot" v1
+    uninstall_root
+    check_gone "$dir/base/lib/qlot"
+  done
+}
+
+case_root_modern_old_names() {
+  install_root v1
+  echo own > "$dir/base/lib/qlot/utils.lisp"
+  echo own > "$dir/base/lib/qlot/main.lisp"
+  install_root v2
+  check_installed "$dir/base/lib/qlot" v2
+  for file in utils.lisp main.lisp; do
+    [ "$(cat "$dir/base/lib/qlot/$file")" = own ] || fail "$file is changed"
+  done
+  uninstall_root
+  for file in utils.lisp main.lisp; do
+    [ "$(cat "$dir/base/lib/qlot/$file")" = own ] || fail "$file is changed"
+  done
+  [ "$(find "$dir/base/lib/qlot" | wc -l)" -eq 3 ] || fail "files of Qlot are left"
+}
+
 case_root_refuse_other_directory() {
   make_checkout "$dir/base/lib/qlot"
   snapshot "$dir/base" > "$dir/before"
@@ -483,17 +565,44 @@ case_root_refuse_other_directory() {
   check_unchanged "$dir/base"
 }
 
-# The scripts list the entries of a source tree. A new one must be added there.
 case_source_entries() {
-  for script in qlot-installer.sh qlot-uninstaller.sh; do
-    entries=$(sed -n "/^SOURCE_ENTRIES='/,/'\$/p" "$ROOT/scripts/$script" | tr "'\n" '  ')
-    for entry in $(git -c safe.directory="$ROOT" -C "$ROOT" ls-tree --name-only HEAD); do
-      case "$entries" in
-        *" $entry "*) ;;
-        *) fail "$script does not list $entry" ;;
-      esac
-    done
-  done
+  make_release all-entries
+  archive_tree="$WORK/release-all-entries/qlot"
+  git -c safe.directory="$ROOT" -C "$ROOT" ls-tree --name-only HEAD > "$dir/entries"
+  while IFS= read -r entry; do
+    if [ ! -e "$archive_tree/$entry" ]; then
+      if [ -d "$ROOT/$entry" ]; then
+        mkdir "$archive_tree/$entry"
+        touch "$archive_tree/$entry/from-release"
+      else
+        touch "$archive_tree/$entry"
+      fi
+    fi
+  done < "$dir/entries"
+  tar czf "$WORK/all-entries.tar.gz" -C "$WORK/release-all-entries" qlot
+
+  tree="$dir/base/lib/qlot"
+  install_root all-entries
+  check_installed "$tree" all-entries
+  while IFS= read -r entry; do
+    [ -e "$tree/$entry" ] || fail "$entry was not installed"
+  done < "$dir/entries"
+  echo own > "$tree/notes"
+  install_root v2
+  check_installed "$tree" v2
+  while IFS= read -r entry; do
+    if [ ! -e "$WORK/release-v2/qlot/$entry" ]; then
+      check_gone "$tree/$entry"
+    fi
+  done < "$dir/entries"
+  [ "$(cat "$tree/notes")" = own ] || fail "notes is changed"
+
+  install_root all-entries
+  uninstall_root
+  while IFS= read -r entry; do
+    check_gone "$tree/$entry"
+  done < "$dir/entries"
+  [ "$(cat "$tree/notes")" = own ] || fail "notes is changed"
 }
 
 #
@@ -628,7 +737,8 @@ case "${1:-stub}" in
       own_files refuse_other_directory refuse_git_checkout refuse_source_over_home \
       refuse_own_command source_dir interrupted_installation interrupted_replacement \
       interrupted_download \
-      root_own_files root_refuse_other_directory source_entries \
+      root_own_files root_legacy_upgrade root_legacy_uninstall root_modern_old_names \
+      root_refuse_other_directory source_entries \
       uninstall uninstall_root uninstall_other_directory uninstall_script_command \
       uninstall_linked_source uninstall_linked_home uninstall_linked_home_with_slash
     do

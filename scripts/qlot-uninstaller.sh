@@ -27,6 +27,21 @@ SOURCE_ENTRIES='.bundle-libs .dockerignore .gitattributes .github .gitignore .ma
   Dockerfile LICENSE.txt Makefile README.markdown bin local-init qlfile qlfile.lock
   qlot-tests.asd qlot.asd quicklisp-client roswell scripts src tests'
 
+LEGACY_SOURCE_ENTRIES='.gitmodules .travis.yml add.lisp bundle.lisp cli.lisp color.lisp
+  distify.lisp distify errors.lisp fetch.lisp http.lisp install.lisp install logger.lisp
+  main.lisp parser.lisp proxy.lisp quicklisp secure-downloader.lisp server.lisp source.lisp
+  source utils.lisp utils'
+
+remove_legacy_entries() {
+  if [ -e "$1/src" ] || [ -L "$1/src" ] ||
+    ! grep -Eq '^[[:space:]]*:version "(1\.2\.(9|1[0-6])|1\.3\.[0-3])"' "$1/qlot.asd" 2>/dev/null; then
+    return 0
+  fi
+  for entry in $LEGACY_SOURCE_ENTRIES; do
+    rm -rf "${1:?}/$entry"
+  done
+}
+
 # The scripts write this file in a source tree before they change its entries. After an
 # interrupted run, it still identifies the tree.
 MARKER=.qlot-incomplete
@@ -117,6 +132,7 @@ if [ -L "$QLOT_HOME" ]; then
 elif [ -d "$QLOT_HOME" ]; then
   if [ "$(id -u)" -eq 0 ] && is_source_tree "$QLOT_HOME"; then
     : > "$QLOT_HOME/$MARKER"
+    remove_legacy_entries "$QLOT_HOME"
     for entry in $SOURCE_ENTRIES "$MARKER"; do
       rm -rf "${QLOT_HOME:?}/$entry"
     done
