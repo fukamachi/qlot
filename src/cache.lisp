@@ -362,8 +362,9 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
                     (let ((prefixes (cached-release-prefixes metadata)))
                       (if prefixes
                           (every (lambda (prefix)
-                                   (uiop:directory-exists-p
-                                    (reduce-cache-path sources (list prefix))))
+                                   (let ((library (reduce-cache-path sources (list prefix))))
+                                     (and (uiop:directory-exists-p library)
+                                          (not (empty-directory-p library)))))
                                  prefixes)
                           (uiop:subdirectories sources)))))))))
 
@@ -678,16 +679,31 @@ Paths in marker files are stored relative to qlhome (parent of dists/)."
   (append (uiop:directory-files directory)
           (uiop:subdirectories directory)))
 
-(defun validate-dist-installation (dist-path)
+(defun empty-directory-p (directory)
+  (null (list-directory-entries directory)))
+
+(defun missing-release-p (dist-path)
+  "Return T if a release listed in DIST-PATH's releases.txt has no files.
+An update which failed leaves either no directory for it, or an empty one.
+An unlisted empty directory is what an update leaves of the previous release."
+  (loop for (prefix) in (parse-releases-txt dist-path)
+        for directory = (merge-pathnames
+                         (make-pathname :directory (list :relative "software" prefix))
+                         dist-path)
+        thereis (or (not (uiop:directory-exists-p directory))
+                    (empty-directory-p directory))))
+
+(defun validate-dist-installation (dist-path &key (check-releases t))
   "Validate that all entries in the dist's software directory are accessible.
+With CHECK-RELEASES, also that no release of the dist is missing or empty.
 Returns T if the installation is valid, NIL otherwise."
   (let ((software (merge-pathnames "software/" dist-path)))
-    (if (uiop:directory-exists-p software)
-        (let ((entries (list-directory-entries software)))
-          (and entries
-               (loop for entry in entries
-                     always (probe-file entry))))
-        t)))
+    (and (or (not (uiop:directory-exists-p software))
+             (let ((entries (list-directory-entries software)))
+               (and entries
+                    (loop for entry in entries
+                          always (probe-file entry)))))
+         (not (and check-releases (missing-release-p dist-path))))))
 
 ;;;
 ;;; Release-level caching

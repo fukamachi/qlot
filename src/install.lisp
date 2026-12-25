@@ -595,18 +595,28 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                       (with-package-functions #:ql-dist (find-dist version)
                         (remove-if (lambda (source)
                                      (let* ((dist (find-dist (source-dist-name source)))
-                                            (dist-path (and dist (source-dist-path source qlhome))))
-                                       (and dist
-                                            (not (member (source-project-name source)
-                                                         projects
-                                                         :test #'string=))
-                                            (slot-boundp source 'qlot/source/base::version)
-                                            (equal (version dist)
-                                                   (source-version source))
-                                            (let ((valid (validate-dist-installation dist-path)))
-                                              (unless valid
-                                                (invalidate-broken-dist dist-path))
-                                              valid))))
+                                            (dist-path (and dist (source-dist-path source qlhome)))
+                                            (unchanged
+                                              (and dist
+                                                   (not (member (source-project-name source)
+                                                                projects
+                                                                :test #'string=))
+                                                   (slot-boundp source 'qlot/source/base::version)
+                                                   (equal (version dist)
+                                                          (source-version source))))
+                                            ;; A dist of many releases installs a missing one on
+                                            ;; demand. One of a single release is checked even when
+                                            ;; it is to change, as an update can't start from a
+                                            ;; broken one.
+                                            (whole (typep source 'source-dist)))
+                                       (when (and dist (or unchanged (not whole)))
+                                         (cond
+                                           ((validate-dist-installation dist-path
+                                                                        :check-releases (not whole))
+                                            unchanged)
+                                           (t
+                                            (invalidate-broken-dist dist-path)
+                                            nil)))))
                                    sources-non-local))))
                   (bt2:*default-special-bindings* (append `((*enable-color* . ,*enable-color*)
                                                             (*terminal* . ,*terminal*)
