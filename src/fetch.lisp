@@ -82,6 +82,8 @@
         (format *error-output* "~&Error: Invalid number of arguments.~%"))
       (destructuring-bind (url file &rest option-args)
           args
+        (when (equal url "-")
+          (setf url (read-line *standard-input*)))
         (handler-case
             (apply #'fetch-file url file (parse-options option-args))
           (serious-condition (condition)

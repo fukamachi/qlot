@@ -214,7 +214,16 @@ chmod +x \"$1sbcl\" \"$1id\""
                             (ok (search shown-url (princ-to-string condition))))
                           (when (string= method "WGET-FETCH")
                             (ok (search status output)))))))
-                  status)))))
+                  status))
+               (call-with-fetch-server
+                (lambda (base)
+                  (let ((file (merge-pathnames "older-loader-archive" tmp))
+                        (url (format nil "HTTP://sample-value@~A/archive" (subseq base 7))))
+                    (uiop:run-program
+                     (list (symbol-value (find-symbol "*FETCH-SCRIPT*" "QLOT/LOCAL-INIT/HTTPS"))
+                           url (namestring file) "--quiet"))
+                    (ok (equal "Not Found" (uiop:read-file-string file)))))
+                "200 OK"))))
       (setf (uiop:getenv "no_proxy") (or no-proxy "")
             ql-http:*fetch-scheme-functions* functions))))
 
@@ -547,3 +556,158 @@ server.serve_forever()
                    (sb-sys:interactive-interrupt () t)))
              (ng (uiop:subdirectories tmp)))
         (sb-posix:umask previous-mode)))))
+
+#-win32
+(deftest fetch-input-form
+  (let ((functions ql-http:*fetch-scheme-functions*))
+    (unwind-protect
+         (progn
+           (load (asdf:system-relative-pathname :qlot "local-init/qlot-10-https.lisp"))
+           (with-tmp-directory (tmp)
+             (let ((bin (merge-pathnames "bin/" tmp))
+                   (uiop:*temporary-directory* tmp))
+               (ensure-directories-exist bin)
+               (dolist (tool '("curl" "wget" "fetch.sh"))
+                 (let ((path (merge-pathnames tool bin)))
+                   (with-open-file (out path :direction :output)
+                     (write-string "#!/bin/sh
+case \"$1\" in
+  --version) [ \"$WGET_KIND\" = GNU ] && echo 'GNU Wget'; exit ;;
+  --supports-url-input) [ \"$FETCH_KIND\" = new ] && echo url-input; exit ;;
+esac
+case \"${0##*/}\" in
+  curl)
+    [ \"$1\" = -fsSL ] || exit 1
+    shift
+    if [ \"$1\" = -K ]; then
+      [ \"$2\" = - ] || exit 2
+      IFS= read -r line
+      [ \"$line\" = \"url = \\\"$EXPECTED_URL\\\"\" ] || exit 3
+      shift 2
+    else
+      [ \"$1\" = \"$EXPECTED_URL\" ] && [ \"$PLAIN\" = yes ] || exit 4
+      shift
+    fi
+    [ \"$1\" = -o ] && [ $# = 2 ] || exit 5
+    ;;
+  wget)
+    if [ \"$1\" = -i ]; then
+      [ \"$2\" = - ] && [ \"$WGET_KIND\" = GNU ] && [ \"$FALLBACK\" = no ] || exit 6
+      IFS= read -r line
+      [ \"$line\" = \"$EXPECTED_URL\" ] || exit 7
+      shift 2
+    else
+      [ \"$1\" = \"$EXPECTED_URL\" ] && [ \"$PLAIN\" = yes ] || exit 8
+      shift
+    fi
+    [ \"$1\" = -O ] && [ $# = 2 ] || exit 9
+    ;;
+  fetch.sh)
+    if [ \"$1\" = - ]; then
+      [ \"$FETCH_KIND\" = new ] || exit 10
+      IFS= read -r line
+      [ \"$line\" = \"$EXPECTED_URL\" ] || exit 11
+    else
+      [ \"$1\" = \"$EXPECTED_URL\" ] && [ \"$PLAIN\" = yes ] || exit 12
+    fi
+    [ $# = 3 ] && [ \"$3\" = --quiet ] || exit 13
+    ;;
+esac
+printf done > \"$2\"
+" out))
+                   (uiop:run-program (list "chmod" "+x" (namestring path)))))
+               (progv (list (find-symbol "*FETCH-SCRIPT*" "QLOT/LOCAL-INIT/HTTPS"))
+                   (list (namestring (merge-pathnames "fetch.sh" bin)))
+                 (dolist (case '((#:curl-fetch "sample-name:sample-value@" "GNU" "new" "no")
+                                 (#:wget-fetch "sample-name:sample-value@" "GNU" "new" "no")
+                                 (#:run-fetch "sample-name:sample-value@" "GNU" "new" "no")
+                                 (#:wget-fetch "sample%2Fvalue@" "GNU" "new" "yes")
+                                 (#:wget-fetch "sample%3Fvalue@" "GNU" "new" "yes")
+                                 (#:wget-fetch "sample%23value@" "GNU" "new" "yes")
+                                 (#:wget-fetch "sample-value@" "busybox" "new" "yes")
+                                 (#:run-fetch "sample-value@" "GNU" "old" "yes")
+                                 (#:curl-fetch "" "GNU" "new" "no")
+                                 (#:wget-fetch "" "GNU" "new" "no")
+                                 (#:run-fetch "" "GNU" "old" "no")))
+                   (destructuring-bind (method prefix wget-kind fetch-kind fallback) case
+                     (let ((url (format nil "HTTP://~A127.0.0.1/archive" prefix))
+                           (file (merge-pathnames "archive" tmp)))
+                       (qlot/utils/shell:with-env-vars
+                           (("PATH" (concatenate 'string (namestring bin) ":" (uiop:getenv "PATH")))
+                            ("EXPECTED_URL" url)
+                            ("WGET_KIND" wget-kind)
+                            ("FETCH_KIND" fetch-kind)
+                            ("FALLBACK" fallback)
+                            ("PLAIN" (if (equal prefix "") "yes" "no")))
+                         (ok (handler-case
+                                 (progn
+                                   (uiop:symbol-call '#:qlot/local-init/https method url file :quietly t)
+                                   (equal "done" (uiop:read-file-string file)))
+                               (error () nil)))
+                         (when (probe-file file) (delete-file file))))))
+                 (qlot/utils/shell:with-env-vars
+                     (("PATH" (concatenate 'string (namestring bin) ":" (uiop:getenv "PATH")))
+                      ("QLOT_FETCH" "wget"))
+                   (uiop:symbol-call '#:qlot/local-init/https '#:add-to-fetch-scheme-functions)
+                   (ok (string= "WGET-FETCH" (cdr (assoc "https" ql-http:*fetch-scheme-functions*
+                                                       :test #'string=)))))
+                 (delete-file (merge-pathnames "curl" bin))
+                 (uiop:run-program
+                  (list "sh" "-c"
+                        "for c in sh chmod mktemp; do ln -s \"$(command -v $c)\" \"$1$c\"; done"
+                        "sh" (namestring bin)))
+                 (let ((url "HTTP://sample-value@127.0.0.1/archive")
+                       (file (merge-pathnames "archive" tmp)))
+                   (qlot/utils/shell:with-env-vars
+                       (("PATH" (namestring bin))
+                        ("EXPECTED_URL" url)
+                        ("WGET_KIND" "busybox")
+                        ("FETCH_KIND" "new")
+                        ("PLAIN" "no"))
+                     (uiop:symbol-call '#:qlot/local-init/https '#:wget-fetch url file :quietly t)
+                     (ok (equal "done" (uiop:read-file-string file)))
+                     (delete-file file)
+                     (qlot/utils/shell:with-env-vars (("FETCH_KIND" "old"))
+                       (ok (handler-case
+                               (progn
+                                 (uiop:symbol-call '#:qlot/local-init/https '#:wget-fetch url file :quietly t)
+                                 nil)
+                             (error (condition) (search "curl" (princ-to-string condition)))))
+                       (ng (probe-file file)))))))))
+      (setf ql-http:*fetch-scheme-functions* functions))))
+
+#+(and sbcl (not win32))
+(deftest fetch-input-lifetime
+  (let ((functions ql-http:*fetch-scheme-functions*))
+    (unwind-protect
+         (progn
+           (load (asdf:system-relative-pathname :qlot "local-init/qlot-10-https.lisp"))
+           (with-tmp-directory (tmp)
+             (let ((uiop:*temporary-directory* tmp)
+                   (mode (sb-posix:umask 0)))
+               (unwind-protect
+                    (dolist (outcome '(:success :failure :interrupt))
+                      (flet ((consume (file)
+                               (let ((directory (uiop:pathname-directory-pathname file)))
+                                 (ok (= #o600 (logand #o777 (sb-posix:stat-mode
+                                                           (sb-posix:stat (namestring file))))))
+                                 (ok (= #o700 (logand #o777 (sb-posix:stat-mode
+                                                           (sb-posix:stat (namestring directory))))))
+                                 (ok (equal (list "sample") (uiop:read-file-lines file))))
+                               (ecase outcome
+                                 (:success t)
+                                 (:failure (error "Sample failure."))
+                                 (:interrupt
+                                  (sb-posix:kill (sb-posix:getpid) sb-posix:sigint)
+                                  (sb-thread:wait-on-semaphore (sb-thread:make-semaphore) :timeout 5)))))
+                        (ok (eq outcome
+                                (handler-case
+                                    (progn
+                                      (uiop:symbol-call '#:qlot/local-init/https
+                                                        '#:call-with-download-input "sample" #'consume)
+                                      :success)
+                                  (sb-sys:interactive-interrupt () :interrupt)
+                                  (simple-error () :failure))))
+                        (ng (uiop:subdirectories tmp))))
+                 (sb-posix:umask mode)))))
+      (setf ql-http:*fetch-scheme-functions* functions))))
