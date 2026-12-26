@@ -41,6 +41,8 @@
                 #:move-directory
                 #:make-directory-read-only
                 #:canonicalize-dist-url
+                #:url-userinfo-end
+                #:scrub-url-credentials
                 #:release-cache-key)
   (:export #:*cache-directory*
            #:*cache-enabled*
@@ -264,10 +266,17 @@ The cached metadata names the project, so it can't serve a source under another 
     (when key
       (reduce-cache-path (sources-directory) key))))
 
+(defun http-url-p (url)
+  (let ((scheme (and (stringp url) (search "://" url))))
+    (and scheme
+         (member (subseq url 0 scheme) '("http" "https") :test #'string-equal))))
+
 (defun normalize-git-url (url)
   (when (and (stringp url)
              (plusp (length url)))
-    (let ((result (string-right-trim "/" url)))
+    (let ((result (string-right-trim "/" (if (http-url-p url)
+                                              (scrub-url-credentials url)
+                                              url))))
       (when (uiop:string-suffix-p result ".git")
         (setf result (subseq result 0 (- (length result) 4))))
       (cond
@@ -298,31 +307,25 @@ The cached metadata names the project, so it can't serve a source under another 
                      (subseq trimmed slash)))))
         (t result)))))
 
-(defun http-url-has-userinfo-p (url)
-  "Return T if URL is an HTTP(S) URL with userinfo, such as a token without a colon."
-  (let ((scheme (search "://" url)))
-    (when (and scheme
-               (member (subseq url 0 scheme) '("http" "https") :test #'string-equal))
-      (let* ((start (+ scheme 3))
-             (end (position-if (lambda (char) (find char "/?#")) url :start start)))
-        (not (null (position #\@ url :start start :end end)))))))
-
 (defun url-has-credentials-p (url)
-  "Return T if URL carries credentials: any userinfo over HTTP(S), or a password
-otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
   (when (stringp url)
-    (or (http-url-has-userinfo-p url)
+    (if (http-url-p url)
+        (not (null (url-userinfo-end url)))
         (let ((at (position #\@ url))
               (scheme (search "://" url)))
           (and at scheme
                (< scheme at)
                (not (null (position #\: url :start (+ scheme 3) :end at))))))))
 
+(defun git-url-has-password-p (url)
+  (if (http-url-p url)
+      (let ((end (url-userinfo-end url)))
+        (and end (not (null (position #\: url :start (+ (search "://" url) 3) :end end)))))
+      (url-has-credentials-p url)))
+
 (defun source-has-credentials-p (source)
   (cond
     ((typep source 'source-git)
-     (url-has-credentials-p (source-git-remote-url source)))
-    ((typep source 'source-ql-upstream)
      (url-has-credentials-p (source-git-remote-url source)))
     ((typep source 'source-github)
      (url-has-credentials-p (source-github-repos source)))
@@ -332,6 +335,11 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
     ((typep source 'source-dist)
      (url-has-credentials-p (source-distribution source)))
     (t nil)))
+
+(defun source-credentials-prevent-cache-p (source)
+  (if (typep source 'source-git)
+      (git-url-has-password-p (source-git-remote-url source))
+      (source-has-credentials-p source)))
 
 (defparameter +metadata-files+ '("distinfo.txt" "systems.txt" "releases.txt"))
 
@@ -350,7 +358,7 @@ otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
 
 (defun cache-exists-p (source)
   (when (and *cache-enabled*
-             (not (source-has-credentials-p source)))
+             (not (source-credentials-prevent-cache-p source)))
     (let ((metadata (cache-metadata-path source))
           (sources (cache-sources-path source)))
       (and metadata
@@ -472,7 +480,7 @@ and unpacks a release into software/, through any link left there."
 
 (defun save-to-cache (source dist-path)
   "Attempt to save SOURCE from DIST-PATH into cache; non-fatal on failure."
-  (when (source-has-credentials-p source)
+  (when (source-credentials-prevent-cache-p source)
     (warn "Skipping cache for ~A: credentials present in URL" (source-project-name source))
     (return-from save-to-cache))
   (handler-case

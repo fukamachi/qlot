@@ -383,11 +383,25 @@ Nested in the same thread, it only evaluates BODY, under the lock the outer one 
   "Return the directory where release caches are stored."
   (merge-pathnames "releases/" cache-directory))
 
+(defun url-userinfo-end (url)
+  (let ((scheme-end (search "://" url)))
+    (when scheme-end
+      (let* ((start (+ scheme-end 3))
+             (end (position-if (lambda (char) (find char "/?#")) url :start start)))
+        (position #\@ url :start start :end end :from-end t)))))
+
+(defun scrub-url-credentials (url)
+  (let ((end (and (stringp url) (url-userinfo-end url))))
+    (if end
+        (concatenate 'string (subseq url 0 (+ (search "://" url) 3))
+                     (subseq url (1+ end)))
+        url)))
+
 (defun canonicalize-dist-url (url)
   "Convert dist URL to filesystem-safe identifier.
 e.g., https://dist.quicklisp.org/dist/quicklisp.txt -> dist.quicklisp.org/quicklisp"
   (when (and url (stringp url) (< 0 (length url)))
-    (let ((result url))
+    (let ((result (scrub-url-credentials url)))
       ;; Remove scheme
       (when (uiop:string-prefix-p "https://" result)
         (setf result (subseq result (length "https://"))))

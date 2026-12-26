@@ -28,6 +28,7 @@
   ;; For the tests which install a qlfile.
   (:import-from #:qlot/http)
   (:import-from #:qlot/install)
+  (:import-from #:qlot/parser)
   (:import-from #:qlot/utils/ql)
   (:import-from #:qlot/utils/qlot))
 (in-package #:qlot-tests/cache)
@@ -62,7 +63,13 @@
     (ok (equal "bitbucket.org/user/repo"
                (normalize-git-url "https://BITBUCKET.ORG/user/repo")))
     (ok (equal "github.com/foo/bar"
-               (normalize-git-url "http://github.com/foo/bar")))))
+               (normalize-git-url "http://github.com/foo/bar")))
+    (ok (equal "github.com/foo/bar@v1"
+               (normalize-git-url "https://github.com/foo/bar@v1.git")))
+    (ok (equal "github.com/foo/bar"
+               (normalize-git-url "https://NAME:PASS@WORD@github.com/foo/bar.git")))
+    (ng (normalize-git-url ""))
+    (ng (normalize-git-url nil))))
 
 (deftest test-split-path
   (ok (equal '("github.com" "foo" "bar")
@@ -105,7 +112,7 @@
     (ng (url-has-credentials-p "ssh://git@github.com/foo/bar"))
     (ng (url-has-credentials-p nil))))
 
-(deftest test-source-with-token-url-is-not-cached
+(deftest test-source-with-url-credentials-cache
   (with-tmp-directory (tmp)
     (let ((*cache-directory* (merge-pathnames "cache/" tmp))
           (*cache-enabled* t))
@@ -116,25 +123,92 @@
                                          (merge-pathnames file dist-path))
                                         :direction :output)
                      (write-line "#" out)))
-                 (ensure-directories-exist (merge-pathnames "software/lib/" dist-path))
+                 (with-open-file (out (ensure-directories-exist (merge-pathnames "software/lib/lib.asd" dist-path))
+                                      :direction :output)
+                   (write-line "(defsystem \"lib\")" out))
                  (setf (source-version source) "1")
                  (handler-bind ((warning #'muffle-warning))
                    (save-to-cache source dist-path))
                  (cache-exists-p source))))
         (ng (cached-after-save-p
-             (make-source :git "lib" "https://TOKEN@example.com/user/lib.git" :ref "abc")
-             "git"))
+             (make-source :git "lib" "https://user:password@example.com/user/lib.git" :ref "abc")
+             "git-password"))
         (ng (cached-after-save-p
              (make-source :dist "lib" "https://TOKEN@example.com/dist.txt")
              "dist"))
         (ng (uiop:directory-exists-p *cache-directory*)
             "Nothing is written to the cache")
+        (dolist (source (list (make-source :git "lib" "https://TOKEN@example.com/user/lib.git" :ref "abc")
+                              (make-instance 'qlot/source/ql:source-ql-upstream :project-name "lib"
+                                             :remote-url "http://TOKEN@example.com/user/lib.git" :ref "abc")))
+          (ok (cached-after-save-p source (first (cache-key source))))
+          (ok (equal (rest (cache-key source)) '("lib" "example.com" "user" "lib" "abc")))
+          (let ((restored (merge-pathnames (format nil "reuse-~A/" (first (cache-key source))) tmp)))
+            (ok (restore-from-cache source restored))
+            (ok (uiop:file-exists-p (merge-pathnames "software/lib/lib.asd" restored)))))
         (ok (cached-after-save-p
              (make-source :git "lib" "ssh://git@example.com/user/lib.git" :ref "abc")
              "ssh"))
         (ok (cached-after-save-p
              (make-source :git "lib" "git@example.org:user/lib.git" :ref "abc")
              "scp"))))))
+
+(deftest test-release-url-userinfo
+  (load (asdf:system-relative-pathname :qlot "local-init/qlot-30-cache.lisp"))
+  (dolist (package '(:qlot/cache :qlot/local-init/cache))
+    (dolist (url '("https://example.com/dist/lib.txt"
+                   "https://USER:SECRET@example.com/dist/lib.txt"
+                   "https://TOKEN@example.com/dist/lib.txt"
+                   "https://USER:SEC@RET@example.com/dist/lib.txt"
+                   "https://TOK@EN@example.com/dist/lib.txt"
+                   "https://@example.com/dist/lib.txt"))
+      (ok (equal "example.com/lib"
+                 (uiop:symbol-call package :canonicalize-dist-url url))))
+    (ok (equal "example.com/lib@v1"
+               (uiop:symbol-call package :canonicalize-dist-url "https://example.com/lib@v1.txt")))
+    (ok (equal "example.com?email=a@b"
+               (uiop:symbol-call package :canonicalize-dist-url "https://example.com?email=a@b")))
+    (ng (uiop:symbol-call package :canonicalize-dist-url nil))
+    (ng (uiop:symbol-call package :canonicalize-dist-url ""))))
+
+#-win32
+(deftest test-release-cache-with-url-userinfo
+  (load (asdf:system-relative-pathname :qlot "local-init/qlot-30-cache.lisp"))
+  (with-tmp-directory (root)
+    (dolist (case '((:qlot/cache :qlot/install :release-cache-install-around "cli/")
+                    (:qlot/local-init/cache :qlot/local-init/cache :release-cache-install-impl "local-init/")))
+      (destructuring-bind (settings package hook directory) case
+        (let* ((directory (merge-pathnames directory root))
+               (cache (merge-pathnames "cache/" directory))
+               (first (merge-pathnames "first/" directory))
+               (second (merge-pathnames "second/" directory))
+               (url "https://TESTUSER:TEST@SECRET@example.com/dist/lib.txt"))
+          (flet ((release (base)
+                   (make-instance (uiop:find-symbol* :release :ql-dist)
+                                  :dist (make-instance (uiop:find-symbol* :dist :ql-dist)
+                                                       :base-directory base :canonical-distinfo-url url)
+                                  :project-name "lib" :prefix "lib-1"
+                                  :archive-url "https://example.com/lib.tgz" :archive-md5 "abc"
+                                  :system-files nil :provided-systems nil)))
+            (progv (list (uiop:find-symbol* :*cache-directory* settings)
+                         (uiop:find-symbol* :*cache-enabled* settings))
+                (list cache t)
+              (let ((first-release (release first))
+                     (second-release (release second))
+                     (first-source (merge-pathnames "software/lib-1/" first))
+                     (second-source (merge-pathnames "software/lib-1/" second))
+                     (cached-source (merge-pathnames "releases/example.com/lib/lib/abc/lib-1/" cache)))
+                (uiop:symbol-call package hook first-release
+                                  (lambda ()
+                                    (with-open-file (out (ensure-directories-exist (merge-pathnames "lib.asd" first-source))
+                                                         :direction :output)
+                                      (write-line "(defsystem \"lib\")" out))
+                                    first-release))
+                (ok (uiop:directory-exists-p cached-source))
+                (ok (equal (truename first-source) (truename cached-source)))
+                (uiop:symbol-call package hook second-release
+                                  (lambda () (error "Unexpected second download")))
+                (ok (equal (truename first-source) (truename second-source)))))))))))
 
 (deftest test-staging-path
   (let ((path #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622/"))
@@ -1388,6 +1462,20 @@ warnings."
 (defun write-test-lines (path &rest lines)
   (uiop:with-output-file (out (ensure-directories-exist path) :if-exists :supersede)
     (format out "~{~A~%~}" lines)))
+
+(deftest test-upstream-cache-key-after-lock
+  (with-tmp-directory (root)
+    (let ((source (make-source :ql "lib" :upstream))
+          (qlfile (merge-pathnames "qlfile" root))
+          (lock (merge-pathnames "qlfile.lock" root)))
+      (setf (qlot/source/git:source-git-remote-url source) "https://TOKEN@example.com/user/lib.git"
+            (source-git-ref source) "abc"
+            (source-version source) "ql-upstream-abc")
+      (write-test-lines qlfile "ql lib :upstream")
+      (qlot/utils/qlot:dump-qlfile-lock lock (list source))
+      (let ((restored (find "lib" (qlot/parser:read-qlfile-for-install qlfile :silent t)
+                            :key #'qlot/source/base:source-project-name :test #'equal)))
+        (ok (equal (cache-key source) (cache-key restored)))))))
 
 (defun cache-empty-quicklisp-dist (root)
   "Cache an empty \"quicklisp\" dist, which every qlfile includes, and return its source."
