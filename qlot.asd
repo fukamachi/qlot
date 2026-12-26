@@ -1,6 +1,6 @@
 (defsystem "qlot"
   :class :package-inferred-system
-  :version "1.8.9"
+  :version "1.8.10"
   :author "Eitaro Fukamachi"
   :license "MIT"
   :description "A project-local library installer"
