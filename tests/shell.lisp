@@ -140,7 +140,7 @@ chmod +x \"$1sbcl\" \"$1id\""
                   (list "env" "-i"
                         (format nil "HOME=~A" (uiop:native-namestring tmp))
                         (format nil "PATH=~A" bin)
-                        (format nil "QLOT_ARCHIVE=~A/qlot.tar.gz" url)
+                        (format nil "QLOT2_ARCHIVE=~A/qlot.tar.gz" url)
                         (format nil "~Ash" bin)
                         (uiop:native-namestring
                          (asdf:system-relative-pathname :qlot "scripts/qlot-installer.sh")))
@@ -150,5 +150,5 @@ chmod +x \"$1sbcl\" \"$1id\""
                (declare (ignore error-output))
                (ok (/= status 0))
                (ok (search "Failed to download" output))
-               (ng (uiop:file-exists-p (merge-pathnames ".qlot/tmp/qlot.tar.gz" tmp))
+               (ng (uiop:file-exists-p (merge-pathnames ".qlot2/tmp/qlot.tar.gz" tmp))
                    "no archive is left")))))))))

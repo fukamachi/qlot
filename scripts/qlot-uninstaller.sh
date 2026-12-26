@@ -87,27 +87,37 @@ remove_leftovers() {
 }
 
 if [ "$(id -u)" -eq 0 ]; then
-  QLOT_BASE=${QLOT_BASE:-/usr/local}
-  QLOT_HOME=${QLOT_HOME:-"$QLOT_BASE/lib/qlot"}
-  QLOT_BIN_DIR=${QLOT_BIN_DIR:-"$QLOT_BASE/bin"}
+  QLOT2_BASE=${QLOT2_BASE:-/usr/local}
+  QLOT2_HOME=${QLOT2_HOME:-"$QLOT2_BASE/lib/qlot2"}
+  QLOT2_BIN_DIR=${QLOT2_BIN_DIR:-"$QLOT2_BASE/bin"}
 else
   if [ -n "${XDG_DATA_HOME:-}" ]; then
-    QLOT_HOME="$XDG_DATA_HOME/qlot"
+    QLOT2_HOME="$XDG_DATA_HOME/qlot2"
   else
-    QLOT_HOME=${QLOT_HOME:-~/.qlot}
+    QLOT2_HOME=${QLOT2_HOME:-~/.qlot2}
   fi
 
-  if [ -z "${QLOT_BIN_DIR:-}" ]; then
+  if [ -z "${QLOT2_BIN_DIR:-}" ]; then
     if [ -n "${XDG_BIN_HOME:-}" ]; then
-      QLOT_BIN_DIR="$XDG_BIN_HOME"
+      QLOT2_BIN_DIR="$XDG_BIN_HOME"
     elif check_in_path "$HOME/.local/bin"; then
-      QLOT_BIN_DIR="$HOME/.local/bin"
+      QLOT2_BIN_DIR="$HOME/.local/bin"
     else
-      QLOT_BIN_DIR="$QLOT_HOME/bin"
+      QLOT2_BIN_DIR="$QLOT2_HOME/bin"
     fi
   fi
 fi
-QLOT_HOME=$(strip_trailing_slashes "$QLOT_HOME")
+QLOT2_HOME=$(strip_trailing_slashes "$QLOT2_HOME")
+if [ "$(id -u)" -eq 0 ]; then
+  QLOT2_SOURCE_DIR="$QLOT2_HOME/qlot2"
+else
+  QLOT2_SOURCE_DIR=$(strip_trailing_slashes "${QLOT2_SOURCE_DIR:-$QLOT2_HOME/qlot2}")
+  case "$QLOT2_HOME/" in
+    "$QLOT2_SOURCE_DIR"/*)
+      printf '%s\n' "QLOT2_SOURCE_DIR '$QLOT2_SOURCE_DIR' must not hold QLOT2_HOME '$QLOT2_HOME'." >&2
+      exit 1 ;;
+  esac
+fi
 
 ansi() {
   [ $# -gt 0 ] || return
@@ -115,37 +125,34 @@ ansi() {
 }
 [ -t 1 ] || ansi() { :; }
 
-for bin in "$QLOT_BIN_DIR/qlot2" "$QLOT_HOME/bin/qlot2"; do
-  # If QLOT_HOME is a symlink, a real file may belong to the directory it points to
-  if [ ! -L "$QLOT_HOME" ] || [ -L "$bin" ]; then
+for bin in "$QLOT2_BIN_DIR/qlot2" "$QLOT2_HOME/bin/qlot2"; do
+  if [ ! -L "$QLOT2_HOME" ] || [ -L "$bin" ]; then
     if is_qlot_command "$bin"; then
       rm -f "$bin"
     fi
   fi
 done
 
-# If QLOT_HOME is a symlink, just remove the link
-# Otherwise, remove what Qlot installed. Remove the directory if it is then empty.
-if [ -L "$QLOT_HOME" ]; then
-  rm "$QLOT_HOME"
-elif [ -d "$QLOT_HOME" ]; then
-  if [ "$(id -u)" -eq 0 ] && is_source_tree "$QLOT_HOME"; then
-    : > "$QLOT_HOME/$MARKER"
-    remove_legacy_entries "$QLOT_HOME"
+if [ -L "$QLOT2_HOME" ]; then
+  rm "$QLOT2_HOME"
+elif [ -d "$QLOT2_HOME" ]; then
+  if [ "$(id -u)" -eq 0 ] && is_source_tree "$QLOT2_HOME"; then
+    : > "$QLOT2_HOME/$MARKER"
+    remove_legacy_entries "$QLOT2_HOME"
     for entry in $SOURCE_ENTRIES "$MARKER"; do
-      rm -rf "${QLOT_HOME:?}/$entry"
+      rm -rf "${QLOT2_HOME:?}/$entry"
     done
   fi
-  if [ -L "$QLOT_HOME/qlot" ]; then
-    rm "$QLOT_HOME/qlot"
-  elif is_source_tree "$QLOT_HOME/qlot"; then
-    : > "$QLOT_HOME/qlot/$MARKER"
-    find "$QLOT_HOME/qlot" -mindepth 1 -maxdepth 1 ! -name "$MARKER" -exec rm -rf {} +
-    rm -rf "$QLOT_HOME/qlot"
+  if [ -L "$QLOT2_SOURCE_DIR" ]; then
+    rm "$QLOT2_SOURCE_DIR"
+  elif is_source_tree "$QLOT2_SOURCE_DIR"; then
+    : > "$QLOT2_SOURCE_DIR/$MARKER"
+    find "$QLOT2_SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name "$MARKER" -exec rm -rf {} +
+    rm -rf "$QLOT2_SOURCE_DIR"
   fi
-  remove_leftovers "$QLOT_HOME/tmp"
-  if [ ! -L "$QLOT_HOME/logs" ]; then
-    for log in "$QLOT_HOME"/logs/install-*.log; do
+  remove_leftovers "$QLOT2_HOME/tmp"
+  if [ ! -L "$QLOT2_HOME/logs" ]; then
+    for log in "$QLOT2_HOME"/logs/install-*.log; do
       time=${log##*/install-}
       case "${time%.log}" in
         '' | *[!0-9]*) ;;
@@ -153,24 +160,14 @@ elif [ -d "$QLOT_HOME" ]; then
       esac
     done
   fi
-  for dir in "$QLOT_HOME/qlot" "$QLOT_HOME/tmp" "$QLOT_HOME/logs" "$QLOT_HOME/bin" "$QLOT_HOME"; do
+  for dir in "$QLOT2_HOME/qlot2" "$QLOT2_HOME/tmp" "$QLOT2_HOME/logs" "$QLOT2_HOME/bin" "$QLOT2_HOME"; do
     # Only when it is empty
     rmdir "$dir" 2>/dev/null || :
   done
-  if [ -d "$QLOT_HOME" ]; then
-    echo "Left in '$QLOT_HOME', as Qlot did not install it:"
-    find "$QLOT_HOME" -mindepth 1 -maxdepth 1 -exec printf '  %s\n' {} +
+  if [ -d "$QLOT2_HOME" ]; then
+    echo "Left in '$QLOT2_HOME', as Qlot did not install it:"
+    find "$QLOT2_HOME" -mindepth 1 -maxdepth 1 -exec printf '  %s\n' {} +
   fi
-fi
-
-if [ "$(id -u)" -eq 0 ]; then
-  REGISTRY_DIR=/usr/local/share/common-lisp/systems
-else
-  REGISTRY_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/common-lisp/systems"
-fi
-
-if [ -L "$REGISTRY_DIR/qlot.asd" ]; then
-  rm -f "$REGISTRY_DIR/qlot.asd"
 fi
 
 printf "%sQlot has been successfully deleted.%s\n" "$(ansi 32)" "$(ansi 0)"

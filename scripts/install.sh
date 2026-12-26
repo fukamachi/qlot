@@ -2,7 +2,7 @@
 
 set -eux
 
-QLOT_SOURCE_DIR=$(realpath "$(dirname -- "${0%/*}")")
+QLOT2_SOURCE_DIR=$(realpath "$(dirname -- "${0%/*}")")
 
 ansi() {
   [ $# -gt 0 ] || return
@@ -20,40 +20,30 @@ check_in_path() {
 }
 
 if [ "$(id -u)" -eq 0 ]; then
-  QLOT_BASE=${QLOT_BASE:-/usr/local}
-  QLOT_BIN_DIR=${QLOT_BIN_DIR:-$QLOT_BASE/bin}
+  QLOT2_BASE=${QLOT2_BASE:-/usr/local}
+  QLOT2_BIN_DIR=${QLOT2_BIN_DIR:-$QLOT2_BASE/bin}
 else
-  # Priority: QLOT_BIN_DIR > XDG_BIN_HOME > ~/.local/bin (if in PATH) > ~/.qlot/bin
-  if [ -z "${QLOT_BIN_DIR:-}" ]; then
+  if [ -z "${QLOT2_BIN_DIR:-}" ]; then
     if [ -n "${XDG_BIN_HOME:-}" ]; then
-      QLOT_BIN_DIR="$XDG_BIN_HOME"
+      QLOT2_BIN_DIR="$XDG_BIN_HOME"
     elif check_in_path "$HOME/.local/bin"; then
-      QLOT_BIN_DIR="$HOME/.local/bin"
+      QLOT2_BIN_DIR="$HOME/.local/bin"
+    elif [ -n "${XDG_DATA_HOME:-}" ]; then
+      QLOT2_BIN_DIR="$XDG_DATA_HOME/qlot2/bin"
     else
-      QLOT_BIN_DIR="$HOME/.qlot/bin"
+      QLOT2_BIN_DIR="${QLOT2_HOME:-$HOME/.qlot2}/bin"
     fi
   fi
 fi
 
-mkdir -p "$QLOT_BIN_DIR"
+mkdir -p "$QLOT2_BIN_DIR"
 
 # Check that Qlot is setup
-if [ ! -f "$QLOT_SOURCE_DIR/.bundle-libs/setup.lisp" ] && \
-   [ ! -f "$QLOT_SOURCE_DIR/.bundle-libs/bundle.lisp" ] && \
-   [ ! -f "$QLOT_SOURCE_DIR/.qlot/setup.lisp" ]; then
+if [ ! -f "$QLOT2_SOURCE_DIR/.bundle-libs/setup.lisp" ] && \
+   [ ! -f "$QLOT2_SOURCE_DIR/.bundle-libs/bundle.lisp" ] && \
+   [ ! -f "$QLOT2_SOURCE_DIR/.qlot/setup.lisp" ]; then
   errmsg "Qlot isn't setup yet. Run 'scripts/setup.sh' first."
   exit 1
 fi
 
-ln -sf "$QLOT_SOURCE_DIR/bin/qlot2" "$QLOT_BIN_DIR/qlot2"
-
-if [ "$(id -u)" -eq 0 ]; then
-  REGISTRY_DIR=/usr/local/share/common-lisp/systems
-else
-  REGISTRY_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/common-lisp/systems"
-fi
-
-mkdir -p "$REGISTRY_DIR"
-if [ ! -f "$REGISTRY_DIR/qlot.asd" ]; then
-  ln -sf "$QLOT_SOURCE_DIR/qlot.asd" "$REGISTRY_DIR/qlot.asd"
-fi
+ln -sf "$QLOT2_SOURCE_DIR/bin/qlot2" "$QLOT2_BIN_DIR/qlot2"
