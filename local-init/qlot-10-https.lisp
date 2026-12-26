@@ -6,6 +6,8 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-posix))
 
+(defvar *windows-input-p* #+(or win32 mswindows) t #-(or win32 mswindows) nil)
+
 (defvar *fetch-script*
   (and (asdf:find-system :qlot nil)
        (uiop:native-namestring
@@ -66,28 +68,30 @@
 (defun call-with-download-input (text function)
   (when (some (lambda (char) (find char '(#\Newline #\Return #\Null))) text)
     (error "Invalid download URL."))
-  #+(or win32 mswindows)
-  (uiop:with-temporary-file (:stream out :pathname file :direction :output)
-    (write-line text out)
-    (close out)
-    (funcall function file))
-  #-(or win32 mswindows)
-  (#+sbcl sb-sys:without-interrupts #-sbcl progn
-    (let* ((template (uiop:native-namestring
-                      (merge-pathnames "qlot-fetch-XXXXXX" (uiop:temporary-directory))))
-           (name #+sbcl (sb-posix:mkdtemp template)
-                 #-sbcl (string-right-trim '(#\Newline #\Return)
-                         (uiop:run-program (list "mktemp" "-d" template) :output :string)))
-           (directory (uiop:ensure-directory-pathname (uiop:parse-native-namestring name)))
-           (file (merge-pathnames "input" directory)))
-      (unwind-protect
-           (#+sbcl sb-sys:with-local-interrupts #-sbcl progn
-             (uiop:run-program (list "chmod" "700" (uiop:native-namestring directory)))
-             (with-open-file (out file :direction :output :if-exists :error)
-               (uiop:run-program (list "chmod" "600" (uiop:native-namestring file)))
-               (write-line text out))
-             (funcall function file))
-        (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))))
+  (if *windows-input-p*
+      (uiop:with-temporary-file (:stream out :pathname file :direction :output)
+        (write-line text out)
+        (close out)
+        (funcall function file))
+      (#+(and sbcl (not (or win32 mswindows))) sb-sys:without-interrupts
+       #-(and sbcl (not (or win32 mswindows))) progn
+        (let* ((template (uiop:native-namestring
+                          (merge-pathnames "qlot-fetch-XXXXXX" (uiop:temporary-directory))))
+               (name #+(and sbcl (not (or win32 mswindows))) (sb-posix:mkdtemp template)
+                     #-(and sbcl (not (or win32 mswindows)))
+                     (string-right-trim '(#\Newline #\Return)
+                                        (uiop:run-program (list "mktemp" "-d" template) :output :string)))
+               (directory (uiop:ensure-directory-pathname (uiop:parse-native-namestring name)))
+               (file (merge-pathnames "input" directory)))
+          (unwind-protect
+               (#+(and sbcl (not (or win32 mswindows))) sb-sys:with-local-interrupts
+                #-(and sbcl (not (or win32 mswindows))) progn
+                 (uiop:run-program (list "chmod" "700" (uiop:native-namestring directory)))
+                 (with-open-file (out file :direction :output :if-exists :error)
+                   (uiop:run-program (list "chmod" "600" (uiop:native-namestring file)))
+                   (write-line text out))
+                 (funcall function file))
+            (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))))
 
 (defun run-download (command url &key output input)
   (let ((messages (make-string-output-stream)))

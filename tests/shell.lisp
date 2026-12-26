@@ -261,11 +261,10 @@ chmod +x \"$1sbcl\" \"$1id\""
       (usocket:socket-close server)
       (setf (uiop:getenv "no_proxy") (or no-proxy "")))))
 
-#-win32
 (defun run-test-git (directory &rest args)
   (string-right-trim '(#\Newline #\Return)
                      (uiop:run-program
-                      (list* "git" "-C" (namestring directory)
+                      (list* "git" "-C" (uiop:native-namestring directory)
                              "-c" "user.name=Sample" "-c" "user.email=sample@example.invalid"
                              "-c" "commit.gpgsign=false" args)
                       :output :string :error-output :string)))
@@ -714,4 +713,241 @@ printf '%s' \"${0##*/}\" > \"$2\"
                                   (simple-error () :failure))))
                         (ng (uiop:subdirectories tmp))))
                  (sb-posix:umask mode)))))
+      (setf ql-http:*fetch-scheme-functions* functions))))
+
+(defun http-test-octets (text)
+  (map '(vector (unsigned-byte 8)) #'char-code text))
+
+(defun read-http-test-line (stream)
+  (with-output-to-string (out)
+    (loop for byte = (read-byte stream nil)
+          when (null byte) do (return-from read-http-test-line nil)
+          until (= byte 10)
+          unless (= byte 13)
+            do (write-char (code-char byte) out))))
+
+(defun write-http-test-response (stream status body &rest headers)
+  (write-sequence
+   (http-test-octets
+    (format nil "~{~A~C~C~}"
+            (loop for line in (append (list (format nil "HTTP/1.1 ~A" status)
+                                             (format nil "Content-Length: ~D" (length body))
+                                             "Connection: close")
+                                       headers (list ""))
+                  append (list line #\Return #\Newline))))
+   stream)
+  (write-sequence body stream)
+  (finish-output stream))
+
+(defun serve-test-request (stream handler)
+  (let ((request (read-http-test-line stream)))
+    (when (and request (not (equal request "")))
+      (let ((headers (loop for line = (read-http-test-line stream)
+                           unless line do (return-from serve-test-request)
+                           until (equal line "")
+                           collect (let ((colon (position #\: line)))
+                                     (cons (subseq line 0 colon)
+                                           (string-trim " " (subseq line (1+ colon))))))))
+        (destructuring-bind (method path version) (uiop:split-string request :separator " ")
+          (declare (ignore version))
+          (let* ((length (parse-integer (or (cdr (assoc "Content-Length" headers :test #'string-equal)) "0")))
+                 (body (make-array length :element-type '(unsigned-byte 8))))
+            (when (= (read-sequence body stream) length)
+              (funcall handler stream method path body headers))))))))
+
+(defun test-http-access-p (stream path headers)
+  (cond ((or (not (eql 0 (search "/restricted/" path)))
+             (equal (cdr (assoc "Authorization" headers :test #'string-equal))
+                    "Basic YWxpY2U6c2FtcGxlLXZhbHVl"))
+         t)
+        (t (write-http-test-response stream "401 Unauthorized" #()
+                                     "WWW-Authenticate: Basic realm=sample")
+           nil)))
+
+(defun call-with-http-test-server (handler function)
+  (let ((server (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
+                                       :element-type '(unsigned-byte 8)))
+        (stopping nil))
+    (unwind-protect
+         (let ((port (usocket:get-local-port server))
+               (thread (bordeaux-threads:make-thread
+                         (lambda ()
+                           (loop until stopping
+                                 do (let ((socket (usocket:socket-accept
+                                                   server :element-type '(unsigned-byte 8))))
+                                      (unwind-protect
+                                           (unless stopping
+                                             (handler-case
+                                                 (serve-test-request (usocket:socket-stream socket) handler)
+                                               (stream-error () nil)
+                                               (usocket:socket-error () nil)))
+                                        (handler-case (usocket:socket-close socket)
+                                          (stream-error () nil)
+                                          (usocket:socket-error () nil)))))))))
+           (flet ((connect-and-close ()
+                    (usocket:socket-close
+                     (usocket:socket-connect "127.0.0.1" port :element-type '(unsigned-byte 8)))))
+             (unwind-protect
+                  (progn
+                    (connect-and-close)
+                    (funcall function port))
+               (setf stopping t)
+               (connect-and-close)
+               (bordeaux-threads:join-thread thread))))
+      (usocket:socket-close server))))
+
+(defmacro with-local-http (&body body)
+  `(qlot/utils/shell:with-env-vars (("no_proxy" "127.0.0.1")
+                                    ("NO_PROXY" "127.0.0.1")
+                                    ("http_proxy" "") ("HTTP_PROXY" "")
+                                    ("https_proxy" "") ("HTTPS_PROXY" "")
+                                    ("all_proxy" "") ("ALL_PROXY" ""))
+     ,@body))
+
+(defun test-upload-pack (tmp repo advertise body)
+  (let ((input (merge-pathnames "rpc-input" tmp))
+        (output (merge-pathnames "rpc-output" tmp)))
+    (with-open-file (out input :direction :output :if-exists :supersede
+                              :element-type '(unsigned-byte 8))
+      (write-sequence body out))
+    (uiop:run-program (append (list "git" "upload-pack" "--stateless-rpc")
+                              (when advertise (list "--advertise-refs"))
+                              (list (uiop:native-namestring repo)))
+                      :input input :output output :if-output-file-exists :supersede
+                      :error-output :string)
+    (with-open-file (in output :element-type '(unsigned-byte 8))
+      (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
+        (read-sequence bytes in)
+        bytes))))
+
+(defun serve-test-git (tmp stream method path body headers)
+  (loop for prefix in '("/public/" "/restricted/")
+        do (loop for name in '("repo.git" "module.git")
+                 for base = (concatenate 'string prefix name)
+                 for repo = (merge-pathnames (concatenate 'string name "/.git/") tmp)
+                 do (cond
+                      ((and (equal method "GET")
+                            (equal path (concatenate 'string base "/info/refs?service=git-upload-pack")))
+                       (when (test-http-access-p stream path headers)
+                         (write-http-test-response
+                          stream "200 OK"
+                          (concatenate '(vector (unsigned-byte 8))
+                                       (http-test-octets (format nil "001e# service=git-upload-pack~%0000"))
+                                       (test-upload-pack tmp repo t body))
+                          "Content-Type: application/x-git-upload-pack-advertisement"))
+                       (return-from serve-test-git))
+                      ((and (equal method "POST")
+                            (equal path (concatenate 'string base "/git-upload-pack")))
+                       (when (test-http-access-p stream path headers)
+                         (write-http-test-response stream "200 OK"
+                                                   (test-upload-pack tmp repo nil body)
+                                                   "Content-Type: application/x-git-upload-pack-result"))
+                       (return-from serve-test-git)))))
+  (write-http-test-response stream "404 Not Found" #()))
+
+(defun make-test-git-repositories (tmp)
+  (let ((repo (merge-pathnames "repo.git/" tmp))
+        (module (merge-pathnames "module.git/" tmp)))
+    (dolist (directory (list repo module))
+      (ensure-directories-exist directory)
+      (run-test-git directory "init" "--quiet")
+      (run-test-git directory "config" "uploadpack.allowAnySHA1InWant" "true")
+      (run-test-git directory "commit" "--quiet" "--allow-empty" "-m" "initial"))
+    (with-open-file (out (merge-pathnames ".gitmodules" repo) :direction :output)
+      (format out "[submodule ~S]~% path = lib~% url = ../module.git~%" "lib"))
+    (run-test-git repo "add" "-f" ".gitmodules")
+    (run-test-git repo "update-index" "--add" "--cacheinfo"
+                  (format nil "160000,~A,lib" (run-test-git module "rev-parse" "HEAD")))
+    (run-test-git repo "commit" "--quiet" "-m" "add module")
+    (let ((ref (run-test-git repo "rev-parse" "HEAD")))
+      (run-test-git repo "commit" "--quiet" "--allow-empty" "-m" "next")
+      (values (run-test-git repo "rev-parse" "HEAD") ref
+              (run-test-git module "rev-parse" "HEAD")))))
+
+(defun call-with-test-platforms (variable function)
+  #+(or win32 mswindows) (declare (ignore variable))
+  (funcall function)
+  #-(or win32 mswindows)
+  (progv (list variable) '(t)
+    (funcall function)))
+
+(defun check-test-git-source (url destination head ref module-ref store)
+  (ok (equal head (qlot/utils/git:git-ref url)))
+  (ng (uiop:file-exists-p store))
+  (dolist (pin (list nil ref))
+    (if pin
+        (qlot/utils/git:git-clone url destination :ref pin)
+        (qlot/utils/git:git-clone url destination))
+    (ok (equal (or pin head) (run-test-git destination "rev-parse" "HEAD")))
+    (ok (equal module-ref
+               (run-test-git (merge-pathnames "lib/" destination) "rev-parse" "HEAD")))
+    (ng (uiop:file-exists-p store))))
+
+(deftest git-smart-http-platforms
+  (with-tmp-directory (tmp :prefix "qlot platform ")
+    (let ((uiop:*temporary-directory* tmp)
+          (store (merge-pathnames "store" tmp))
+          (switch 'qlot/utils/git::*windows-input-p*))
+      (progv (list switch) '(t)
+        (ok (equal "'C:/Users/a b/input'"
+                   (qlot/utils/git::git-sh-path
+                    (uiop:parse-native-namestring "C:\\Users\\a b\\input")))))
+      (with-local-http
+        (qlot/utils/shell:with-env-vars
+            (("GIT_CONFIG_GLOBAL" (uiop:native-namestring (merge-pathnames "config" tmp)))
+             ("GIT_CONFIG_NOSYSTEM" "1") ("GIT_CONFIG_COUNT" "0")
+             ("GIT_ALLOW_PROTOCOL" "http")
+             ("GIT_TERMINAL_PROMPT" "0") ("GIT_ASKPASS" "") ("SSH_ASKPASS" ""))
+          (run-test-git tmp "config" "--global" "core.askPass" "")
+          (run-test-git tmp "config" "--global" "protocol.version" "0")
+          (run-test-git tmp "config" "--global" "credential.helper"
+                        (format nil "store --file \"~A\""
+                                (substitute #\/ #\\ (uiop:native-namestring store))))
+          (multiple-value-bind (head ref module-ref) (make-test-git-repositories tmp)
+            (call-with-http-test-server
+             (lambda (stream method path body headers)
+               (serve-test-git tmp stream method path body headers))
+             (lambda (port)
+               (call-with-test-platforms
+                switch
+                (lambda ()
+                  (dolist (case '(("" "public") ("alice:sample-value@" "restricted")))
+                    (destructuring-bind (userinfo prefix) case
+                      (let ((url (format nil "http://~A127.0.0.1:~D/~A/repo.git" userinfo port prefix))
+                            (destination (merge-pathnames "checkout/" tmp)))
+                        (check-test-git-source url destination head ref module-ref store))))))))))))))
+
+(deftest curl-http-platforms
+  (let ((functions ql-http:*fetch-scheme-functions*))
+    (unwind-protect
+         (progn
+           (load (asdf:system-relative-pathname :qlot "local-init/qlot-10-https.lisp"))
+           (with-tmp-directory (tmp)
+             (let ((switch (find-symbol "*WINDOWS-INPUT-P*" :qlot/local-init/https))
+                   (uiop:*temporary-directory* tmp))
+               (progv (list switch) '(t)
+                 (uiop:symbol-call :qlot/local-init/https :call-with-download-input "sample"
+                                   (lambda (file)
+                                     (ok (equal (truename tmp)
+                                                (truename (uiop:pathname-directory-pathname file)))))))
+               (with-local-http
+                 (call-with-http-test-server
+                  (lambda (stream method path body headers)
+                    (declare (ignore body))
+                    (cond ((and (equal method "GET")
+                                (member path '("/public/archive" "/restricted/archive") :test #'equal))
+                           (when (test-http-access-p stream path headers)
+                             (write-http-test-response stream "200 OK" (http-test-octets "sample"))))
+                          (t (write-http-test-response stream "404 Not Found" #()))))
+                  (lambda (port)
+                    (call-with-test-platforms
+                     switch
+                     (lambda ()
+                       (dolist (case '(("" "public") ("alice:sample-value@" "restricted")))
+                         (destructuring-bind (userinfo prefix) case
+                           (let ((url (format nil "HTTP://~A127.0.0.1:~D/~A/archive" userinfo port prefix))
+                                 (file (merge-pathnames "archive" tmp)))
+                             (uiop:symbol-call :qlot/local-init/https :curl-fetch url file :quietly t)
+                             (ok (equal "sample" (uiop:read-file-string file)))
+                             (delete-file file))))))))))))
       (setf ql-http:*fetch-scheme-functions* functions))))

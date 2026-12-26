@@ -22,6 +22,7 @@
 (in-package #:qlot/utils/git)
 
 (defparameter *git-http-user* "qlot-access")
+(defvar *windows-input-p* #+(or win32 mswindows) t #-(or win32 mswindows) nil)
 
 (defun http-url-parts (url)
   (let ((scheme-end (cond ((eql 0 (search "http://" url :test #'char-equal)) 7)
@@ -51,14 +52,15 @@
                    (subseq url (if at (1+ at) start) end)))))
 
 (defun git-access-directory ()
-  #+(or win32 mswindows) (tmp-directory "qlot-git-")
-  #-(or win32 mswindows)
-  (let* ((template (uiop:native-namestring
-                    (merge-pathnames "qlot-git-XXXXXX" (uiop:temporary-directory))))
-         (name #+sbcl (sb-posix:mkdtemp template)
-               #-sbcl (string-right-trim '(#\Newline #\Return)
-                                         (uiop:run-program (list "mktemp" "-d" template) :output :string))))
-    (uiop:parse-native-namestring (concatenate 'string name "/"))))
+  (if *windows-input-p*
+      (tmp-directory "qlot-git-")
+      (let* ((template (uiop:native-namestring
+                        (merge-pathnames "qlot-git-XXXXXX" (uiop:temporary-directory))))
+             (name #+(and sbcl (not (or win32 mswindows))) (sb-posix:mkdtemp template)
+                   #-(and sbcl (not (or win32 mswindows)))
+                   (string-right-trim '(#\Newline #\Return)
+                                      (uiop:run-program (list "mktemp" "-d" template) :output :string))))
+        (uiop:parse-native-namestring (concatenate 'string name "/")))))
 
 (defun write-git-access-file (file user value)
   (let ((name (string-octets user :decode t))
@@ -67,8 +69,8 @@
       (error "Invalid HTTP URL userinfo."))
     (with-open-file (out file :direction :output :element-type '(unsigned-byte 8)
                               :if-exists :error)
-      #-(or win32 mswindows)
-      (uiop:run-program (list "chmod" "600" (uiop:native-namestring file)))
+      (unless *windows-input-p*
+        (uiop:run-program (list "chmod" "600" (uiop:native-namestring file))))
       (write-sequence (string-octets "username=") out)
       (write-sequence name out)
       (write-byte 10 out)
@@ -81,10 +83,9 @@
   (with-output-to-string (out)
     (write-char #\' out)
     (loop for char across (uiop:native-namestring file)
-          do (case char
-               (#\' (write-string "'\\''" out))
-               #+(or win32 mswindows) (#\\ (write-char #\/ out))
-               (otherwise (write-char char out))))
+          do (cond ((char= char #\') (write-string "'\\''" out))
+                   ((and *windows-input-p* (char= char #\\)) (write-char #\/ out))
+                   (t (write-char char out))))
     (write-char #\' out)))
 
 (defun git-access-helper (file single)
@@ -135,8 +136,8 @@ else printf '%s\\npassword=\\n' \"$original\"; fi; }; f" path)
           (unwind-protect
                (#+(and sbcl (not (or win32 mswindows))) sb-sys:with-local-interrupts
                 #-(and sbcl (not (or win32 mswindows))) progn
-                 #-(or win32 mswindows)
-                 (uiop:run-program (list "chmod" "700" (uiop:native-namestring tmp)))
+                 (unless *windows-input-p*
+                   (uiop:run-program (list "chmod" "700" (uiop:native-namestring tmp))))
                  (let ((file (merge-pathnames "input" tmp))
                        (option (format nil "credential.~A.helper=" key)))
                    (write-git-access-file file user value)
