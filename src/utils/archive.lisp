@@ -68,13 +68,44 @@
          (or rest (pathname-name path))
          t)))
 
+(defparameter *windows-tar-names-p* (uiop:os-windows-p))
+
+(defun windows-device-name-p (component)
+  (let ((stem (string-right-trim " " (subseq component 0 (position #\. component)))))
+    (or (member stem '("CON" "PRN" "AUX" "NUL") :test #'string-equal)
+        (and (<= 4 (length stem))
+             (member (subseq stem 0 3) '("COM" "LPT") :test #'string-equal)
+             (member (subseq stem 3)
+                     '("0" "1" "2" "3" "4" "5" "6" "7" "8" "9"
+                       "¹" "²" "³" "Â¹" "Â²" "Â³")
+                     :test #'string=)))))
+
+(defun windows-tar-name-reason (name)
+  (loop for start = 0 then (1+ end)
+        for end = (position-if (lambda (character) (find character "/\\"))
+                               name :start start)
+        for component = (subseq name start end)
+        unless (member component '("" "." "..") :test #'string=)
+          do (cond
+               ((find #\: component)
+                (return "Windows does not allow a colon in a file name"))
+               ((find (char component (1- (length component))) ". ")
+                (return "Windows removes trailing dots and spaces from file names"))
+               ((windows-device-name-p component)
+                (return "Windows reserves this device name")))
+        while end))
+
 (defun tar-entry-path (name destination &key directory)
   "Return the pathname below DESTINATION for the tar entry NAME.
 The characters of NAME are taken literally.
 Returns NIL for a DIRECTORY entry which is DESTINATION itself, such as \"./\".
 Signals UNSAFE-ARCHIVE-ENTRY if NAME could point outside of DESTINATION."
-  (flet ((refuse ()
-           (error 'unsafe-archive-entry :name name)))
+  (flet ((refuse (&optional reason)
+           (error 'unsafe-archive-entry :name name :reason reason)))
+    (when *windows-tar-names-p*
+      (let ((reason (windows-tar-name-reason name)))
+        (when reason
+          (refuse reason))))
     (when (or (uiop:string-prefix-p "/" name)
               (uiop:string-prefix-p "~" name)
               (find #\\ name)

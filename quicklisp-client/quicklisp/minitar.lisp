@@ -131,8 +131,41 @@ value it specifies as multiple values."
   (let ((payload (read-octet-vector size stream)))
     (ascii-subseq payload 0 (1- size))))
 
+(defparameter *windows-tar-names-p*
+  #+(or win32 windows mswindows) t
+  #-(or win32 windows mswindows) nil)
+
+(defun windows-device-name-p (component)
+  (let ((stem (string-right-trim " " (subseq component 0 (position #\. component)))))
+    (or (member stem '("CON" "PRN" "AUX" "NUL") :test #'string-equal)
+        (and (<= 4 (length stem))
+             (member (subseq stem 0 3) '("COM" "LPT") :test #'string-equal)
+             (member (subseq stem 3)
+                     '("0" "1" "2" "3" "4" "5" "6" "7" "8" "9"
+                       "¹" "²" "³" "Â¹" "Â²" "Â³")
+                     :test #'string=)))))
+
+(defun windows-tar-name-reason (name)
+  (loop for start = 0 then (1+ end)
+        for end = (position-if (lambda (character) (find character "/\\"))
+                               name :start start)
+        for component = (subseq name start end)
+        unless (member component '("" "." "..") :test #'string=)
+          do (cond
+               ((find #\: component)
+                (return "Windows does not allow a colon in a file name"))
+               ((find (char component (1- (length component))) ". ")
+                (return "Windows removes trailing dots and spaces from file names"))
+               ((windows-device-name-p component)
+                (return "Windows reserves this device name")))
+        while end))
+
 ;; An entry must stay below the directory it is unpacked into.
 (defun safe-tar-path-p (tar-path)
+  (when *windows-tar-names-p*
+    (let ((reason (windows-tar-name-reason tar-path)))
+      (when reason
+        (return-from safe-tar-path-p (values nil reason)))))
   (let* ((pathname (pathname tar-path))
          (directory (pathname-directory pathname)))
     (and (not (eq (first directory) :absolute))
@@ -155,17 +188,17 @@ value it specifies as multiple values."
                 (payload-type (payload-type payload-code))
                 (tar-path (or (shiftf extended-path nil)
                               (full-path block)))
-                (full-path (merge-pathnames tar-path directory))
                 (payload-size (payload-size block))
                 (block-count (ceiling (payload-size block) +block-size+)))
-         (when (and (member payload-type '(:file :directory))
-                    (not (safe-tar-path-p tar-path)))
-           (error "Tar entry outside of the destination -- ~A" tar-path))
+         (when (member payload-type '(:file :directory))
+           (multiple-value-bind (safe reason) (safe-tar-path-p tar-path)
+             (unless safe
+               (error "~A -- ~A" (or reason "Tar entry outside of the destination") tar-path))))
          (case payload-type
            (:file
-            (save-file full-path payload-size stream))
+            (save-file (merge-pathnames tar-path directory) payload-size stream))
            (:directory
-            (ensure-directories-exist full-path))
+            (ensure-directories-exist (merge-pathnames tar-path directory)))
            ((:symlink :global-header)
             ;; These block types aren't required for Quicklisp archives
             (skip-n-blocks block-count stream))

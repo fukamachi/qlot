@@ -51,7 +51,7 @@
     (and (uiop:file-exists-p path)
          (uiop:read-file-string path))))
 
-(defun client-extraction-error (root tarball)
+(defun client-extraction-error (root tarball &optional force-windows)
   (let ((client (asdf:system-relative-pathname :qlot "quicklisp-client/quicklisp/"))
          (tar (merge-pathnames "test.tar" root))
          (dest (merge-pathnames "dest/" root)))
@@ -63,7 +63,9 @@
        (load ,(merge-pathnames "deflate.lisp" client))
        (uiop:symbol-call :ql-gunzipper :gunzip ,tarball ,tar)
        (format t "~A" (handler-case
-                           (progn (uiop:symbol-call :ql-minitar :unpack-tarball ,tar :directory ,dest) "")
+                           (progv (when ,force-windows (list (intern "*WINDOWS-TAR-NAMES-P*" :ql-minitar)))
+                                  (list t)
+                             (uiop:symbol-call :ql-minitar :unpack-tarball ,tar :directory ,dest) "")
                          (file-error (cl-user::e)
                            (format nil "~A ~A" cl-user::e (file-error-pathname cl-user::e)))
                          (error (cl-user::e) (princ-to-string cl-user::e)))))
@@ -82,7 +84,7 @@
     ((eq expected :refused)
      (ok (plusp (length message)))
      (ok (search (case-name entry root client) message))
-     (unless client
+     (when (or (not client) (uiop:string-prefix-p "windows-" (first entry)))
        (ok (equal (root-contents dest) '("before")))))
     ;; The Lisp itself fails on the name, and its message may not include it.
     ((eq expected :failed)
@@ -106,7 +108,7 @@
        (handler-case (uiop:native-namestring (pathname name))
          (file-error () nil))))
 
-(defun check-case (entry client)
+(defun check-case (entry client &optional force-windows)
   (destructuring-bind (id name carrier type qlot minitar &optional prefix) entry
     (declare (ignore type prefix))
     (unless (or (named-home-exists-p name)
@@ -117,25 +119,47 @@
               (tarball (merge-pathnames "test.tar.gz" root))
               (expected (if client minitar qlot)))
           (when (consp expected)
-            (setf expected (getf expected (if (uiop:os-windows-p) :windows :unix))))
+            (setf expected (getf expected (if (or force-windows (uiop:os-windows-p)) :windows :unix))))
           (unless (and (eq carrier :header)
                        (uiop:string-prefix-p "{root}" name)
                        (< 100 (length (case-name entry root client))))
-            (testing (format nil "~A (~A)" id (if client "client" "qlot"))
+            (testing (format nil "~A (~A~A)" id (if client "client" "qlot")
+                             (if force-windows ", Windows name rules" ""))
               (write-case tarball entry root)
               (let ((message (call-with-home root
                                               (lambda ()
                                                 (if client
-                                                    (client-extraction-error root tarball)
+                                                    (client-extraction-error root tarball force-windows)
                                                     (handler-case
-                                                        (progn (extract-tarball tarball dest) "")
+                                                        (let ((qlot/utils/archive::*windows-tar-names-p*
+                                                                (or force-windows
+                                                                    qlot/utils/archive::*windows-tar-names-p*)))
+                                                          (extract-tarball tarball dest) "")
                                                       (qlot-error (e) (princ-to-string e))))))))
                 (check-result entry root dest client expected message)))))))))
 
 (deftest shared-entry-tests
   (dolist (entry (read-cases (asdf:system-relative-pathname :qlot "tests/archive-cases.sexp")))
     (check-case entry nil)
-    (check-case entry t)))
+    (check-case entry t)
+    (when (and (not (uiop:os-windows-p))
+               (uiop:string-prefix-p "windows-" (first entry)))
+      (check-case entry nil t)
+      (check-case entry t t))))
+
+(deftest client-windows-features
+  (let ((minitar (asdf:system-relative-pathname :qlot "quicklisp-client/quicklisp/minitar.lisp")))
+    (dolist (feature '(nil :win32 :windows :mswindows))
+      (testing (format nil "Client loaded with Windows feature ~S" feature)
+        (ok (string= (if feature "refused" "accepted")
+                     (qlot/utils/shell:run-lisp
+                      `((defpackage #:ql-minitar (:use #:cl))
+                        (let ((*features* (append (when ',feature (list ',feature))
+                                                  (set-difference *features* '(:win32 :windows :mswindows)))))
+                          (load ,minitar))
+                        (format t "~A" (if (uiop:symbol-call :ql-minitar :safe-tar-path-p "pkg/nul.txt")
+                                           "accepted" "refused")))
+                      :output :string)))))))
 
 (deftest extracted-path-tests
   (loop for (entries expected)

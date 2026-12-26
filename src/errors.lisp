@@ -7,6 +7,7 @@
            #:archive-md5-mismatch
            #:unsafe-archive-entry
            #:unsafe-archive-entry-name
+           #:unsafe-archive-entry-reason
            #:unknown-source
            #:invalid-definition
            #:invalid-project-name
@@ -40,12 +41,15 @@
 (define-condition unsafe-archive-entry (qlot-error)
   ((name :initarg :name
          :reader unsafe-archive-entry-name)
+   (reason :initarg :reason
+           :initform nil
+           :reader unsafe-archive-entry-reason)
    (source-name :initarg :source-name
                 :initform nil))
   (:report (lambda (condition stream)
-             (with-slots (name source-name) condition
-               (format stream "The archive~@[ of '~A'~] has an entry with an unsafe name: '~A'"
-                       source-name name)))))
+             (with-slots (name source-name reason) condition
+               (format stream "The archive~@[ of '~A'~] has an entry with an unsafe name: '~A'~@[ (~A)~]"
+                       source-name name reason)))))
 
 (define-condition qlot-syntax-error (qlot-error) ())
 
