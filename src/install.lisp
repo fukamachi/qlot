@@ -576,6 +576,20 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
   (ignore-errors
     (delete-directory-tree dist-path)))
 
+(defun restore-broken-dist-releases (dist)
+  (with-package-functions #:ql-dist (base-directory find-release-in-dist install)
+    (with-release-cache
+      (dolist (marker (uiop:directory-files
+                       (merge-pathnames "installed/releases/" (base-directory dist))
+                       #P"*.txt"))
+        (let ((release (find-release-in-dist (pathname-name marker) dist)))
+          (when release
+            (let ((directory (base-directory release)))
+              (unless (uiop:directory-exists-p directory)
+                (delete-directory-tree directory)
+                (install release)
+                (install-release-roswell-scripts release)))))))))
+
 #+(and sbcl (not win32))
 (defun recover-interrupted-dists (qlhome)
   (dolist (marker (uiop:directory-files (merge-pathnames "dists/" qlhome) "*.installing"))
@@ -645,6 +659,8 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                             ;; it is to change, as an update can't start from a
                                             ;; broken one.
                                             (whole (typep source 'source-dist)))
+                                       (when (and whole unchanged)
+                                         (restore-broken-dist-releases dist))
                                        (when (and dist (or unchanged (not whole)))
                                          (cond
                                            ((validate-dist-installation dist-path

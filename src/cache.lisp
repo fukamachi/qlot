@@ -110,7 +110,8 @@
   (when *cache-enabled*
     (write-cache-version))
   (when *cache-enabled*
-    (cleanup-orphaned-staging)))
+    (cleanup-orphaned-staging)
+    (cleanup-credential-folders)))
 
 (defun ensure-cache-writable ()
   (handler-case
@@ -164,7 +165,8 @@
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
-           (when (uiop:directory-exists-p base)
+           (when (and (not (symlink-p base))
+                      (uiop:directory-exists-p base))
              (remove-if-not (lambda (dir)
                               (uiop:string-suffix-p (namestring dir) ".staging/"))
                             (uiop:subdirectories base)))))
@@ -410,6 +412,100 @@ embedded newlines."
 (defmacro with-cache-lock ((mode) &body body)
   `(qlot/local-init/cache-core::with-cache-lock (*cache-directory* ,mode)
      ,@body))
+
+(defun cache-child-directories (directory)
+  (unless (symlink-p directory)
+    (remove-if-not
+     (lambda (child)
+       (equal (butlast (pathname-directory child))
+              (pathname-directory directory)))
+     (uiop:subdirectories directory))))
+
+(defun directory-component (directory)
+  (car (last (pathname-directory directory))))
+
+(defun looks-like-host-p (name)
+  (or (find #\. name) (find #\: name) (string-equal name "localhost")))
+
+(defun credential-authority-host (name)
+  (let ((at (position #\@ name :from-end t)))
+    (when (and at (< (1+ at) (length name)))
+      (let* ((host (subseq name (1+ at)))
+             (bracket (and (char= (char host 0) #\[)
+                           (position #\] host)))
+             (colon (position #\: host :start (if bracket (1+ bracket) 0))))
+        (when (or (null colon)
+                  (and (< (1+ colon) (length host))
+                       (every #'digit-char-p (subseq host (1+ colon)))))
+          host)))))
+
+(defun git-credential-folders (directory)
+  (loop for first in (cache-child-directories directory)
+        for name = (directory-component first)
+        if (credential-authority-host name)
+          collect first
+        else unless (string-equal name "ssh:")
+          append (loop for second in (cache-child-directories first)
+                       for host = (credential-authority-host (directory-component second))
+                       when (and host (or (not (looks-like-host-p name))
+                                          (looks-like-host-p host)))
+                         collect second)))
+
+(defun credential-folders ()
+  (let ((root (truename *cache-directory*)))
+    (append
+     (remove-if-not (lambda (directory) (find #\@ (directory-component directory)))
+                    (cache-child-directories (merge-pathnames "releases/" root)))
+     (loop for name in '("metadata/" "sources/")
+           for parent = (merge-pathnames name root)
+           unless (symlink-p parent)
+             append (loop for kind in '("git/" "ql-upstream/")
+                          append (git-credential-folders (merge-pathnames kind parent)))))))
+
+(defun remove-credential-folder (directory)
+  (handler-case
+      (let ((*error-output* (make-broadcast-stream)))
+        (handler-bind ((warning #'muffle-warning))
+          (delete-directory-tree directory))
+        t)
+    ((or error storage-condition) () nil)))
+
+(defun credential-folder-recent-p (directory)
+  (not (equal "" (uiop:run-program
+                  (list "find"
+                        (qlot/local-init/cache-core::strip-trailing-slash directory)
+                        "-mmin" "-60" "-print" "-quit")
+                  :output :string :error-output :string))))
+
+(defun remove-credential-folders ()
+  (let* ((folders (credential-folders))
+         (recent (remove-if-not #'credential-folder-recent-p folders))
+         (eligible (set-difference folders recent))
+         (removed (count-if #'remove-credential-folder eligible))
+         (failed (- (length eligible) removed)))
+    (when recent
+      (warn "Kept ~D cache folder~:P with credentials in the folder names because they were modified within the last hour. A later run removes them."
+            (length recent)))
+    (when (plusp removed)
+      (warn "Removed ~D cache folder~:P with credentials in the folder names. Change those credentials if the cache was shared or copied. Run qlot install to restore the removed entries."
+            removed))
+    (when (plusp failed)
+      (warn "Could not remove ~D cache folder~:P with credentials in the folder names."
+            failed))))
+
+(defun cleanup-credential-folders ()
+  (handler-case
+      (with-cache-lock (:exclusive)
+        (cond
+          ((eq (qlot/local-init/cache-core::held-cache-lock-mode *cache-directory*) :exclusive)
+           (remove-credential-folders))
+          (t
+           (let ((count (length (credential-folders))))
+             (when (plusp count)
+               (warn "Could not remove ~D cache folder~:P with credentials in the folder names because an exclusive cache lock is unavailable."
+                     count))))))
+    ((or error storage-condition) ()
+      (warn "Could not clean up cache folders with credentials in their names."))))
 
 (defun cached-source-directories (metadata-cache sources-cache)
   (let ((prefixes (cached-release-prefixes metadata-cache)))

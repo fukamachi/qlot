@@ -282,31 +282,33 @@ with trailing slashes are handled correctly."
 (defun acquire-lock (stream mode)
   #+(and sbcl (not win32))
   (let ((fd (sb-sys:fd-stream-fd stream)))
-    (ecase mode
-      (:shared
-       (sb-posix:fcntl fd sb-posix:f-setlkw
-                       (make-instance 'sb-posix:flock
-                                      :type sb-posix:f-rdlck
-                                      :whence sb-posix:seek-set
-                                      :start 0
-                                      :len 0)))
-      (:exclusive
-       (sb-posix:fcntl fd sb-posix:f-setlkw
-                       (make-instance 'sb-posix:flock
-                                      :type sb-posix:f-wrlck
-                                      :whence sb-posix:seek-set
-                                      :start 0
-                                      :len 0)))))
+    (zerop (ecase mode
+             (:shared
+              (sb-posix:fcntl fd sb-posix:f-setlkw
+                              (make-instance 'sb-posix:flock
+                                             :type sb-posix:f-rdlck
+                                             :whence sb-posix:seek-set
+                                             :start 0
+                                             :len 0)))
+             (:exclusive
+              (sb-posix:fcntl fd sb-posix:f-setlkw
+                              (make-instance 'sb-posix:flock
+                                             :type sb-posix:f-wrlck
+                                             :whence sb-posix:seek-set
+                                             :start 0
+                                             :len 0))))))
   #+ccl
   (let ((fd (ccl::stream-device stream :input)))
     (ecase mode
       (:shared (ccl::%flock fd 1))
-      (:exclusive (ccl::%flock fd 2))))
+      (:exclusive (ccl::%flock fd 2)))
+    t)
   #+ecl
   ;; Not every ECL has EXT:FLOCK, so it can't be named here.
   (let ((flock (find-symbol "FLOCK" "EXT")))
     (when (and flock (fboundp flock))
-      (funcall flock (ext:file-stream-fd stream) mode :wait t)))
+      (funcall flock (ext:file-stream-fd stream) mode :wait t)
+      t))
   #-(or (and sbcl (not win32)) ccl ecl)
   (declare (ignore stream mode)))
 
@@ -339,7 +341,7 @@ with trailing slashes are handled correctly."
   #-(or (and sbcl (not win32)) ccl (and ecl threads)) nil)
 
 (defvar *held-lock-files* '()
-  "The lock files that the current thread has open. Only ever bound, never set.")
+  "Alist of open cache lock files and their acquired modes in the current thread.")
 
 (defmacro with-cache-mutex (() &body body)
   "Evaluate BODY in one thread at a time. The same thread may nest it."
@@ -348,23 +350,30 @@ with trailing slashes are handled correctly."
   #+(and ecl threads) `(mp:with-lock (*cache-mutex*) ,@body)
   #-(or (and sbcl (not win32)) ccl (and ecl threads)) `(progn ,@body))
 
+(defun cache-lock-name (lock-file)
+  (merge-pathnames (file-namestring lock-file)
+                   (truename (uiop:pathname-directory-pathname lock-file))))
+
+(defun held-cache-lock-mode (cache-directory)
+  (cdr (assoc (cache-lock-name (cache-lock-file cache-directory))
+              *held-lock-files* :test #'equal)))
+
 (defun call-with-cache-lock (cache-directory mode function)
   (let ((lock-file (cache-lock-file cache-directory)))
     (ensure-directories-exist lock-file)
     ;; The directory may be known by several names.
-    (let ((held-name (merge-pathnames (file-namestring lock-file)
-                                      (truename (uiop:pathname-directory-pathname lock-file)))))
-      (if (member held-name *held-lock-files* :test #'equal)
+    (let ((held-name (cache-lock-name lock-file)))
+      (if (assoc held-name *held-lock-files* :test #'equal)
           (funcall function)
           (with-cache-mutex ()
             (let ((stream (open lock-file
                                 :direction :io
                                 :if-does-not-exist :create
-                                :if-exists :overwrite))
-                  (*held-lock-files* (cons held-name *held-lock-files*)))
+                                :if-exists :overwrite)))
               (unwind-protect
-                   (progn
-                     (acquire-lock stream mode)
+                   (let ((*held-lock-files*
+                           (acons held-name (and (acquire-lock stream mode) mode)
+                                  *held-lock-files*)))
                      (funcall function))
                 (release-lock stream)
                 (close stream))))))))
