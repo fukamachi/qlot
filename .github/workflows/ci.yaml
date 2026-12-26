@@ -61,7 +61,7 @@ jobs:
         run: scripts/install.sh
       - name: Run qlot2 install for Lem
         run: |
-          PATH="$HOME/.qlot/bin:$HOME/.local/bin:$HOME/.roswell/bin:$PATH"
+          PATH="$HOME/.qlot2/bin:$HOME/.local/bin:$HOME/.roswell/bin:$PATH"
           git clone https://github.com/lem-project/lem
           cd lem
           qlot2 install --debug
@@ -77,7 +77,7 @@ jobs:
       - name: Run qlot-uninstaller.sh
         run: |
           scripts/qlot-uninstaller.sh
-          export PATH="$HOME/.qlot/bin:$HOME/.local/bin:$HOME/.roswell/bin:$PATH"
+          export PATH="$HOME/.qlot2/bin:$HOME/.local/bin:$HOME/.roswell/bin:$PATH"
           if command -v qlot2 || command -v qlot; then exit 1; fi
 
       - name: Install Qlot 2 Roswell script
@@ -236,7 +236,6 @@ jobs:
           git config --global url."$PWD".insteadOf https://github.com/fukamachi/qlot
       - name: Put another release of Qlot in the ASDF source registry
         run: |
-          # Where scripts/install.sh registers a release
           mkdir -p ~/.local/share/common-lisp/systems
           echo '(defsystem "qlot" :version "0.0.1")' > ~/.local/share/common-lisp/systems/qlot.asd
       - name: Install qlot-next
@@ -303,6 +302,76 @@ jobs:
         run: sh tests/installer.sh
       - name: Test a real installation
         run: sh tests/installer.sh real
+
+  test-installer-coexistence:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y sbcl libssl-dev git curl ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install Qlot 1 and Qlot 2 in both orders
+        shell: bash
+        run: |
+          set -eu -o pipefail
+          test "$(id -u)" -eq 0
+          registry=/usr/local/share/common-lisp/systems/qlot.asd
+          tree=/usr/local/lib/qlot
+          scratch=$(mktemp -d)
+          curl -fsSL https://raw.githubusercontent.com/fukamachi/qlot/1.8.8/scripts/qlot-installer.sh -o "$scratch/install-1.sh"
+          mkdir "$scratch/qlot-next"
+          git -c safe.directory="$PWD" archive HEAD | tar xf - -C "$scratch/qlot-next"
+          tar czf "$scratch/next.tar.gz" -C "$scratch" qlot-next
+          sh scripts/make-installer.sh next "file://$scratch/next.tar.gz" > "$scratch/install-2.sh"
+
+          install_1() {
+            VERSION=tags/1.8.8 sh "$scratch/install-1.sh"
+            output=$(qlot --version) || true
+            echo "$output"
+            echo "$output" | grep -F '1.8.8'
+            test "$(readlink "$registry")" = "$tree/qlot.asd"
+          }
+          install_2() {
+            sh "$scratch/install-2.sh"
+            output=$(qlot2 --version) || true
+            echo "$output"
+            echo "$output" | grep -Fx 'Qlot 2.0.0 (in development)'
+          }
+          snapshot_1() {
+            find "$tree" /usr/local/bin/qlot "$registry" -printf '%y %m %p %l\n' | sort
+            find "$tree" -type f -exec sha256sum {} + | sort
+          }
+          release_files_1() {
+            find "$tree" /usr/local/bin/qlot "$registry" -printf '%y %m %p %l\n' | sort
+            find "$tree" -path "$tree/.qlot" -prune -o -type f -exec sha256sum {} + | sort
+            readlink /usr/local/bin/qlot
+            readlink "$registry"
+          }
+
+          install_1
+          snapshot_1 > "$scratch/before"
+          release_files_1 > "$scratch/release-before"
+          install_2
+          snapshot_1 > "$scratch/after-install"
+          diff -u "$scratch/before" "$scratch/after-install"
+          sh /usr/local/lib/qlot2/scripts/qlot-uninstaller.sh
+          snapshot_1 > "$scratch/after-uninstall"
+          diff -u "$scratch/before" "$scratch/after-uninstall"
+          test ! -e /usr/local/lib/qlot2
+          if command -v qlot2; then exit 1; fi
+          sh "$tree/scripts/qlot-uninstaller.sh"
+
+          install_2
+          test ! -e "$registry"
+          test ! -L "$registry"
+          install_1
+          release_files_1 > "$scratch/release-after"
+          diff -u "$scratch/release-before" "$scratch/release-after"
+          output=$(qlot2 --version) || true
+          echo "$output" | grep -Fx 'Qlot 2.0.0 (in development)'
 
   shellcheck:
     name: ShellCheck

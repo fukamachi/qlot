@@ -336,7 +336,7 @@
                                 (format nil "HOME=~A" (path "home"))
                                 (format nil "TMPDIR=~A" (path "tmp/"))
                                 (format nil "PATH=~A:/usr/bin:/bin" (path "stubs"))
-                                (format nil "QLOT_ARCHIVE=file://~A" (path "qlot.tar.gz"))
+                                (format nil "QLOT2_ARCHIVE=file://~A" (path "qlot.tar.gz"))
                                 "sh"
                                 (uiop:native-namestring
                                  (asdf:system-relative-pathname :qlot "scripts/qlot-installer.sh")))
@@ -355,7 +355,7 @@
                (multiple-value-bind (output status)
                    (run-failing-installer tmp setup-status install-status)
                  (ok (= status (max setup-status install-status)))
-                 (let ((logs (directory (merge-pathnames "home/.qlot/logs/install-*.log" tmp))))
+                 (let ((logs (directory (merge-pathnames "home/.qlot2/logs/install-*.log" tmp))))
                    (ok (= 1 (length logs)))
                    (when logs
                      (ok (search (uiop:native-namestring (first logs)) output))

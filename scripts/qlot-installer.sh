@@ -2,8 +2,8 @@
 
 set -eu
 
-VERSION=${VERSION:-heads/master}
-QLOT_ARCHIVE=${QLOT_ARCHIVE:-https://github.com/fukamachi/qlot/archive/refs/$VERSION.tar.gz}
+VERSION=${VERSION:-heads/next}
+QLOT2_ARCHIVE=${QLOT2_ARCHIVE:-https://github.com/fukamachi/qlot/archive/refs/$VERSION.tar.gz}
 
 # Check if a directory is in PATH
 check_in_path() {
@@ -92,30 +92,30 @@ remove_leftovers() {
 }
 
 if [ "$(id -u)" -eq 0 ]; then
-  QLOT_BASE=${QLOT_BASE:-/usr/local}
-  QLOT_HOME=${QLOT_HOME:-"$QLOT_BASE/lib/qlot"}
-  QLOT_BIN_DIR=${QLOT_BIN_DIR:-"$QLOT_BASE/bin"}
-  QLOT_SOURCE_DIR="$QLOT_HOME"
+  QLOT2_BASE=${QLOT2_BASE:-/usr/local}
+  QLOT2_HOME=${QLOT2_HOME:-"$QLOT2_BASE/lib/qlot2"}
+  QLOT2_BIN_DIR=${QLOT2_BIN_DIR:-"$QLOT2_BASE/bin"}
+  QLOT2_SOURCE_DIR="$QLOT2_HOME"
 else
   if [ -n "${XDG_DATA_HOME:-}" ]; then
-    QLOT_HOME="$XDG_DATA_HOME/qlot"
+    QLOT2_HOME="$XDG_DATA_HOME/qlot2"
   else
-    QLOT_HOME=${QLOT_HOME:-~/.qlot}
+    QLOT2_HOME=${QLOT2_HOME:-~/.qlot2}
   fi
-  if [ -z "${QLOT_BIN_DIR:-}" ]; then
+  if [ -z "${QLOT2_BIN_DIR:-}" ]; then
     if [ -n "${XDG_BIN_HOME:-}" ]; then
-      QLOT_BIN_DIR="$XDG_BIN_HOME"
+      QLOT2_BIN_DIR="$XDG_BIN_HOME"
     elif check_in_path "$HOME/.local/bin"; then
-      QLOT_BIN_DIR="$HOME/.local/bin"
+      QLOT2_BIN_DIR="$HOME/.local/bin"
     else
-      QLOT_BIN_DIR="$QLOT_HOME/bin"
+      QLOT2_BIN_DIR="$QLOT2_HOME/bin"
     fi
   fi
-  QLOT_TMP_DIR="$QLOT_HOME/tmp"
-  QLOT_SOURCE_DIR=${QLOT_SOURCE_DIR:-"$QLOT_HOME/qlot"}
-  QLOT_LOGS_DIR="$QLOT_HOME/logs"
+  QLOT2_TMP_DIR="$QLOT2_HOME/tmp"
+  QLOT2_SOURCE_DIR=${QLOT2_SOURCE_DIR:-"$QLOT2_HOME/qlot2"}
+  QLOT2_LOGS_DIR="$QLOT2_HOME/logs"
 fi
-QLOT_SOURCE_DIR=$(strip_trailing_slashes "$QLOT_SOURCE_DIR")
+QLOT2_SOURCE_DIR=$(strip_trailing_slashes "$QLOT2_SOURCE_DIR")
 
 ansi() {
   [ $# -gt 0 ] || return
@@ -153,18 +153,17 @@ fi
 
 qlot_version() {
   $lisp --noinform --no-sysinit --no-userinit --non-interactive \
-    --eval '(require :asdf)' --eval "(asdf:load-asd \"$QLOT_SOURCE_DIR/qlot.asd\")" \
+    --eval '(require :asdf)' --eval "(asdf:load-asd \"$QLOT2_SOURCE_DIR/qlot.asd\")" \
     --eval '(progn (princ (asdf:component-version (asdf:find-system :qlot))) (fresh-line))'
 }
 
 check_requirement "curl" "wget"
 check_requirement "tar"
 
-# Stop if the installer must not replace QLOT_SOURCE_DIR
 check_source_dir() {
-  if [ ! -L "$QLOT_SOURCE_DIR" ] && [ -d "$QLOT_SOURCE_DIR" ] &&
-     ! is_source_tree "$QLOT_SOURCE_DIR" && [ -n "$(ls -A "$QLOT_SOURCE_DIR")" ]; then
-    errmsg "'$QLOT_SOURCE_DIR' is not empty and was not installed by this installer. Move it away, or set another directory."
+  if [ ! -L "$QLOT2_SOURCE_DIR" ] && [ -d "$QLOT2_SOURCE_DIR" ] &&
+     ! is_source_tree "$QLOT2_SOURCE_DIR" && [ -n "$(ls -A "$QLOT2_SOURCE_DIR")" ]; then
+    errmsg "'$QLOT2_SOURCE_DIR' is not empty and was not installed by this installer. Move it away, or set another directory."
     exit 1
   fi
 }
@@ -172,53 +171,52 @@ check_source_dir() {
 # Check this before the first change
 check_source_dir
 if [ "$(id -u)" -ne 0 ]; then
-  case "$QLOT_HOME/" in
-    "$QLOT_SOURCE_DIR"/*)
-      errmsg "QLOT_SOURCE_DIR '$QLOT_SOURCE_DIR' must not hold QLOT_HOME '$QLOT_HOME'."
+  case "$QLOT2_HOME/" in
+    "$QLOT2_SOURCE_DIR"/*)
+      errmsg "QLOT2_SOURCE_DIR '$QLOT2_SOURCE_DIR' must not hold QLOT2_HOME '$QLOT2_HOME'."
       exit 1
       ;;
   esac
 fi
-if [ -f "$QLOT_BIN_DIR/qlot2" ] && ! is_qlot_command "$QLOT_BIN_DIR/qlot2"; then
-  errmsg "'$QLOT_BIN_DIR/qlot2' was not installed by Qlot. Move it away, or set QLOT_BIN_DIR."
+if [ -f "$QLOT2_BIN_DIR/qlot2" ] && ! is_qlot_command "$QLOT2_BIN_DIR/qlot2"; then
+  errmsg "'$QLOT2_BIN_DIR/qlot2' was not installed by Qlot. Move it away, or set QLOT2_BIN_DIR."
   exit 1
 fi
 
 success 'Welcome to Qlot automatic installer!'
 echo ''
-echo "Installation path: $QLOT_HOME"
+echo "Installation path: $QLOT2_HOME"
 
 if [ "$(id -u)" -eq 0 ]; then
-  # QLOT_HOME is QLOT_SOURCE_DIR here, and may be a broken link or a file to replace
-  mkdir -p "$(dirname -- "$QLOT_SOURCE_DIR")"
-  QLOT_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/qlot-installer.XXXXXX")
-  QLOT_LOGS_DIR="$QLOT_TMP_DIR/logs"
+  mkdir -p "$(dirname -- "$QLOT2_SOURCE_DIR")"
+  QLOT2_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/qlot-installer.XXXXXX")
+  QLOT2_LOGS_DIR="$QLOT2_TMP_DIR/logs"
 else
-  mkdir -p "$QLOT_HOME"
-  mkdir -p "$QLOT_TMP_DIR"
-  remove_leftovers "$QLOT_TMP_DIR"
+  mkdir -p "$QLOT2_HOME"
+  mkdir -p "$QLOT2_TMP_DIR"
+  remove_leftovers "$QLOT2_TMP_DIR"
 fi
 
 #
 # Download
 
-printf "Downloading an archive from '%s'..." "$QLOT_ARCHIVE"
+printf "Downloading an archive from '%s'..." "$QLOT2_ARCHIVE"
 download_status=0
 if command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$QLOT_ARCHIVE" -o "$QLOT_TMP_DIR/qlot.tar.gz" || download_status=$?
+  curl -fsSL "$QLOT2_ARCHIVE" -o "$QLOT2_TMP_DIR/qlot.tar.gz" || download_status=$?
 else
-  wget -q "$QLOT_ARCHIVE" -O "$QLOT_TMP_DIR/qlot.tar.gz" || download_status=$?
+  wget -q "$QLOT2_ARCHIVE" -O "$QLOT2_TMP_DIR/qlot.tar.gz" || download_status=$?
 fi
 if [ "$download_status" -ne 0 ]; then
   echo ''
   # wget creates the file even when it fails
-  rm -f "$QLOT_TMP_DIR/qlot.tar.gz"
-  errmsg "Failed to download an archive from '$QLOT_ARCHIVE'."
+  rm -f "$QLOT2_TMP_DIR/qlot.tar.gz"
+  errmsg "Failed to download an archive from '$QLOT2_ARCHIVE'."
   exit "$download_status"
 fi
 
-extract_dir=$(mktemp -d "$QLOT_TMP_DIR/extract.XXXXXX")
-tar zxf "$QLOT_TMP_DIR/qlot.tar.gz" -C "$extract_dir"
+extract_dir=$(mktemp -d "$QLOT2_TMP_DIR/extract.XXXXXX")
+tar zxf "$QLOT2_TMP_DIR/qlot.tar.gz" -C "$extract_dir"
 new_source_dir=$(find "$extract_dir" -maxdepth 1 -mindepth 1 -type d -name "qlot*")
 
 echo "done"
@@ -229,44 +227,44 @@ if [ ! -d "$new_source_dir" ]; then
 fi
 
 check_source_dir
-if [ -L "$QLOT_SOURCE_DIR" ]; then
-  notice "Replacing '$QLOT_SOURCE_DIR', a link to '$(readlink "$QLOT_SOURCE_DIR")'."
-  rm -f "$QLOT_SOURCE_DIR"
-elif [ -d "$QLOT_SOURCE_DIR" ]; then
-  : > "$QLOT_SOURCE_DIR/$MARKER"
+if [ -L "$QLOT2_SOURCE_DIR" ]; then
+  notice "Replacing '$QLOT2_SOURCE_DIR', a link to '$(readlink "$QLOT2_SOURCE_DIR")'."
+  rm -f "$QLOT2_SOURCE_DIR"
+elif [ -d "$QLOT2_SOURCE_DIR" ]; then
+  : > "$QLOT2_SOURCE_DIR/$MARKER"
   if [ "$(id -u)" -eq 0 ]; then
-    remove_legacy_entries "$QLOT_SOURCE_DIR"
+    remove_legacy_entries "$QLOT2_SOURCE_DIR"
     for entry in $SOURCE_ENTRIES; do
-      rm -rf "${QLOT_SOURCE_DIR:?}/$entry"
+      rm -rf "${QLOT2_SOURCE_DIR:?}/$entry"
     done
   else
-    find "$QLOT_SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name "$MARKER" -exec rm -rf {} +
+    find "$QLOT2_SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name "$MARKER" -exec rm -rf {} +
   fi
-elif [ -e "$QLOT_SOURCE_DIR" ]; then
-  notice "Replacing '$QLOT_SOURCE_DIR', a file."
-  rm -f "$QLOT_SOURCE_DIR"
+elif [ -e "$QLOT2_SOURCE_DIR" ]; then
+  notice "Replacing '$QLOT2_SOURCE_DIR', a file."
+  rm -f "$QLOT2_SOURCE_DIR"
 fi
-if [ ! -d "$QLOT_SOURCE_DIR" ]; then
-  mkdir "$QLOT_SOURCE_DIR"
+if [ ! -d "$QLOT2_SOURCE_DIR" ]; then
+  mkdir "$QLOT2_SOURCE_DIR"
   # Other users run the Qlot that root installs
-  [ "$(id -u)" -ne 0 ] || chmod 755 "$QLOT_SOURCE_DIR"
+  [ "$(id -u)" -ne 0 ] || chmod 755 "$QLOT2_SOURCE_DIR"
 fi
-: > "$QLOT_SOURCE_DIR/$MARKER"
+: > "$QLOT2_SOURCE_DIR/$MARKER"
 for entry in "$new_source_dir"/.[!.]* "$new_source_dir"/*; do
   if [ -e "$entry" ] || [ -L "$entry" ]; then
-    rm -rf "${QLOT_SOURCE_DIR:?}/${entry##*/}"
-    mv "$entry" "$QLOT_SOURCE_DIR/"
+    rm -rf "${QLOT2_SOURCE_DIR:?}/${entry##*/}"
+    mv "$entry" "$QLOT2_SOURCE_DIR/"
   fi
 done
-rm -f "$QLOT_SOURCE_DIR/$MARKER"
+rm -f "$QLOT2_SOURCE_DIR/$MARKER"
 
 #
 # Setup
 
-cd "$QLOT_SOURCE_DIR"
+cd "$QLOT2_SOURCE_DIR"
 
-mkdir -p "$QLOT_LOGS_DIR"
-install_log_path="$QLOT_LOGS_DIR/install-$(date '+%s').log"
+mkdir -p "$QLOT2_LOGS_DIR"
+install_log_path="$QLOT2_LOGS_DIR/install-$(date '+%s').log"
 echo "Setting it up. This may take a while..."
 # Keep `set -e` from ending the script before the failure is reported
 setup_success=0
@@ -279,7 +277,7 @@ if [ "$setup_success" -ne 0 ]; then
 fi
 
 install_success=0
-QLOT_BIN_DIR="$QLOT_BIN_DIR" scripts/install.sh >> "$install_log_path" 2>&1 || install_success=$?
+QLOT2_BIN_DIR="$QLOT2_BIN_DIR" scripts/install.sh >> "$install_log_path" 2>&1 || install_success=$?
 
 if [ "$install_success" -ne 0 ]; then
   errmsg "Install process is failed. See '$install_log_path' for the detailed logs."
@@ -288,24 +286,24 @@ if [ "$install_success" -ne 0 ]; then
 fi
 
 if [ "$(id -u)" -eq 0 ]; then
-  rm -rf "$QLOT_TMP_DIR"
+  rm -rf "$QLOT2_TMP_DIR"
 else
   rm -rf "$extract_dir"
-  rm -f "$QLOT_TMP_DIR/qlot.tar.gz"
+  rm -f "$QLOT2_TMP_DIR/qlot.tar.gz"
   # Other files may be there
-  rmdir "$QLOT_TMP_DIR" 2>/dev/null || :
+  rmdir "$QLOT2_TMP_DIR" 2>/dev/null || :
 fi
 
 echo ''
-success "Qlot v$(qlot_version) has been successfully installed under '$QLOT_HOME'."
+success "Qlot v$(qlot_version) has been successfully installed under '$QLOT2_HOME'."
 echo ''
 
 if [ "$(id -u)" -ne 0 ]; then
-  if ! check_in_path "$QLOT_BIN_DIR"; then
-    echo "$(ansi 33)The executable script is located at '$QLOT_BIN_DIR/qlot2'.$(ansi 0)"
-    echo "To make it runnable by your shell, please add '$QLOT_BIN_DIR' to '\$PATH'."
+  if ! check_in_path "$QLOT2_BIN_DIR"; then
+    echo "$(ansi 33)The executable script is located at '$QLOT2_BIN_DIR/qlot2'.$(ansi 0)"
+    echo "To make it runnable by your shell, please add '$QLOT2_BIN_DIR' to '\$PATH'."
     echo ''
-    echo "    export PATH=\"$QLOT_BIN_DIR:\$PATH\""
+    echo "    export PATH=\"$QLOT2_BIN_DIR:\$PATH\""
     echo ''
   fi
 fi
