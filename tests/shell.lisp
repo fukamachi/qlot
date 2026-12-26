@@ -7,6 +7,9 @@
   (:import-from #:qlot/logger
                 #:*debug*
                 #:*logger-debug-stream*)
+  (:import-from #:qlot/utils/git)
+  (:import-from #:qlot/source/git)
+  (:import-from #:qlot/distify/git)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
   (:import-from #:bordeaux-threads)
@@ -248,3 +251,299 @@ chmod +x \"$1sbcl\" \"$1id\""
                  (uiop:wait-process process)))))
       (usocket:socket-close server)
       (setf (uiop:getenv "no_proxy") (or no-proxy "")))))
+
+#-win32
+(defun run-test-git (directory &rest args)
+  (string-right-trim '(#\Newline #\Return)
+                     (uiop:run-program
+                      (list* "git" "-C" (namestring directory)
+                             "-c" "user.name=Sample" "-c" "user.email=sample@example.invalid"
+                             "-c" "commit.gpgsign=false" args)
+                      :output :string :error-output :string)))
+
+#-win32
+(defun call-with-git-server (tmp function)
+  (let ((script (merge-pathnames "server.py" tmp)))
+    (with-open-file (out script :direction :output :if-exists :supersede)
+      (write-string "import base64, os, subprocess, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.serve()
+
+    def do_POST(self):
+        self.serve()
+
+    def serve(self):
+        url = urlsplit(self.path)
+        path = url.path
+        if path.startswith('/before/'):
+            self.send_response(302)
+            self.send_header('Location', self.path[7:])
+            self.end_headers()
+            return
+        expected = 'alice:sample/value'
+        if path.startswith('/single/'):
+            expected = 'sample-word:'
+        elif path.startswith('/account/'):
+            expected = 'alice:other-value'
+        if self.headers.get('Authorization') != 'Basic ' + base64.b64encode(expected.encode()).decode():
+            self.send_response(401)
+            self.send_header('WWW-Authenticate', 'Basic realm=sample')
+            self.end_headers()
+            return
+        if path.startswith('/after/'):
+            self.send_response(302)
+            self.send_header('Location', self.path[6:])
+            self.end_headers()
+            return
+        if path.startswith('/broken/') and 'module.git' in path:
+            self.send_error(404)
+            return
+        if path.startswith(('/single/', '/account/', '/broken/')):
+            path = path[path.index('/', 1):]
+        env = dict(os.environ, GIT_PROJECT_ROOT=sys.argv[1], GIT_HTTP_EXPORT_ALL='1',
+                   PATH_INFO=path, QUERY_STRING=url.query, REQUEST_METHOD=self.command,
+                   CONTENT_TYPE=self.headers.get('Content-Type', ''),
+                   CONTENT_LENGTH=self.headers.get('Content-Length', '0'),
+                   HTTP_GIT_PROTOCOL=self.headers.get('Git-Protocol', ''))
+        body = self.rfile.read(int(env['CONTENT_LENGTH']))
+        result = subprocess.run(['git', 'http-backend'], input=body, env=env, stdout=subprocess.PIPE, check=True)
+        headers, body = result.stdout.split(b'\\r\\n\\r\\n', 1)
+        fields = [line.decode().split(': ', 1) for line in headers.split(b'\\r\\n')]
+        self.send_response(next((int(value.split()[0]) for key, value in fields if key == 'Status'), 200))
+        for key, value in fields:
+            if key != 'Status':
+                self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+print(server.server_port, flush=True)
+server.serve_forever()
+" out))
+    (let ((process (uiop:launch-program (list "python3" (namestring script) (namestring tmp))
+                                        :output :stream :error-output *error-output*)))
+      (unwind-protect
+           (funcall function (parse-integer (read-line (uiop:process-info-output process))))
+        (uiop:terminate-process process)
+        (uiop:wait-process process)))))
+
+#-win32
+(deftest git-http-source-forms
+  (with-tmp-directory (tmp)
+    (let ((repo (merge-pathnames "repo.git/" tmp))
+           (module (merge-pathnames "module.git/" tmp))
+           (config (merge-pathnames "gitconfig" tmp))
+           (trace (merge-pathnames "trace" tmp))
+           (store (merge-pathnames "store" tmp))
+           (ask (merge-pathnames "ask" tmp))
+           (asked (merge-pathnames "asked" tmp)))
+      (with-open-file (out ask :direction :output)
+        (format out "#!/bin/sh~%touch ~S~%" (namestring asked)))
+      (uiop:run-program (list "chmod" "+x" (namestring ask)))
+      (qlot/utils/shell:with-env-vars (("GIT_CONFIG_GLOBAL" (namestring config))
+                                      ("GIT_CONFIG_NOSYSTEM" "1")
+                                      ("GIT_CONFIG_COUNT" "0")
+                                      ("no_proxy" "127.0.0.1")
+                                      ("GIT_TERMINAL_PROMPT" "0")
+                                      ("http_proxy" "")
+                                      ("HTTP_PROXY" "")
+                                      ("https_proxy" "")
+                                      ("HTTPS_PROXY" "")
+                                      ("all_proxy" "")
+                                      ("ALL_PROXY" "")
+                                      ("GIT_ASKPASS" (namestring ask))
+                                      ("SSH_ASKPASS" (namestring ask)))
+        (run-test-git tmp "config" "--global" "core.askPass" (namestring ask))
+        (run-test-git tmp "config" "--global" "credential.helper"
+                      (format nil "store --file ~S" (namestring store)))
+        (dolist (directory (list module repo))
+          (ensure-directories-exist directory)
+          (run-test-git directory "init" "--quiet")
+          (run-test-git directory "commit" "--quiet" "--allow-empty" "-m" "initial"))
+        (let ((module-ref (run-test-git module "rev-parse" "HEAD")))
+          (with-open-file (out (merge-pathnames "sample.asd" repo) :direction :output)
+            (write-line "(asdf:defsystem \"sample\")" out))
+          (with-open-file (out (merge-pathnames ".gitmodules" repo) :direction :output)
+            (format out "[submodule ~S]~% path = lib~% url = ../module.git~%" "lib"))
+          (run-test-git repo "add" "-f" ".gitmodules" "sample.asd")
+          (run-test-git repo "update-index" "--add" "--cacheinfo"
+                        (format nil "160000,~A,lib" module-ref))
+          (run-test-git repo "commit" "--quiet" "-m" "add module"))
+        (call-with-git-server
+         tmp
+         (lambda (port)
+           (let ((ref (run-test-git repo "rev-parse" "HEAD"))
+                  (url (format nil "http://alice:sample%2Fvalue@127.0.0.1:~D/repo.git" port))
+                  (destination (merge-pathnames "checkout/" tmp)))
+             (qlot/utils/shell:with-env-vars (("GIT_TRACE" (namestring trace)))
+               (ok (equal (qlot/utils/git:git-ref url) ref))
+               (ng (uiop:file-exists-p store))
+               (qlot/utils/git:git-clone url destination :recursive nil)
+               (ng (uiop:file-exists-p store))
+               (qlot/utils/git:git-clone url destination :ref ref)
+               (ok (equal (run-test-git (merge-pathnames "lib/" destination) "rev-parse" "HEAD")
+                          (run-test-git module "rev-parse" "HEAD")))
+               (ng (search "sample%2Fvalue" (uiop:read-file-string trace)))
+               (ng (search "sample/value" (uiop:read-file-string trace)))
+               (dolist (file '(".git/config" ".git/modules/lib/config"))
+                 (ng (search "sample%2Fvalue" (uiop:read-file-string
+                                              (merge-pathnames file destination)))))
+               (ng (uiop:file-exists-p store))
+               (let* ((source (make-instance 'qlot/source/git:source-git
+                                             :project-name "sample" :remote-url url :ref ref))
+                      (dist (qlot/distify/git:distify-git source (merge-pathnames "dist/" tmp))))
+                 (ok (uiop:file-exists-p (merge-pathnames "archive.tar.gz" dist)))
+                 (ng (search "sample%2Fvalue" (uiop:read-file-string trace)))
+                 (ng (search "sample/value" (uiop:read-file-string trace)))
+                 (ng (uiop:file-exists-p store)))
+               (dolist (prefix '("before/" "after/"))
+                 (let ((redirect (format nil "http://alice:sample%2Fvalue@127.0.0.1:~D/~Arepo.git"
+                                         port prefix)))
+                   (ok (equal (qlot/utils/git:git-ref redirect) ref))
+                   (qlot/utils/git:git-clone redirect destination :recursive nil)
+                   (ok (equal (run-test-git destination "rev-parse" "HEAD") ref))))
+               (run-test-git tmp "config" "--global" "url.http://.insteadOf" "https://")
+               (ok (equal (qlot/utils/git:git-ref
+                           (format nil "https://alice:sample%2Fvalue@127.0.0.1:~D/repo.git" port))
+                          ref))
+               (run-test-git tmp "config" "--global" "--unset" "url.http://.insteadOf")
+               (run-test-git tmp "config" "--global" "credential.helper"
+                             "!f() { if test \"$1\" = get; then printf 'username=other-account\\npassword=other-value\\n'; fi; }; f")
+               (let ((single (format nil "http://sample-word@127.0.0.1:~D/single/repo.git" port)))
+                 (ok (equal (qlot/utils/git:git-ref single) ref))
+                 (qlot/utils/git:git-clone single destination :recursive nil)
+                 (ok (equal (run-test-git destination "rev-parse" "HEAD") ref)))
+               (run-test-git tmp "config" "--global" "credential.helper"
+                             "!f() { if test \"$1\" = get; then printf 'username=alice\\npassword=other-value\\n'; fi; }; f")
+               (let ((account (format nil "http://alice@127.0.0.1:~D/account/repo.git" port)))
+                 (ok (equal (qlot/utils/git:git-ref account) ref))
+                 (qlot/utils/git:git-clone account destination :recursive nil)
+                 (ok (equal (run-test-git destination "rev-parse" "HEAD") ref)))
+               (ng (search "sample-word" (uiop:read-file-string trace)))
+               (dolist (wrong (list (format nil "http://alice:wrong-value@127.0.0.1:~D/repo.git" port)
+                                    (format nil "http://alice:@127.0.0.1:~D/repo.git" port)))
+                 (ok (handler-case (progn (qlot/utils/git:git-clone wrong destination :recursive nil) nil)
+                       (shell-command-error (e) (search "Authentication failed" (princ-to-string e))))))
+               (dolist (args '((:checkout-to "missing-branch")
+                               (:ref "refs/heads/missing-branch")))
+                 (ok (handler-case (progn (apply #'qlot/utils/git:git-clone url destination args) nil)
+                       (shell-command-error (e) (search "missing-branch" (princ-to-string e))))))
+               (let ((broken (format nil "http://alice:sample%2Fvalue@127.0.0.1:~D/broken/repo.git" port)))
+                 (ok (handler-case (progn (qlot/utils/git:git-clone broken destination :ref ref) nil)
+                       (shell-command-error (e) (search "module.git" (princ-to-string e))))))
+               (let* ((other (format nil "http://alice:other-value@127.0.0.1:~D/account/repo.git" port))
+                      (threads (loop for remote in (list url other)
+                                     for index from 1
+                                     collect (let ((remote remote)
+                                                   (checkout (merge-pathnames (format nil "parallel-~D/" index) tmp)))
+                                               (bordeaux-threads:make-thread
+                                                (lambda ()
+                                                  (qlot/utils/git:git-clone remote checkout :recursive nil)
+                                                  (run-test-git checkout "rev-parse" "HEAD")))))))
+                 (dolist (thread threads)
+                   (ok (equal (bordeaux-threads:join-thread thread) ref))))
+               (ng (uiop:file-exists-p asked))))))))))
+
+#-win32
+(deftest git-http-command-form
+  (with-tmp-directory (tmp)
+    (let ((trace (merge-pathnames "trace" tmp))
+          (uiop:*temporary-directory* tmp))
+      (qlot/utils/shell:with-env-vars (("GIT_TRACE" (namestring trace))
+                                      ("GIT_ALLOW_PROTOCOL" "")
+                                      ("GIT_CONFIG_GLOBAL" (namestring (merge-pathnames "config" tmp)))
+                                      ("GIT_CONFIG_NOSYSTEM" "1")
+                                      ("GIT_CONFIG_COUNT" "0"))
+        (dolist (url '("http://alice:sample-value@127.0.0.1/repo.git"
+                       "https://sample-word@127.0.0.1/repo.git"
+                       "http://alice:sample%0Avalue@127.0.0.1/repo.git"))
+          (ok (handler-case (qlot/utils/git:git-ref url)
+                (error () t))))
+        (qlot/utils/shell:with-env-vars (("GITHUB_TOKEN" "sample-github-value"))
+          (let ((source (make-instance 'qlot/source/git:source-git
+                                       :project-name "sample" :remote-url "https://github.com/sample/repo")))
+            (ok (handler-case (qlot/utils/git:git-ref (qlot/source/git:source-git-remote-access-url source))
+                  (error () t)))))
+        (let ((commands (uiop:read-file-string trace)))
+          (ok (search "ls-remote" commands))
+          (ng (search "sample-value" commands))
+          (ng (search "sample-word" commands))
+          (ng (search "sample-github-value" commands)))
+        (ng (uiop:subdirectories tmp))
+        (delete-file trace)
+        (dolist (url '("http://127.0.0.1/repo.git" "ssh://sample@127.0.0.1/repo.git"))
+          (ok (handler-case (qlot/utils/git:git-ref url) (error () t)))
+          (let ((commands (uiop:read-file-string trace)))
+            (ok (search (format nil "git ls-remote ~A HEAD" url) commands))
+            (ng (search "--get-url" commands)))
+          (ng (uiop:subdirectories tmp)))))))
+
+#+(and sbcl (not win32))
+(deftest git-http-input-lifetime
+  (with-tmp-directory (tmp)
+    (let ((request (merge-pathnames "request" tmp))
+          (config (merge-pathnames "config" tmp))
+          (uiop:*temporary-directory* tmp)
+          (previous-mode (sb-posix:umask 0)))
+      (unwind-protect
+           (qlot/utils/shell:with-env-vars (("GIT_CONFIG_GLOBAL" (namestring config))
+                                           ("GIT_CONFIG_NOSYSTEM" "1")
+                                           ("GIT_CONFIG_COUNT" "0")
+                                           ("GIT_TERMINAL_PROMPT" "0"))
+             (with-open-file (out request :direction :output)
+               (format out "protocol=http~%host=127.0.0.1~%~%"))
+             (flet ((check (url expected)
+                      (qlot/utils/git::call-with-git-access
+                       url (lambda (sanitized options)
+                             (declare (ignore sanitized))
+                             (let* ((output (uiop:run-program (append (list "git") options '("credential" "fill"))
+                                                              :input request :output :string :error-output :string))
+                                    (directory (first (uiop:subdirectories tmp)))
+                                    (file (first (uiop:directory-files directory))))
+                               (ok (search expected output))
+                               (ok (= #o700 (logand #o777 (sb-posix:stat-mode (sb-posix:stat (namestring directory))))))
+                               (ok (= #o600 (logand #o777 (sb-posix:stat-mode (sb-posix:stat (namestring file)))))))))
+                      (ng (uiop:subdirectories tmp))))
+               (check "http://alice:sample%2Fvalue@127.0.0.1/repo.git"
+                      (format nil "username=alice~%password=sample/value~%"))
+               (check "http://sample-word@127.0.0.1/repo.git"
+                      (format nil "username=sample-word~%password=~%"))
+               (run-test-git tmp "config" "--global" "credential.helper"
+                             "!f() { printf 'username=other-account\\npassword=other-value\\n'; }; f")
+               (check "http://sample-word@127.0.0.1/repo.git"
+                      (format nil "username=sample-word~%password=~%"))
+               (run-test-git tmp "config" "--global" "credential.helper"
+                             "!f() { printf 'username=alice\\npassword=other-value\\n'; }; f")
+               (check "http://alice@127.0.0.1/repo.git"
+                      (format nil "username=alice~%password=other-value~%"))
+               (check "http://alice:@127.0.0.1/repo.git"
+                      (format nil "username=alice~%password=~%")))
+             (qlot/utils/git::call-with-git-access
+              "http://alice:sample%E9@127.0.0.1/repo.git"
+              (lambda (url options)
+                (declare (ignore url))
+                (let ((output (merge-pathnames "output" tmp)))
+                  (uiop:run-program (append (list "git") options '("credential" "fill"))
+                                    :input request :output output)
+                  (with-open-file (in output :element-type '(unsigned-byte 8))
+                    (let ((octets (loop for octet = (read-byte in nil) while octet collect octet)))
+                      (ok (equal (last octets 2) '(233 10))))))))
+             (ok (handler-case
+                     (qlot/utils/git::call-with-git-access
+                      "http://alice:sample-value@127.0.0.1/repo.git"
+                      (lambda (url options)
+                        (declare (ignore url options))
+                        (ok (uiop:subdirectories tmp))
+                        (sb-posix:kill (sb-posix:getpid) sb-posix:sigint)
+                        (sb-thread:wait-on-semaphore (sb-thread:make-semaphore) :timeout 5)
+                        nil))
+                   (sb-sys:interactive-interrupt () t)))
+             (ng (uiop:subdirectories tmp)))
+        (sb-posix:umask previous-mode)))))
