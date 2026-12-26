@@ -898,7 +898,9 @@ printf '%s' \"${0##*/}\" > \"$2\"
              ("GIT_CONFIG_NOSYSTEM" "1") ("GIT_CONFIG_COUNT" "0")
              ("GIT_ALLOW_PROTOCOL" "http")
              ("GIT_TERMINAL_PROMPT" "0") ("GIT_ASKPASS" "") ("SSH_ASKPASS" ""))
-          (run-test-git tmp "config" "--global" "core.askPass" "")
+          ;; An empty argument is lost on Windows, so write the empty value directly.
+          (with-open-file (out (merge-pathnames "config" tmp) :direction :output)
+            (format out "[core]~%~CaskPass =~%" #\Tab))
           (run-test-git tmp "config" "--global" "protocol.version" "0")
           (run-test-git tmp "config" "--global" "credential.helper"
                         (format nil "store --file \"~A\""
