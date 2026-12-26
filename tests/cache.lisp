@@ -2083,7 +2083,8 @@ keeps an earlier definition from hiding a call ahead of its defun."
 (deftest test-cli-exits-with-uninterruptible-install-worker
   (with-tmp-directory (root)
     (let ((cleanup (merge-pathnames "cleanup" root))
-          (queued (merge-pathnames "queued" root)))
+          (failure (merge-pathnames "failure" root))
+          (queued-after-failure (merge-pathnames "queued-after-failure" root)))
       (multiple-value-bind (status stdout stderr)
           (run-install-subprocess
            root root
@@ -2099,9 +2100,15 @@ keeps an earlier definition from hiding a call ahead of its defun."
                                           (sb-thread:signal-semaphore started)
                                           (sleep 120)))
                                  (:fail (sb-thread:wait-on-semaphore started)
+                                        (with-open-file (out ,failure :direction :output)
+                                          (write-line "failed" out))
                                         (error "Install failed"))
-                                 (:queued (with-open-file (out ,queued :direction :output)
-                                            (write-line "started" out)))))
+                                 (:queued (when (probe-file ,failure)
+                                            (with-open-file (out ,queued-after-failure
+                                                                 :direction :output
+                                                                 :if-exists :append
+                                                                 :if-does-not-exist :create)
+                                              (write-line "started" out))))))
                              '(:held :queued :fail :queued) :concurrency 2)
                          (with-open-file (out ,cleanup :direction :output)
                            (write-line "cleaned" out))))))
@@ -2109,7 +2116,8 @@ keeps an earlier definition from hiding a call ahead of its defun."
            15)
         (ok (equal status 255) (format nil "~A~%~A" stdout stderr))
         (ok (probe-file cleanup))
-        (ok (not (probe-file queued)))))))
+        (ok (probe-file failure))
+        (ok (not (probe-file queued-after-failure)))))))
 
 #+(and sbcl (not win32))
 (defun serve-install-request (listener response)
