@@ -14,11 +14,45 @@
       (format nil "https://~A" (subseq url 7))
       url))
 
+(defun format-fetch-output (text)
+  (with-output-to-string (out)
+    (loop with start = 0
+          for separator = (search "://" text :start2 start)
+          while separator
+          for authority = (+ separator 3)
+          for end = (or (position-if (lambda (char)
+                                       (find char '(#\Space #\Tab #\Newline #\Return
+                                                    #\" #\< #\>)))
+                                     text :start authority)
+                        (length text))
+          for authority-end = (position-if (lambda (char) (find char "/?#"))
+                                           text :start authority :end end)
+          for at = (position #\@ text :start authority :end (or authority-end end)
+                             :from-end t)
+          do (write-string text out :start start :end authority)
+             (when at (write-string "***" out))
+             (write-string text out :start (or at authority) :end end)
+             (setf start end)
+          finally (write-string text out :start start))))
+
+(defun run-download (command url &key output)
+  (let ((messages (make-string-output-stream)))
+    (unwind-protect
+         (handler-case
+             (uiop:run-program command :output output :error-output messages
+                               #+sbcl :external-format #+sbcl '(:utf-8 :replacement #\?))
+           (uiop:subprocess-error (e)
+             (error "Failed to download '~A' (~A exited with code ~A)."
+                    (format-fetch-output url) (first command)
+                    (uiop:subprocess-error-code e))))
+      (write-string (format-fetch-output (get-output-stream-string messages))
+                    *error-output*))))
+
 (defmacro with-logging ((url file &key quietly) &body body)
   (let ((now (gensym "NOW")))
     `(let ((,now (get-internal-real-time)))
        (unless ,quietly
-         (format t "~&; Fetching '~A'.~%" ,url))
+         (format t "~&; Fetching '~A'.~%" (format-fetch-output ,url)))
        (prog1 (progn ,@body)
          (unless ,quietly
            (format t "~&; Done '~A' (~$KB) in ~A seconds.~%"
@@ -32,14 +66,12 @@
 (defun run-fetch (url file &rest args &key quietly &allow-other-keys)
   (declare (ignore args))
   (let ((url (https-of url)))
-    (uiop:run-program (list* *fetch-script*
-                             url
-                             (uiop:native-namestring
-                              (uiop:ensure-absolute-pathname file *default-pathname-defaults*))
-                             (and quietly (list "--quiet")))
-                      :output (and (not quietly)
-                                   :interactive)
-                      :error-output :interactive))
+    (run-download (list* *fetch-script*
+                         url
+                         (uiop:native-namestring
+                          (uiop:ensure-absolute-pathname file *default-pathname-defaults*))
+                         (and quietly (list "--quiet")))
+                  url :output (and (not quietly) *standard-output*)))
   (values (make-instance 'ql-http::header :status 200)
           (probe-file file)))
 
@@ -64,12 +96,8 @@
   (declare (ignore args))
   (let ((url (https-of url)))
     (with-logging (url file :quietly quietly)
-      (handler-case
-          (uiop:run-program (list "curl" "-fsSL" url "-o" (uiop:native-namestring file))
-                            :error-output :interactive)
-        (uiop:subprocess-error (e)
-          (error "Failed to download '~A' (curl exited with code ~A)."
-                 url (uiop:subprocess-error-code e))))))
+      (run-download (list "curl" "-fsSL" url "-o" (uiop:native-namestring file))
+                    url)))
   (values (make-instance 'ql-http::header :status 200)
           (probe-file file)))
 
@@ -77,8 +105,8 @@
   (declare (ignore args))
   (let ((url (https-of url)))
     (with-logging (url file :quietly quietly)
-      (uiop:run-program (list "wget" url "-O" (uiop:native-namestring file))
-                        :error-output :interactive)))
+      (run-download (list "wget" url "-O" (uiop:native-namestring file))
+                    url)))
   (values (make-instance 'ql-http::header :status 200)
           (probe-file file)))
 

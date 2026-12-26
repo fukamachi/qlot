@@ -63,8 +63,7 @@
             (unless debug
               (ok (equal output "")))))))))
 
-(defun call-with-404-server (function)
-  "Call FUNCTION with the base URL of a local server that answers every request with 404."
+(defun call-with-fetch-server (function &optional (status "404 Not Found"))
   (let* ((server (usocket:socket-listen "127.0.0.1" 0 :reuse-address t))
          (thread
            (bordeaux-threads:make-thread
@@ -76,10 +75,10 @@
                         until (or (null line)
                                   (string= "" (string-right-trim '(#\Return) line))))
                   (format stream "~{~A~C~C~}"
-                          (loop for line in '("HTTP/1.1 404 Not Found"
-                                              "Content-Length: 9"
-                                              "Connection: close"
-                                              "")
+                          (loop for line in (list (format nil "HTTP/1.1 ~A" status)
+                                               "Content-Length: 9"
+                                               "Connection: close"
+                                               "")
                                 append (list line #\Return #\Newline)))
                   (write-string "Not Found" stream)
                   (finish-output stream)
@@ -97,10 +96,10 @@
         (functions ql-http:*fetch-scheme-functions*))
     (unwind-protect
          (progn
-           (setf (uiop:getenv "no_proxy") "*")
+           (setf (uiop:getenv "no_proxy") "127.0.0.1")
            (load (asdf:system-relative-pathname :qlot "local-init/qlot-10-https.lisp"))
            (with-tmp-directory (tmp)
-             (call-with-404-server
+             (call-with-fetch-server
               (lambda (url)
                 (let* ((file (merge-pathnames "archive.tar.gz" tmp))
                        (condition
@@ -133,7 +132,7 @@ printf '#!/bin/sh\\n' > \"$1sbcl\"
 printf '#!/bin/sh\\necho 1000\\n' > \"$1id\"
 chmod +x \"$1sbcl\" \"$1id\""
                  "sh" bin downloader))
-          (call-with-404-server
+          (call-with-fetch-server
            (lambda (url)
              (multiple-value-bind (output error-output status)
                  (uiop:run-program
@@ -152,3 +151,100 @@ chmod +x \"$1sbcl\" \"$1id\""
                (ok (search "Failed to download" output))
                (ng (uiop:file-exists-p (merge-pathnames ".qlot/tmp/qlot.tar.gz" tmp))
                    "no archive is left")))))))))
+
+#-win32
+(defun fetch-script-for-test (tmp)
+  (let ((root (asdf:system-source-directory :qlot))
+        (script (merge-pathnames "scripts/fetch.sh" tmp))
+        (setup (merge-pathnames ".qlot/setup.lisp" tmp)))
+    (ensure-directories-exist script)
+    (ensure-directories-exist setup)
+    (with-open-file (out setup :direction :output)
+      (format out "(load ~S)~%"
+              (namestring (merge-pathnames "setup.lisp" ql:*quicklisp-home*))))
+    (dolist (path '("src" "qlot.asd" "scripts/fetch.sh"))
+      (uiop:run-program
+       (list "ln" "-s" (namestring (merge-pathnames path root))
+             (namestring (merge-pathnames path tmp)))))
+    (namestring script)))
+
+#-win32
+(deftest fetch-message-format
+  (let ((no-proxy (uiop:getenv "no_proxy"))
+        (functions ql-http:*fetch-scheme-functions*))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv "no_proxy") "127.0.0.1")
+           (load (asdf:system-relative-pathname :qlot "local-init/qlot-10-https.lisp"))
+           (with-tmp-directory (tmp)
+             (progv (list (find-symbol "*FETCH-SCRIPT*" "QLOT/LOCAL-INIT/HTTPS"))
+                 (list (fetch-script-for-test tmp))
+               (dolist (status '("200 OK" "404 Not Found"))
+                 (call-with-fetch-server
+                  (lambda (base)
+                    (dolist (method '(#:curl-fetch #:wget-fetch #:run-fetch))
+                      (dolist (prefix '("" "sample-name:sample-value@" "sample-value@"
+                                        "sample%2Dvalue@" "sample'value@"))
+                        (let* ((url (format nil "HTTP://~A~A/archive@v1" prefix (subseq base 7)))
+                               (shown-url (format nil "HTTP://~A~A/archive@v1"
+                                                  (if (equal prefix "") "" "***@")
+                                                  (subseq base 7)))
+                               (file (merge-pathnames "archive" tmp))
+                               (stream (make-string-output-stream))
+                               (condition
+                                 (let ((*standard-output* stream)
+                                       (*error-output* stream))
+                                   (handler-case
+                                       (progn
+                                         (uiop:symbol-call '#:qlot/local-init/https method url file)
+                                         nil)
+                                     (error (e) e))))
+                               (output (get-output-stream-string stream)))
+                          (ok (eq (null condition) (equal status "200 OK")))
+                          (ok (search (format nil "Fetching '~A'." shown-url) output))
+                          (dolist (text (list output (princ-to-string condition)))
+                            (ng (search "sample-value" text))
+                            (ng (search "sample%2Dvalue" text))
+                            (ng (search "sample'value" text))
+                            (ng (search "sample%27value" text)))
+                          (when condition
+                            (ok (search shown-url (princ-to-string condition))))
+                          (when (string= method "WGET-FETCH")
+                            (ok (search status output)))))))
+                  status)))))
+      (setf (uiop:getenv "no_proxy") (or no-proxy "")
+            ql-http:*fetch-scheme-functions* functions))))
+
+#+(and sbcl (not win32))
+(deftest fetch-interrupted-message
+  (let ((no-proxy (uiop:getenv "no_proxy"))
+        (server (usocket:socket-listen "127.0.0.1" 0 :reuse-address t)))
+    (unwind-protect
+         (with-tmp-directory (tmp)
+           (setf (uiop:getenv "no_proxy") "127.0.0.1")
+           (let* ((url (format nil "HTTP://sample-name:sample-value@127.0.0.1:~D/archive"
+                               (usocket:get-local-port server)))
+                  (log (merge-pathnames "output" tmp))
+                  (process
+                    (uiop:launch-program
+                     (list (fetch-script-for-test tmp) url
+                           (namestring (merge-pathnames "archive" tmp)))
+                     :output log :error-output :output)))
+             (unwind-protect
+                  (sb-ext:with-timeout 120
+                    (let ((socket (usocket:socket-accept server)))
+                      (unwind-protect
+                           (progn
+                             (uiop:run-program
+                              (list "kill" "-INT" (princ-to-string (uiop:process-info-pid process))))
+                             (ok (/= 0 (uiop:wait-process process)))
+                             (let ((text (uiop:read-file-string log)))
+                               (ok (search "HTTP://***@" text))
+                               (ng (search "sample-value" text))
+                               (ng (search "Backtrace" text))))
+                        (usocket:socket-close socket))))
+               (when (uiop:process-alive-p process)
+                 (uiop:terminate-process process :urgent t)
+                 (uiop:wait-process process)))))
+      (usocket:socket-close server)
+      (setf (uiop:getenv "no_proxy") (or no-proxy "")))))
