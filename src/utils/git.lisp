@@ -94,12 +94,12 @@
         (format nil "!f() { test \"$1\" = get || return 0;
 IFS= read -r original < ~A || return 1;
 reply=$({ while IFS= read -r line && test -n \"$line\"; do
-case \"$line\" in username=*|password=*) ;; *) printf '%s\\n' \"$line\";; esac; done;
+case \"$line\" in (username=*|password=*) ;; (*) printf '%s\\n' \"$line\";; esac; done;
 printf '%s\\n\\n' \"$original\"; } |
 (unset GIT_CONFIG_PARAMETERS; GIT_ASKPASS= SSH_ASKPASS= GIT_TERMINAL_PROMPT=0 git -c core.askPass= credential fill) 2>/dev/null);
 name=; value=;
 while IFS= read -r line; do case \"$line\" in
-username=*) name=$line;; password=*) value=$line;; esac; done <<EOF
+(username=*) name=$line;; (password=*) value=$line;; esac; done <<EOF
 $reply
 EOF
 if test \"$name\" = \"$original\" && test -n \"${value#password=}\"; then
