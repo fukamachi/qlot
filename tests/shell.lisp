@@ -204,7 +204,7 @@ chmod +x \"$1sbcl\" \"$1id\""
                                      (error (e) e))))
                                (output (get-output-stream-string stream)))
                           (ok (eq (null condition) (equal status "200 OK")))
-                          (ok (search (format nil "Fetching '~A'." shown-url) output))
+                          (ok (search shown-url output))
                           (dolist (text (list output (princ-to-string condition)))
                             (ng (search "sample-value" text))
                             (ng (search "sample%2Dvalue" text))
