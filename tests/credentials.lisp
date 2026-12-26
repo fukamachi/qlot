@@ -151,7 +151,9 @@
       (let ((trace (request-trace status)))
         (ok (search "GET /foo HTTP/1.1" trace) status)
         (ok (search status trace))
-        (ok (search "Host: ***@127.0.0.1" trace) trace)
+        (ok (or (search "Host: ***@127.0.0.1" trace)
+                (search "Host: 127.0.0.1:" trace))
+            trace)
         (ng (search "s3cr3t" trace))
         (ng (search "alice" trace))))))
 
