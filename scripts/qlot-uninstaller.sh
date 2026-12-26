@@ -125,6 +125,19 @@ ansi() {
 }
 [ -t 1 ] || ansi() { :; }
 
+if [ "$(id -u)" -ne 0 ]; then
+  if [ ! -L "$QLOT2_SOURCE_DIR" ] && [ -d "$QLOT2_SOURCE_DIR" ] &&
+     grep -Eq '^[[:space:]]*:version "1\.' "$QLOT2_SOURCE_DIR/qlot.asd" 2>/dev/null; then
+    echo "Leaving Qlot 1.x in '$QLOT2_SOURCE_DIR'."
+    exit 0
+  fi
+  local_bin="$HOME/.local/bin/qlot2"
+  if [ -L "$local_bin" ] && [ -d "$QLOT2_SOURCE_DIR" ] &&
+     [ "$(readlink "$local_bin")" = "$(cd "$QLOT2_SOURCE_DIR" && pwd -P)/bin/qlot2" ]; then
+    rm "$local_bin"
+  fi
+fi
+
 for bin in "$QLOT2_BIN_DIR/qlot2" "$QLOT2_HOME/bin/qlot2"; do
   if [ ! -L "$QLOT2_HOME" ] || [ -L "$bin" ]; then
     if is_qlot_command "$bin"; then

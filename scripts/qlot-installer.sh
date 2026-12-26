@@ -161,6 +161,11 @@ check_requirement "curl" "wget"
 check_requirement "tar"
 
 check_source_dir() {
+  if [ "$(id -u)" -ne 0 ] && [ ! -L "$QLOT2_SOURCE_DIR" ] && [ -d "$QLOT2_SOURCE_DIR" ] &&
+     grep -Eq '^[[:space:]]*:version "1\.' "$QLOT2_SOURCE_DIR/qlot.asd" 2>/dev/null; then
+    errmsg "'$QLOT2_SOURCE_DIR' holds Qlot 1.x. Set another QLOT2_SOURCE_DIR."
+    exit 1
+  fi
   if [ ! -L "$QLOT2_SOURCE_DIR" ] && [ -d "$QLOT2_SOURCE_DIR" ] &&
      ! is_source_tree "$QLOT2_SOURCE_DIR" && [ -n "$(ls -A "$QLOT2_SOURCE_DIR")" ]; then
     errmsg "'$QLOT2_SOURCE_DIR' is not empty and was not installed by this installer. Move it away, or set another directory."
@@ -180,6 +185,11 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 if [ -f "$QLOT2_BIN_DIR/qlot2" ] && ! is_qlot_command "$QLOT2_BIN_DIR/qlot2"; then
   errmsg "'$QLOT2_BIN_DIR/qlot2' was not installed by Qlot. Move it away, or set QLOT2_BIN_DIR."
+  exit 1
+fi
+
+if ! mkdir -p "$QLOT2_BIN_DIR" || [ ! -w "$QLOT2_BIN_DIR" ] || [ ! -x "$QLOT2_BIN_DIR" ]; then
+  errmsg "Cannot write to bin directory '$QLOT2_BIN_DIR'."
   exit 1
 fi
 
@@ -216,6 +226,8 @@ if [ "$download_status" -ne 0 ]; then
 fi
 
 extract_dir=$(mktemp -d "$QLOT2_TMP_DIR/extract.XXXXXX")
+trap 'rm -rf "$extract_dir"' EXIT
+trap 'exit 1' HUP INT TERM
 tar zxf "$QLOT2_TMP_DIR/qlot.tar.gz" -C "$extract_dir"
 new_source_dir=$(find "$extract_dir" -maxdepth 1 -mindepth 1 -type d -name "qlot*")
 
@@ -225,6 +237,36 @@ if [ ! -d "$new_source_dir" ]; then
   errmsg "No directory of Qlot is found in the archive."
   exit 1
 fi
+
+mkdir -p "$QLOT2_LOGS_DIR"
+install_log_path="$QLOT2_LOGS_DIR/install-$(date '+%s').log"
+echo "Setting it up. This may take a while..."
+
+setup_failed() {
+  errmsg "Setup process is failed. See '$install_log_path' for the detailed logs."
+  errmsg "If it can be a bug, please report an issue at https://github.com/fukamachi/qlot/issues."
+}
+
+setup_interrupted() {
+  if [ -n "${!:-}" ]; then
+    kill "$!" 2>/dev/null || :
+    wait "$!" 2>/dev/null || :
+  fi
+  setup_failed
+  exit 1
+}
+
+: > "$install_log_path"
+trap setup_interrupted HUP INT TERM
+(cd "$new_source_dir" && exec sh scripts/setup.sh) >> "$install_log_path" 2>&1 &
+setup_success=0
+wait "$!" || setup_success=$?
+trap 'exit 1' HUP INT TERM
+if [ "$setup_success" -ne 0 ]; then
+  setup_failed
+  exit "$setup_success"
+fi
+rm -f "$new_source_dir/.qlot/qlot.conf"
 
 check_source_dir
 if [ -L "$QLOT2_SOURCE_DIR" ]; then
@@ -258,23 +300,7 @@ for entry in "$new_source_dir"/.[!.]* "$new_source_dir"/*; do
 done
 rm -f "$QLOT2_SOURCE_DIR/$MARKER"
 
-#
-# Setup
-
 cd "$QLOT2_SOURCE_DIR"
-
-mkdir -p "$QLOT2_LOGS_DIR"
-install_log_path="$QLOT2_LOGS_DIR/install-$(date '+%s').log"
-echo "Setting it up. This may take a while..."
-# Keep `set -e` from ending the script before the failure is reported
-setup_success=0
-scripts/setup.sh > "$install_log_path" 2>&1 || setup_success=$?
-
-if [ "$setup_success" -ne 0 ]; then
-  errmsg "Setup process is failed. See '$install_log_path' for the detailed logs."
-  errmsg "If it can be a bug, please report an issue at https://github.com/fukamachi/qlot/issues."
-  exit "$setup_success"
-fi
 
 install_success=0
 QLOT2_BIN_DIR="$QLOT2_BIN_DIR" scripts/install.sh >> "$install_log_path" 2>&1 || install_success=$?
@@ -293,6 +319,8 @@ else
   # Other files may be there
   rmdir "$QLOT2_TMP_DIR" 2>/dev/null || :
 fi
+
+trap - EXIT HUP INT TERM
 
 echo ''
 success "Qlot v$(qlot_version) has been successfully installed under '$QLOT2_HOME'."

@@ -44,11 +44,17 @@ make_release() {
   release="$WORK/release-$1"
   make_source_tree "$release/qlot"
   echo "$1" > "$release/qlot/src/version"
-  echo "qlot2 $1" > "$release/qlot/bin/qlot2"
+  printf '#!/bin/sh\necho "qlot2 %s"\n' "$1" > "$release/qlot/bin/qlot2"
+  chmod +x "$release/qlot/bin/qlot2"
   cat > "$release/qlot/scripts/setup.sh" <<'STUB'
 #!/bin/sh
 mkdir -p .qlot
 touch src/setup-done .qlot/setup.lisp
+pwd -P > .qlot/qlot.conf
+case ${SETUP_RESULT:-} in
+  fail) exit 42 ;;
+  HUP|INT|TERM) kill -s "$SETUP_RESULT" "$PPID"; exit 42 ;;
+esac
 STUB
   cp "$ROOT/scripts/install.sh" "$release/qlot/scripts/install.sh"
   chmod +x "$release/qlot/scripts/setup.sh" "$release/qlot/scripts/install.sh"
@@ -105,6 +111,7 @@ check_installed() {
   [ -d "$1" ] || fail "$1 is not a directory"
   [ "$(cat "$1/src/version")" = "$2" ] || fail "$1 does not hold version $2"
   [ -f "$1/src/setup-done" ] || fail "$1 is not set up"
+  check_gone "$1/.qlot/qlot.conf"
 }
 
 check_checkout() {
@@ -258,6 +265,87 @@ case_clean() {
   install_user v1
   check_installed "$home/.qlot2/qlot2" v1
   check_gone "$home/.qlot2/tmp"
+  if grep -rF "$home/.qlot2/tmp/" "$home/.qlot2/qlot2"; then
+    fail "temporary path in installed tree"
+  fi
+}
+
+case_failed_setup_keeps_installation() {
+  for uid in 1000 0; do
+    tree="$home/.qlot2/qlot2"
+    command="$home/.qlot2/bin/qlot2"
+    [ "$uid" -ne 0 ] || { tree="$dir/base/lib/qlot2"; command="$dir/base/bin/qlot2"; }
+    install_as "$uid" v1 QLOT2_BASE="$dir/base"
+    snapshot "$tree" "$command" > "$dir/before"
+    for result in fail TERM HUP INT; do
+      if install_as "$uid" v2 QLOT2_BASE="$dir/base" SETUP_RESULT="$result"; then
+        fail "setup $result succeeded"
+      fi
+      snapshot "$tree" "$command" > "$dir/after"
+      diff "$dir/before" "$dir/after" || fail "installation changed after $result"
+      [ "$("$command")" = "qlot2 v1" ] || fail "installed command failed after $result"
+      find "$home" "$tmp" -type f -name 'install-*.log' > "$dir/logs"
+      grep -Fq -f "$dir/logs" "$dir/out" || fail "no log named after $result"
+      [ -z "$(find "$home" "$tmp" -type d -name 'extract.*')" ] || fail "extracted tree left after $result"
+    done
+  done
+}
+
+case_refuse_unwritable_bin() {
+  install_user v1
+  mkdir "$dir/stubs"
+  cat > "$dir/stubs/curl" <<'STUB'
+#!/bin/sh
+touch "$TMPDIR/downloaded"
+exit 1
+STUB
+  chmod +x "$dir/stubs/curl"
+  touch "$dir/file"
+  mkdir "$dir/readonly"
+  chmod a-w "$dir/readonly"
+  snapshot "$home/.qlot2/qlot2" > "$dir/before"
+  for bin in "$dir/file/bin" "$dir/file" "$dir/readonly"; do
+    if [ "$bin" = "$dir/readonly" ] && [ -w "$bin" ]; then continue; fi
+    if install_user v2 QLOT2_BIN_DIR="$bin" PATH="$dir/stubs:$STUBS:/usr/bin:/bin"; then
+      fail "installation with bin $bin succeeded"
+    fi
+    grep -Fq "$bin" "$dir/out" || fail "bin directory not named"
+    check_gone "$tmp/downloaded"
+    check_unchanged "$home/.qlot2/qlot2"
+  done
+  chmod u+w "$dir/readonly"
+}
+
+case_refuse_1x_source() {
+  tree="$dir/own/legacy"
+  make_source_tree "$tree"
+  printf '  :version "1.8.8"\n' >> "$tree/qlot.asd"
+  check_refused QLOT2_SOURCE_DIR="$tree"
+  grep -Fq "$tree" "$dir/out" || fail "legacy directory not named"
+  mkdir "$home/.qlot2"
+  snapshot "$tree" > "$dir/before"
+  uninstall_user QLOT2_SOURCE_DIR="$tree"
+  check_unchanged "$tree"
+}
+
+case_uninstall_without_local_bin_in_path() {
+  mkdir -p "$home/.local/bin" "$dir/target"
+  for location in "$home/.qlot2" "$dir/link"; do
+    if [ "$location" = "$dir/link" ]; then ln -s "$dir/target" "$location"; fi
+    install_user v1 QLOT2_HOME="$location" PATH="$home/.local/bin:$STUBS:/usr/bin:/bin"
+    uninstall_user QLOT2_HOME="$location"
+    check_gone "$home/.local/bin/qlot2"
+  done
+  install_user v1
+  make_checkout "$dir/other"
+  ln -s "$dir/other/bin/qlot2" "$home/.local/bin/qlot2"
+  uninstall_user
+  [ "$(readlink "$home/.local/bin/qlot2")" = "$dir/other/bin/qlot2" ] || fail "unrelated link removed"
+  rm "$home/.local/bin/qlot2"
+  echo own > "$home/.local/bin/qlot2"
+  install_user v1
+  uninstall_user
+  [ "$(cat "$home/.local/bin/qlot2")" = own ] || fail "unrelated file removed"
 }
 
 case_second_installation() {
@@ -370,6 +458,9 @@ case_root() {
   install_root v2
   check_installed "$dir/base/lib/qlot2" v2
   check_no_temporary_files
+  if grep -rF "$tmp/qlot-installer." "$dir/base/lib/qlot2"; then
+    fail "temporary path in installed tree"
+  fi
 }
 
 case_root_link_to_directory() {
@@ -757,6 +848,9 @@ case_real() {
     }
     [ ! -L "$home/.qlot2/qlot2" ] || fail "$home/.qlot2/qlot2 is a link"
     check_gone "$home/.qlot2/qlot2/from-first"
+    if grep -rF "$home/.qlot2/tmp/" "$home/.qlot2/qlot2"; then
+      fail "temporary path in installed tree"
+    fi
     # `qlot2 --version` exits with non-zero even when it works. Only what it prints counts.
     run 1000 PATH="$STUBS:$PATH" "$home/.qlot2/bin/qlot2" --version || :
     grep -Fq -- "$version" "$dir/out" || fail "qlot2 --version does not print $version"
@@ -799,7 +893,8 @@ case "${1:-stub}" in
     make_release v1
     make_release v2
     for name in install_sh_keeps_qlot keeps_1x uninstall_keeps_1x default_version_is_next \
-      make_installer clean second_installation plain_directory link_to_directory \
+      make_installer clean failed_setup_keeps_installation refuse_unwritable_bin refuse_1x_source \
+      uninstall_without_local_bin_in_path second_installation plain_directory link_to_directory \
       link_with_trailing_slashes link_to_nothing plain_file leftover_in_tmp bad_archive \
       xdg_data_home qlot_home_is_link dot_qlot_is_link root root_link_to_directory \
       root_link_to_nothing root_plain_file root_checkout_in_tmpdir \
