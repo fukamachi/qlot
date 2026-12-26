@@ -1997,6 +1997,18 @@ keeps an earlier definition from hiding a call ahead of its defun."
   (initialize-cache-at root))
 
 #+(and sbcl (not win32))
+(defparameter *install-subprocess-source-registry*
+  `(:source-registry
+    ,@(remove-duplicates
+       (loop for name in (asdf:registered-systems)
+             for system = (asdf:registered-system (asdf:primary-system-name name))
+             for directory = (and system (asdf:system-source-directory system))
+             when (and directory (uiop:directory-exists-p directory))
+               collect (list :directory (namestring directory)))
+       :test #'equal)
+    :ignore-inherited-configuration))
+
+#+(and sbcl (not win32))
 (defun run-install-subprocess (root directory forms timeout)
   (let ((script (merge-pathnames "install.lisp" root))
         (stdout (merge-pathnames "install.out" root))
@@ -2004,15 +2016,7 @@ keeps an earlier definition from hiding a call ahead of its defun."
     (with-open-file (out script :direction :output :if-exists :supersede)
       (format out "(require :asdf)~%")
       (format out "(asdf:initialize-source-registry '~S)~%"
-              `(:source-registry
-                ,@(remove-duplicates
-                   (loop for name in (asdf:registered-systems)
-                         for system = (asdf:registered-system (asdf:primary-system-name name))
-                         for directory = (and system (asdf:system-source-directory system))
-                         when (and directory (uiop:directory-exists-p directory))
-                           collect (list :directory (namestring directory)))
-                   :test #'equal)
-                :ignore-inherited-configuration))
+              *install-subprocess-source-registry*)
       (format out "(asdf:load-system :qlot/cli)~%(asdf:load-system :qlot/progress)~%")
       (dolist (form forms)
         (let ((*package* (find-package :qlot-tests/cache)))
