@@ -8,7 +8,7 @@
        (string= prefix value :end2 (length prefix))))
 
 (defvar *allowed-systems*
-  '("asdf" "uiop" "asdf-package-system" "quicklisp" "roswell.extend.quicklisp"))
+  '("asdf" "uiop" "asdf-package-system"))
 
 (defun sbcl-contrib-p (name)
   (starts-with "sb-" name))

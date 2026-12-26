@@ -24,6 +24,7 @@
   (:import-from #:qlot/utils/cli
                 #:exec
                 #:command-line-arguments
+                #+(and sbcl (not win32)) #:*install-workers-alive-predicate*
                 #:no-such-program)
   (:import-from #:qlot/utils/file
                 #:replace-file-from-file)
@@ -871,7 +872,21 @@ OPTIONS:
                  (otherwise))
                (error 'qlot/errors:command-not-found :command command))))))
 
-(defun qlot-command (&optional $1 &rest argv)
+(defun quit-command (code &optional (flush t flush-p))
+  #+(and sbcl (not win32))
+  (throw 'quit-command (list code flush flush-p))
+  #-(and sbcl (not win32))
+  (if flush-p (uiop:quit code flush) (uiop:quit code)))
+
+#+(and sbcl (not win32))
+(defun exit-after-install (code flush flush-p)
+  (when (and *install-workers-alive-predicate*
+             (funcall *install-workers-alive-predicate*))
+    (uiop:finish-outputs *logger-message-stream*)
+    (sb-ext:exit :code code :abort t))
+  (if flush-p (uiop:quit code flush) (uiop:quit code)))
+
+(defun call-command ($1 argv)
   (let* ((no-terminal-env (uiop:getenvp "QLOT_NO_TERMINAL"))
          (*terminal* (or (not no-terminal-env)
                          (uiop:getenvp "CI")))
@@ -895,7 +910,7 @@ OPTIONS:
                          (when error.log
                            (message "The stack trace was dumped to '~A'.~%Please look through it for passwords and other private data, and then attach it."
                                     error.log)))
-                       (uiop:quit -1))))
+                       (quit-command -1))))
       (handler-case
           (apply #'%qlot-command $1 argv)
         #+(or sbcl ecl clasp)
@@ -903,31 +918,40 @@ OPTIONS:
          #+(or ecl clasp) ext:interactive-interrupt
           ()
           (clear-whisper)
-          (uiop:quit -1 nil))
+          (quit-command -1 nil))
         (qlot/errors:command-not-found (e)
           (error-message (princ-to-string e))
           (print-usage)
-          (uiop:quit -1))
+          (quit-command -1))
         (qlot/errors:qlfile-not-found (e)
           (error-message (princ-to-string e))
           (warn-message "Run 'qlot2 init' to start using Qlot.")
-          (uiop:quit -1))
+          (quit-command -1))
         ((or qlot/errors:qlfile-lock-not-found
              qlot/errors:qlot-directory-not-found
              qlot/errors:qlot-directory-invalid) (e)
           (error-message (princ-to-string e))
           (warn-message "Run 'qlot2 install' to set up the project-local Quicklisp.")
-          (uiop:quit -1))
+          (quit-command -1))
         ((or qlot/errors:missing-projects
              qlot/errors:unnecessary-projects) (e)
           (message "~A" (color-text :red (princ-to-string e)))
           (message (color-text :yellow "Make it up-to-date with `qlot2 install`."))
-          (uiop:quit 1))
+          (quit-command 1))
         (qlot/errors:outdated-projects ()
-          (uiop:quit 1))
+          (quit-command 1))
         (qlot/errors:qlot-error (e)
           (error-message "qlot2: ~A" e)
-          (uiop:quit -1))))))
+          (quit-command -1))))))
+
+(defun qlot-command (&optional $1 &rest argv)
+  #+(and sbcl (not win32))
+  (let ((*install-workers-alive-predicate* nil))
+    (apply #'exit-after-install
+           (catch 'quit-command
+             (return-from qlot-command (call-command $1 argv)))))
+  #-(and sbcl (not win32))
+  (call-command $1 argv))
 
 (defun main ()
   (let ((argv (command-line-arguments)))

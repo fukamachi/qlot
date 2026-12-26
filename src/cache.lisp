@@ -413,13 +413,14 @@ and unpacks a release into software/, through any link left there."
       (remove-symlinks-in-directory software)
       (delete-directory-tree software))))
 
-(defun restore-from-cache (source dist-path)
+(defun restore-from-cache (source dist-path &optional (mark-installing (constantly nil)))
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
   (let ((restored-paths nil))
     (handler-case
         (with-cache-lock (:shared)
           (let ((metadata-cache (cache-metadata-path source))
                 (sources-cache (cache-sources-path source)))
+            (funcall mark-installing)
             (ensure-directories-exist dist-path)
             (discard-installed-state dist-path)
             ;; copy metadata files
@@ -457,13 +458,13 @@ and unpacks a release into software/, through any link left there."
             (cleanup-incomplete-cache-entry (cache-metadata-path source) nil nil)))
         nil))))
 
-(defun save-to-cache (source dist-path)
+(defun save-to-cache (source dist-path &optional (mark-installing (constantly nil)))
   "Attempt to save SOURCE from DIST-PATH into cache; non-fatal on failure."
   (when (source-has-credentials-p source)
     (warn "Skipping cache for ~A: credentials present in URL" (source-project-name source))
     (return-from save-to-cache))
   (handler-case
-      (save-to-cache-impl source dist-path)
+      (save-to-cache-impl source dist-path mark-installing)
     (storage-condition (e)
       (warn-masked "Failed to cache ~A: storage error ~A" (source-project-name source) e))
     (error (e)
@@ -519,7 +520,7 @@ Returns T unless one of them is left only in the cache."
                 (warn-masked "Failed to restore ~A, which is left in ~A: ~A"
                              name (uiop:native-namestring from) e)))))))))
 
-(defun save-to-cache-impl (source dist-path)
+(defun save-to-cache-impl (source dist-path &optional (mark-installing (constantly nil)))
   (let ((metadata-cache (cache-metadata-path source))
         (sources-cache (unless (source-metadata-only-cache-p source)
                          (cache-sources-path source))))
@@ -533,6 +534,7 @@ Returns T unless one of them is left only in the cache."
                      (cache-target (merge-pathnames
                                     (make-pathname :directory (list :relative dir-name))
                                     sources-cache)))
+                (funcall mark-installing)
                 (remove-path project-dir)
                 (create-symlink cache-target project-dir)))))
         (return-from save-to-cache-impl))
@@ -547,15 +549,9 @@ Returns T unless one of them is left only in the cache."
             (replacing nil)
             (published nil)
             (restored t))
-        ;; A leftover staging directory may not exist. This also hides a failure to delete one,
-        ;; whose files would then be published with the new entry.
-        #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-        (ignore-errors (delete-directory-tree metadata-staging))
+        (delete-directory-tree metadata-staging)
         (when sources-staging
-          ;; A leftover staging directory may not exist. This also hides a failure to delete one,
-          ;; whose files would then be published with the new entry.
-          #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-          (ignore-errors (delete-directory-tree sources-staging)))
+          (delete-directory-tree sources-staging))
         (unwind-protect
              (progn
                ;; metadata
@@ -570,6 +566,7 @@ Returns T unless one of them is left only in the cache."
                  (dolist (dir (uiop:subdirectories software-dir))
                    (unless (symlink-p dir)
                      (let ((name (car (last (pathname-directory dir)))))
+                       (funcall mark-installing)
                        (push name staged-dir-names)
                        (stage-directory dir (reduce-cache-path sources-staging (list name)))))))
                ;; Publish whole directories unless they contain nested entries.

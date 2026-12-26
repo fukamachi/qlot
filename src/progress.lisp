@@ -9,6 +9,8 @@
                 #:mask-credentials)
   (:import-from #:qlot/color
                 #:color-text)
+  (:import-from #:qlot/utils/cli
+                #:*install-workers-alive-predicate*)
   (:import-from #:bordeaux-threads)
   (:import-from #:lparallel
                 #:pmapc
@@ -25,7 +27,8 @@
            #:refresh-progress-line
            #:add-line
            #:progress
-           #:run-in-parallel))
+           #:run-in-parallel
+           #:*install-workers-alive-predicate*))
 (in-package #:qlot/progress)
 
 (defgeneric print-progress (object body stream))
@@ -141,6 +144,22 @@
 (defvar *mailbox*)
 (defvar *progress-line*)
 
+#+(and sbcl (not win32))
+(defun shutdown-thread-alive-p (thread)
+  (etypecase thread
+    (sb-thread:thread (sb-thread:thread-alive-p thread))
+    (bt2:thread (bt2:thread-alive-p thread))))
+
+#+(and sbcl (not win32))
+(defun await-install-shutdown (threads)
+  (let ((workers (rest threads)))
+    (setf *install-workers-alive-predicate*
+          (lambda () (some #'shutdown-thread-alive-p workers))))
+  (let ((deadline (+ (get-internal-real-time) internal-time-units-per-second)))
+    (loop while (and (some #'shutdown-thread-alive-p threads)
+                     (< (get-internal-real-time) deadline))
+          do (sleep 0.05d0))))
+
 (defun progress (type &optional control &rest args)
   (when (boundp '*progress-line*)
     (unless (keywordp type)
@@ -198,7 +217,12 @@
                        jobs))
                   (lparallel:end-kernel :wait t))
              (setf cancelled t)
-             (lparallel:end-kernel :wait nil)))
+             (let ((threads (lparallel:end-kernel :wait nil)))
+               #+(and sbcl (not win32))
+               (when (and threads (boundp '*install-workers-alive-predicate*))
+                 (await-install-shutdown threads))
+               #-(and sbcl (not win32))
+               (declare (ignore threads)))))
       (push-queue :stop *mailbox*)
       (let ((failure (bt2:join-thread progress-thread)))
         (when failure

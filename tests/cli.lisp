@@ -552,6 +552,8 @@
   "Run `qlot ARGV...' in DIRECTORY without ending this process. Return the exit
    status (NIL when it returns) and everything it printed."
   (let ((quit (fdefinition 'uiop:quit))
+        #+(and sbcl (not win32))
+        (exit-after-install (fdefinition 'qlot/cli::exit-after-install))
         (output (make-string-output-stream))
         status)
     (unwind-protect
@@ -559,6 +561,11 @@
            (setf (fdefinition 'uiop:quit)
                  (lambda (&optional (code 0) finish-output)
                    (declare (ignore finish-output))
+                   (throw 'quit code)))
+           #+(and sbcl (not win32))
+           (setf (fdefinition 'qlot/cli::exit-after-install)
+                 (lambda (code flush flush-p)
+                   (declare (ignore flush flush-p))
                    (throw 'quit code)))
            (let ((*default-pathname-defaults* directory)
                  (*standard-output* output)
@@ -568,7 +575,9 @@
                    (catch 'quit
                      (apply #'qlot-command argv)
                      nil))))
-      (setf (fdefinition 'uiop:quit) quit))
+      (setf (fdefinition 'uiop:quit) quit)
+      #+(and sbcl (not win32))
+      (setf (fdefinition 'qlot/cli::exit-after-install) exit-after-install))
     (values status (get-output-stream-string output))))
 
 (deftest add-accepts-every-source-type-of-a-qlfile
