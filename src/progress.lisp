@@ -25,7 +25,8 @@
            #:refresh-progress-line
            #:add-line
            #:progress
-           #:run-in-parallel))
+           #:run-in-parallel
+           #:*install-shutdown-threads*))
 (in-package #:qlot/progress)
 
 (defgeneric print-progress (object body stream))
@@ -141,6 +142,16 @@
 (defvar *mailbox*)
 (defvar *progress-line*)
 
+(defvar *install-shutdown-threads*)
+
+#+(and sbcl (not win32))
+(defun await-install-shutdown (threads)
+  (setf *install-shutdown-threads* (rest threads))
+  (let ((deadline (+ (get-internal-real-time) internal-time-units-per-second)))
+    (loop while (and (some #'sb-thread:thread-alive-p threads)
+                     (< (get-internal-real-time) deadline))
+          do (sleep 0.05d0))))
+
 (defun progress (type &optional control &rest args)
   (when (boundp '*progress-line*)
     (unless (keywordp type)
@@ -198,7 +209,12 @@
                        jobs))
                   (lparallel:end-kernel :wait t))
              (setf cancelled t)
-             (lparallel:end-kernel :wait nil)))
+             (let ((threads (lparallel:end-kernel :wait nil)))
+               #+(and sbcl (not win32))
+               (when (and threads (boundp '*install-shutdown-threads*))
+                 (await-install-shutdown threads))
+               #-(and sbcl (not win32))
+               (declare (ignore threads)))))
       (push-queue :stop *mailbox*)
       (let ((failure (bt2:join-thread progress-thread)))
         (when failure
