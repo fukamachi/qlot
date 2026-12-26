@@ -16,6 +16,28 @@
   (:import-from #:usocket))
 (in-package #:qlot-tests/shell)
 
+(defun restore-env (name value)
+  (cond
+    (value (setf (uiop:getenv name) value))
+    (t
+     #+(and sbcl (not win32)) (sb-posix:unsetenv name)
+     #-(and sbcl (not win32)) (setf (uiop:getenv name) ""))))
+
+(defun call-with-test-env-vars (bindings function)
+  (let* ((names (mapcar #'first bindings))
+         (saved (mapcar #'uiop:getenv names)))
+    (unwind-protect
+         (progn
+           (loop for (name value) in bindings
+                 do (setf (uiop:getenv name) value))
+           (funcall function))
+      (mapc #'restore-env names saved))))
+
+(defmacro with-test-env-vars (bindings &body body)
+  `(call-with-test-env-vars (list ,@(loop for (name value) in bindings
+                                         collect `(list ,name ,value)))
+                           (lambda () ,@body)))
+
 (deftest safety-shell-command-scrubs-token-from-error
   (let ((err (handler-case
                  (safety-shell-command "git" '("ls-remote"
@@ -95,11 +117,9 @@
 
 #-win32
 (deftest curl-fetch-fails-on-http-error
-  (let ((no-proxy (uiop:getenv "no_proxy"))
-        (functions ql-http:*fetch-scheme-functions*))
+  (let ((functions ql-http:*fetch-scheme-functions*))
     (unwind-protect
-         (progn
-           (setf (uiop:getenv "no_proxy") "127.0.0.1")
+         (with-test-env-vars (("no_proxy" "127.0.0.1"))
            (load (asdf:system-relative-pathname :qlot "local-init/qlot-10-https.lisp"))
            (with-tmp-directory (tmp)
              (call-with-fetch-server
@@ -118,8 +138,7 @@
                   (ok (search "Failed to download" (princ-to-string condition))
                       "the message says the download failed")
                   (ng (uiop:file-exists-p file) "no file is left"))))))
-      (setf (uiop:getenv "no_proxy") (or no-proxy "")
-            ql-http:*fetch-scheme-functions* functions))))
+      (setf ql-http:*fetch-scheme-functions* functions))))
 
 #-win32
 (deftest installer-fails-on-http-error
@@ -173,11 +192,9 @@ chmod +x \"$1sbcl\" \"$1id\""
 
 #-win32
 (deftest fetch-message-format
-  (let ((no-proxy (uiop:getenv "no_proxy"))
-        (functions ql-http:*fetch-scheme-functions*))
+  (let ((functions ql-http:*fetch-scheme-functions*))
     (unwind-protect
-         (progn
-           (setf (uiop:getenv "no_proxy") "127.0.0.1")
+         (with-test-env-vars (("no_proxy" "127.0.0.1"))
            (load (asdf:system-relative-pathname :qlot "local-init/qlot-10-https.lisp"))
            (with-tmp-directory (tmp)
              (progv (list (find-symbol "*FETCH-SCRIPT*" "QLOT/LOCAL-INIT/HTTPS"))
@@ -224,42 +241,39 @@ chmod +x \"$1sbcl\" \"$1id\""
                            url (namestring file) "--quiet"))
                     (ok (equal "Not Found" (uiop:read-file-string file)))))
                 "200 OK"))))
-      (setf (uiop:getenv "no_proxy") (or no-proxy "")
-            ql-http:*fetch-scheme-functions* functions))))
+      (setf ql-http:*fetch-scheme-functions* functions))))
 
 #+(and sbcl (not win32))
 (deftest fetch-interrupted-message
-  (let ((no-proxy (uiop:getenv "no_proxy"))
-        (server (usocket:socket-listen "127.0.0.1" 0 :reuse-address t)))
+  (let ((server (usocket:socket-listen "127.0.0.1" 0 :reuse-address t)))
     (unwind-protect
-         (with-tmp-directory (tmp)
-           (setf (uiop:getenv "no_proxy") "127.0.0.1")
-           (let* ((url (format nil "HTTP://sample-name:sample-value@127.0.0.1:~D/archive"
-                               (usocket:get-local-port server)))
-                  (log (merge-pathnames "output" tmp))
-                  (process
-                    (uiop:launch-program
-                     (list (fetch-script-for-test tmp) url
-                           (namestring (merge-pathnames "archive" tmp)))
-                     :output log :error-output :output)))
-             (unwind-protect
-                  (sb-ext:with-timeout 120
-                    (let ((socket (usocket:socket-accept server)))
-                      (unwind-protect
-                           (progn
-                             (uiop:run-program
-                              (list "kill" "-INT" (princ-to-string (uiop:process-info-pid process))))
-                             (ok (/= 0 (uiop:wait-process process)))
-                             (let ((text (uiop:read-file-string log)))
-                               (ok (search "HTTP://***@" text))
-                               (ng (search "sample-value" text))
-                               (ng (search "Backtrace" text))))
-                        (usocket:socket-close socket))))
-               (when (uiop:process-alive-p process)
-                 (uiop:terminate-process process :urgent t)
-                 (uiop:wait-process process)))))
-      (usocket:socket-close server)
-      (setf (uiop:getenv "no_proxy") (or no-proxy "")))))
+         (with-test-env-vars (("no_proxy" "127.0.0.1"))
+           (with-tmp-directory (tmp)
+             (let* ((url (format nil "HTTP://sample-name:sample-value@127.0.0.1:~D/archive"
+                                 (usocket:get-local-port server)))
+                    (log (merge-pathnames "output" tmp))
+                    (process
+                      (uiop:launch-program
+                       (list (fetch-script-for-test tmp) url
+                             (namestring (merge-pathnames "archive" tmp)))
+                       :output log :error-output :output)))
+               (unwind-protect
+                    (sb-ext:with-timeout 120
+                      (let ((socket (usocket:socket-accept server)))
+                        (unwind-protect
+                             (progn
+                               (uiop:run-program
+                                (list "kill" "-INT" (princ-to-string (uiop:process-info-pid process))))
+                               (ok (/= 0 (uiop:wait-process process)))
+                               (let ((text (uiop:read-file-string log)))
+                                 (ok (search "HTTP://***@" text))
+                                 (ng (search "sample-value" text))
+                                 (ng (search "Backtrace" text))))
+                          (usocket:socket-close socket))))
+                 (when (uiop:process-alive-p process)
+                   (uiop:terminate-process process :urgent t)
+                   (uiop:wait-process process))))))
+      (usocket:socket-close server))))
 
 (defun run-test-git (directory &rest args)
   (string-right-trim '(#\Newline #\Return)
@@ -355,19 +369,19 @@ server.serve_forever()
       (with-open-file (out ask :direction :output)
         (format out "#!/bin/sh~%touch ~S~%" (namestring asked)))
       (uiop:run-program (list "chmod" "+x" (namestring ask)))
-      (qlot/utils/shell:with-env-vars (("GIT_CONFIG_GLOBAL" (namestring config))
-                                      ("GIT_CONFIG_NOSYSTEM" "1")
-                                      ("GIT_CONFIG_COUNT" "0")
-                                      ("no_proxy" "127.0.0.1")
-                                      ("GIT_TERMINAL_PROMPT" "0")
-                                      ("http_proxy" "")
-                                      ("HTTP_PROXY" "")
-                                      ("https_proxy" "")
-                                      ("HTTPS_PROXY" "")
-                                      ("all_proxy" "")
-                                      ("ALL_PROXY" "")
-                                      ("GIT_ASKPASS" (namestring ask))
-                                      ("SSH_ASKPASS" (namestring ask)))
+      (with-test-env-vars (("GIT_CONFIG_GLOBAL" (namestring config))
+                           ("GIT_CONFIG_NOSYSTEM" "1")
+                           ("GIT_CONFIG_COUNT" "0")
+                           ("no_proxy" "127.0.0.1")
+                           ("GIT_TERMINAL_PROMPT" "0")
+                           ("http_proxy" "")
+                           ("HTTP_PROXY" "")
+                           ("https_proxy" "")
+                           ("HTTPS_PROXY" "")
+                           ("all_proxy" "")
+                           ("ALL_PROXY" "")
+                           ("GIT_ASKPASS" (namestring ask))
+                           ("SSH_ASKPASS" (namestring ask)))
         (run-test-git tmp "config" "--global" "core.askPass" (namestring ask))
         (run-test-git tmp "config" "--global" "credential.helper"
                       (format nil "store --file ~S" (namestring store)))
@@ -390,7 +404,7 @@ server.serve_forever()
            (let ((ref (run-test-git repo "rev-parse" "HEAD"))
                   (url (format nil "http://alice:sample%2Fvalue@127.0.0.1:~D/repo.git" port))
                   (destination (merge-pathnames "checkout/" tmp)))
-             (qlot/utils/shell:with-env-vars (("GIT_TRACE" (namestring trace)))
+             (with-test-env-vars (("GIT_TRACE" (namestring trace)))
                (ok (equal (qlot/utils/git:git-ref url) ref))
                (ng (uiop:file-exists-p store))
                (qlot/utils/git:git-clone url destination :recursive nil)
@@ -464,17 +478,17 @@ server.serve_forever()
   (with-tmp-directory (tmp)
     (let ((trace (merge-pathnames "trace" tmp))
           (uiop:*temporary-directory* tmp))
-      (qlot/utils/shell:with-env-vars (("GIT_TRACE" (namestring trace))
-                                      ("GIT_ALLOW_PROTOCOL" "")
-                                      ("GIT_CONFIG_GLOBAL" (namestring (merge-pathnames "config" tmp)))
-                                      ("GIT_CONFIG_NOSYSTEM" "1")
-                                      ("GIT_CONFIG_COUNT" "0"))
+      (with-test-env-vars (("GIT_TRACE" (namestring trace))
+                           ("GIT_ALLOW_PROTOCOL" "")
+                           ("GIT_CONFIG_GLOBAL" (namestring (merge-pathnames "config" tmp)))
+                           ("GIT_CONFIG_NOSYSTEM" "1")
+                           ("GIT_CONFIG_COUNT" "0"))
         (dolist (url '("http://alice:sample-value@127.0.0.1/repo.git"
                        "https://sample-word@127.0.0.1/repo.git"
                        "http://alice:sample%0Avalue@127.0.0.1/repo.git"))
           (ok (handler-case (qlot/utils/git:git-ref url)
                 (error () t))))
-        (qlot/utils/shell:with-env-vars (("GITHUB_TOKEN" "sample-github-value"))
+        (with-test-env-vars (("GITHUB_TOKEN" "sample-github-value"))
           (let ((source (make-instance 'qlot/source/git:source-git
                                        :project-name "sample" :remote-url "https://github.com/sample/repo")))
             (ok (handler-case (qlot/utils/git:git-ref (qlot/source/git:source-git-remote-access-url source))
@@ -501,10 +515,10 @@ server.serve_forever()
           (uiop:*temporary-directory* tmp)
           (previous-mode (sb-posix:umask 0)))
       (unwind-protect
-           (qlot/utils/shell:with-env-vars (("GIT_CONFIG_GLOBAL" (namestring config))
-                                           ("GIT_CONFIG_NOSYSTEM" "1")
-                                           ("GIT_CONFIG_COUNT" "0")
-                                           ("GIT_TERMINAL_PROMPT" "0"))
+           (with-test-env-vars (("GIT_CONFIG_GLOBAL" (namestring config))
+                                ("GIT_CONFIG_NOSYSTEM" "1")
+                                ("GIT_CONFIG_COUNT" "0")
+                                ("GIT_TERMINAL_PROMPT" "0"))
              (with-open-file (out request :direction :output)
                (format out "protocol=http~%host=127.0.0.1~%~%"))
              (flet ((check (url expected)
@@ -631,7 +645,7 @@ printf '%s' \"${0##*/}\" > \"$2\"
                    (destructuring-bind (method prefix wget-kind fetch-kind expected-tool) case
                      (let ((url (format nil "HTTP://~A127.0.0.1/archive" prefix))
                            (file (merge-pathnames "archive" tmp)))
-                       (qlot/utils/shell:with-env-vars
+                       (with-test-env-vars
                            (("PATH" (concatenate 'string (namestring bin) ":" (uiop:getenv "PATH")))
                             ("EXPECTED_URL" url)
                             ("WGET_KIND" wget-kind)
@@ -645,7 +659,7 @@ printf '%s' \"${0##*/}\" > \"$2\"
                          (when (probe-file file) (delete-file file))))))
                  (let ((url "https://127.0.0.1/archive")
                        (file (merge-pathnames "archive" tmp)))
-                   (qlot/utils/shell:with-env-vars
+                   (with-test-env-vars
                        (("PATH" (concatenate 'string (namestring bin) ":" (uiop:getenv "PATH")))
                         ("QLOT_FETCH" "wget")
                         ("EXPECTED_URL" url)
@@ -661,7 +675,7 @@ printf '%s' \"${0##*/}\" > \"$2\"
                         "sh" (namestring bin)))
                  (let ((url "HTTP://sample-value@127.0.0.1/archive")
                        (file (merge-pathnames "archive" tmp)))
-                   (qlot/utils/shell:with-env-vars
+                   (with-test-env-vars
                        (("PATH" (namestring bin))
                         ("EXPECTED_URL" url)
                         ("WGET_KIND" "busybox")
@@ -670,7 +684,7 @@ printf '%s' \"${0##*/}\" > \"$2\"
                      (uiop:symbol-call '#:qlot/local-init/https '#:wget-fetch url file :quietly t)
                      (ok (equal "fetch.sh" (uiop:read-file-string file)))
                      (delete-file file)
-                     (qlot/utils/shell:with-env-vars (("FETCH_KIND" "old"))
+                     (with-test-env-vars (("FETCH_KIND" "old"))
                        (ok (handler-case
                                (progn
                                  (uiop:symbol-call '#:qlot/local-init/https '#:wget-fetch url file :quietly t)
@@ -797,11 +811,11 @@ printf '%s' \"${0##*/}\" > \"$2\"
       (usocket:socket-close server))))
 
 (defmacro with-local-http (&body body)
-  `(qlot/utils/shell:with-env-vars (("no_proxy" "127.0.0.1")
-                                    ("NO_PROXY" "127.0.0.1")
-                                    ("http_proxy" "") ("HTTP_PROXY" "")
-                                    ("https_proxy" "") ("HTTPS_PROXY" "")
-                                    ("all_proxy" "") ("ALL_PROXY" ""))
+  `(with-test-env-vars (("no_proxy" "127.0.0.1")
+                        ("NO_PROXY" "127.0.0.1")
+                        ("http_proxy" "") ("HTTP_PROXY" "")
+                        ("https_proxy" "") ("HTTPS_PROXY" "")
+                        ("all_proxy" "") ("ALL_PROXY" ""))
      ,@body))
 
 (defun test-upload-pack (tmp repo advertise body)
@@ -893,7 +907,7 @@ printf '%s' \"${0##*/}\" > \"$2\"
                    (qlot/utils/git::git-sh-path
                     (uiop:parse-native-namestring "C:\\Users\\a b\\input")))))
       (with-local-http
-        (qlot/utils/shell:with-env-vars
+        (with-test-env-vars
             (("GIT_CONFIG_GLOBAL" (uiop:native-namestring (merge-pathnames "config" tmp)))
              ("GIT_CONFIG_NOSYSTEM" "1") ("GIT_CONFIG_COUNT" "0")
              ("GIT_ALLOW_PROTOCOL" "http")
