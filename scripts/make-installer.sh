@@ -14,5 +14,5 @@ tag=$1
 archive_url=${2:-https://github.com/fukamachi/qlot/releases/download/$tag/qlot-$tag.tar.gz}
 
 # This header stands in for the first 6 lines of qlot-installer.sh.
-printf '#!/bin/sh\n\nset -eu\n\nVERSION=%s\nQLOT_ARCHIVE=%s\n\n' "refs/tags/$tag" "$archive_url"
+printf '#!/bin/sh\n\nset -eu\n\nVERSION=%s\nQLOT2_ARCHIVE=%s\n\n' "refs/tags/$tag" "$archive_url"
 tail -n +7 "$(dirname -- "$0")/qlot-installer.sh"

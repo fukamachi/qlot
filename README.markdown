@@ -41,7 +41,7 @@ Both versions use the ASDF system and Lisp package `qlot`, so a Lisp image or Ro
 * [What Qlot is trying to solve](#what-qlot-is-trying-to-solve)
 * [Requirements](#requirements)
 * [Installation](#installation)
-  * [Automatic installer](#automatic-installer-released-qlot)
+  * [Automatic installer](#automatic-installer-qlot-2)
   * [via Roswell](#via-roswell)
   * [via Quicklisp](#via-quicklisp)
   * [Manual installation](#manual-installation)
@@ -136,19 +136,25 @@ This is what Qlot is trying to solve.
 
 ## Installation
 
-### Automatic installer (released Qlot)
+### Automatic installer (Qlot 2)
 
 ```shell
-$ curl -L https://qlot.tech/installer | sh
+$ curl -L https://raw.githubusercontent.com/fukamachi/qlot/next/scripts/qlot-installer.sh | sh
 ```
 
-It also requires `curl` (or `wget`) and `tar`.
+It also requires `curl` (or `wget`) and `tar`. Add the bin directory printed by the installer to your PATH.
+The default installation directory is `$HOME/.qlot2/qlot2` (or `$XDG_DATA_HOME/qlot2/qlot2` when set).
+For root it is `/usr/local/lib/qlot2`.
 
-To uninstall Qlot, run a Qlot uninstaller like:
+To uninstall Qlot 2 with the default user installation path:
 
 ```
-$ ~/.qlot/qlot/scripts/qlot-uninstaller.sh
+$ "$HOME/.qlot2/qlot2/scripts/qlot-uninstaller.sh"
 ```
+
+If you set `XDG_DATA_HOME`, run `"$XDG_DATA_HOME/qlot2/qlot2/scripts/qlot-uninstaller.sh"`.
+For a root installation, run `sudo /usr/local/lib/qlot2/scripts/qlot-uninstaller.sh`.
+If you set custom installation paths with `QLOT2_HOME`, `QLOT2_BIN_DIR`, or `QLOT2_SOURCE_DIR`, use those settings again when uninstalling.
 
 ### via Roswell
 
