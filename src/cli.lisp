@@ -19,14 +19,12 @@
   (:import-from #:qlot/color
                 #:*enable-color*
                 #:color-text)
-  #+(and sbcl (not win32))
-  (:import-from #:qlot/progress
-                #:*install-shutdown-threads*)
   (:import-from #:qlot/credentials
                 #:mask-credentials)
   (:import-from #:qlot/utils/cli
                 #:exec
                 #:command-line-arguments
+                #+(and sbcl (not win32)) #:*install-shutdown-threads*
                 #:no-such-program)
   (:import-from #:qlot/utils/project
                 #:*default-qlfile*

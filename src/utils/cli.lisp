@@ -2,8 +2,11 @@
   (:use #:cl)
   (:export #:exec
            #:no-such-program
-           #:command-line-arguments))
+           #:command-line-arguments
+           #:*install-shutdown-threads*))
 (in-package #:qlot/utils/cli)
+
+(defvar *install-shutdown-threads*)
 
 (define-condition no-such-program (error)
   ((program :initarg :program))

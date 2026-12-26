@@ -9,6 +9,8 @@
                 #:mask-credentials)
   (:import-from #:qlot/color
                 #:color-text)
+  (:import-from #:qlot/utils/cli
+                #:*install-shutdown-threads*)
   (:import-from #:bordeaux-threads)
   (:import-from #:lparallel
                 #:pmapc
@@ -141,8 +143,6 @@
 
 (defvar *mailbox*)
 (defvar *progress-line*)
-
-(defvar *install-shutdown-threads*)
 
 #+(and sbcl (not win32))
 (defun await-install-shutdown (threads)

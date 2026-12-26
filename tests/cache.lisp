@@ -2006,10 +2006,11 @@ keeps an earlier definition from hiding a call ahead of its defun."
       (format out "(asdf:initialize-source-registry '~S)~%"
               `(:source-registry
                 ,@(remove-duplicates
-                   (loop for name in (asdf:already-loaded-systems)
-                         for system = (asdf:find-system (asdf:primary-system-name name) nil)
+                   (loop for name in (asdf:registered-systems)
+                         for system = (asdf:registered-system (asdf:primary-system-name name))
                          for directory = (and system (asdf:system-source-directory system))
-                         when directory collect (list :directory (namestring directory)))
+                         when (and directory (uiop:directory-exists-p directory))
+                           collect (list :directory (namestring directory)))
                    :test #'equal)
                 :ignore-inherited-configuration))
       (format out "(asdf:load-system :qlot/cli)~%(asdf:load-system :qlot/progress)~%")

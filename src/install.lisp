@@ -35,6 +35,9 @@
   (:import-from #:qlot/progress
                 #:run-in-parallel
                 #:progress)
+  #+(and sbcl (not win32))
+  (:import-from #:qlot/utils/cli
+                #:*install-shutdown-threads*)
   (:import-from #:qlot/utils
                 #:with-package-functions
                 #:https-of)
@@ -671,7 +674,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                             nil)))))
                                    sources-non-local))))
                   (record-install-marker
-                    #+(and sbcl (not win32)) (boundp 'qlot/progress:*install-shutdown-threads*)
+                    #+(and sbcl (not win32)) (boundp '*install-shutdown-threads*)
                     #-(and sbcl (not win32)) nil)
                   (bt2:*default-special-bindings* (append (when record-install-marker
                                                           `((uiop:*temporary-directory* . ,tmp-dir)))
