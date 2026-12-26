@@ -24,7 +24,7 @@
   (:import-from #:qlot/utils/cli
                 #:exec
                 #:command-line-arguments
-                #+(and sbcl (not win32)) #:*install-shutdown-threads*
+                #+(and sbcl (not win32)) #:*install-workers-alive-predicate*
                 #:no-such-program)
   (:import-from #:qlot/utils/project
                 #:*default-qlfile*
@@ -841,7 +841,8 @@ OPTIONS:
 
 #+(and sbcl (not win32))
 (defun exit-after-install (code flush flush-p)
-  (when (some #'sb-thread:thread-alive-p *install-shutdown-threads*)
+  (when (and *install-workers-alive-predicate*
+             (funcall *install-workers-alive-predicate*))
     (uiop:finish-outputs *logger-message-stream*)
     (sb-ext:exit :code code :abort t))
   (if flush-p (uiop:quit code flush) (uiop:quit code)))
@@ -906,7 +907,7 @@ OPTIONS:
 
 (defun qlot-command (&optional $1 &rest argv)
   #+(and sbcl (not win32))
-  (let ((*install-shutdown-threads* nil))
+  (let ((*install-workers-alive-predicate* nil))
     (apply #'exit-after-install
            (catch 'quit-command
              (return-from qlot-command (call-command $1 argv)))))

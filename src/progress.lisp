@@ -10,7 +10,7 @@
   (:import-from #:qlot/color
                 #:color-text)
   (:import-from #:qlot/utils/cli
-                #:*install-shutdown-threads*)
+                #:*install-workers-alive-predicate*)
   (:import-from #:bordeaux-threads)
   (:import-from #:lparallel
                 #:pmapc
@@ -28,7 +28,7 @@
            #:add-line
            #:progress
            #:run-in-parallel
-           #:*install-shutdown-threads*))
+           #:*install-workers-alive-predicate*))
 (in-package #:qlot/progress)
 
 (defgeneric print-progress (object body stream))
@@ -145,10 +145,18 @@
 (defvar *progress-line*)
 
 #+(and sbcl (not win32))
+(defun shutdown-thread-alive-p (thread)
+  (etypecase thread
+    (sb-thread:thread (sb-thread:thread-alive-p thread))
+    (bt2:thread (bt2:thread-alive-p thread))))
+
+#+(and sbcl (not win32))
 (defun await-install-shutdown (threads)
-  (setf *install-shutdown-threads* (rest threads))
+  (let ((workers (rest threads)))
+    (setf *install-workers-alive-predicate*
+          (lambda () (some #'shutdown-thread-alive-p workers))))
   (let ((deadline (+ (get-internal-real-time) internal-time-units-per-second)))
-    (loop while (and (some #'sb-thread:thread-alive-p threads)
+    (loop while (and (some #'shutdown-thread-alive-p threads)
                      (< (get-internal-real-time) deadline))
           do (sleep 0.05d0))))
 
@@ -211,7 +219,7 @@
              (setf cancelled t)
              (let ((threads (lparallel:end-kernel :wait nil)))
                #+(and sbcl (not win32))
-               (when (and threads (boundp '*install-shutdown-threads*))
+               (when (and threads (boundp '*install-workers-alive-predicate*))
                  (await-install-shutdown threads))
                #-(and sbcl (not win32))
                (declare (ignore threads)))))

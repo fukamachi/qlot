@@ -1997,6 +1997,19 @@ keeps an earlier definition from hiding a call ahead of its defun."
   (initialize-cache-at root))
 
 #+(and sbcl (not win32))
+(deftest test-await-install-shutdown-with-bt2-threads
+  (let* ((qlot/utils/cli:*install-workers-alive-predicate* nil)
+         (release (bt2:make-semaphore))
+         (worker (bt2:make-thread (lambda () (bt2:wait-on-semaphore release)))))
+    (unwind-protect
+         (progn
+           (qlot/progress::await-install-shutdown (list (bt2:current-thread) worker))
+           (ok (funcall qlot/utils/cli:*install-workers-alive-predicate*)))
+      (bt2:signal-semaphore release)
+      (bt2:join-thread worker))
+    (ng (funcall qlot/utils/cli:*install-workers-alive-predicate*))))
+
+#+(and sbcl (not win32))
 (defparameter *install-subprocess-source-registry*
   `(:source-registry
     ,@(remove-duplicates
@@ -2024,7 +2037,7 @@ keeps an earlier definition from hiding a call ahead of its defun."
           (terpri out))))
     (let ((process (uiop:launch-program
                     (if (find-package "ROSWELL")
-                        (list "ros" "run" "--" "--noinform" "--script" (namestring script))
+                        (list "ros" "run" "--" "--noinform" "--non-interactive" "--load" (namestring script))
                         (list (namestring sb-ext:*runtime-pathname*) "--noinform" "--script" (namestring script)))
                     :directory directory :output stdout :error-output stderr)))
       (unwind-protect

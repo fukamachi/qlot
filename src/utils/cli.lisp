@@ -3,10 +3,10 @@
   (:export #:exec
            #:no-such-program
            #:command-line-arguments
-           #:*install-shutdown-threads*))
+           #:*install-workers-alive-predicate*))
 (in-package #:qlot/utils/cli)
 
-(defvar *install-shutdown-threads*)
+(defvar *install-workers-alive-predicate*)
 
 (define-condition no-such-program (error)
   ((program :initarg :program))
