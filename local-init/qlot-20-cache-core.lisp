@@ -88,6 +88,13 @@
         (subseq str 0 (1- (length str)))
         str)))
 
+(defun run-program-in-directory (directory command &rest options)
+  #+sbcl
+  (apply #'uiop:run-program command :directory directory options)
+  #-sbcl
+  (uiop:with-current-directory (directory)
+    (apply #'uiop:run-program command options)))
+
 (defun symlink-p (path)
   "Return T if PATH is a symbolic link."
   #+(and sbcl win32)
@@ -118,14 +125,17 @@
     ;; Fallback: use shell command (works on Unix-like systems)
     (handler-case
         (zerop (nth-value 2
-                 (uiop:run-program (list "test" "-L" clean-path)
+                 (uiop:run-program '("sh" "-c" "path=$(cat; printf .); test -L \"${path%.}\"")
+                                   :input (make-string-input-stream clean-path)
                                    :ignore-error-status t)))
       (error () nil))))
 
-(defun delete-directory-tree (path)
+(defun delete-directory-tree (path &key in-place)
   "Delete the directory PATH, a pathname or a native namestring, with everything in it.
 A link, PATH itself or one in the tree, is deleted as a link and its target is left as it is.
-It is not an error if there is nothing at PATH."
+It is not an error if there is nothing at PATH.
+With IN-PLACE, a command which deletes runs inside PATH."
+  (declare (ignorable in-place))
   (let* ((path (merge-pathnames (uiop:ensure-pathname path :namestring :native)))
          (name (strip-trailing-slash path))
          ;; Not with :ENSURE-DIRECTORY, which escapes special characters twice.
@@ -142,8 +152,8 @@ It is not an error if there is nothing at PATH."
              (error 'file-error :pathname path))
            (uiop:run-program (format nil "rd /s /q \"~A\"" name)
                              :ignore-error-status t)))
-        #+sbcl
-        ((symlink-p name)
+        (#+sbcl (symlink-p name)
+         #-sbcl (and in-place (symlink-p name))
          (delete-file (uiop:parse-native-namestring name)))
         ((not (existsp)))
         (t
@@ -151,9 +161,15 @@ It is not an error if there is nothing at PATH."
          #+sbcl
          (uiop:delete-directory-tree directory :validate t)
          #-sbcl
-         (uiop:run-program (list "rm" "-rf" "--" name)
-                           :error-output *error-output*
-                           :ignore-error-status t)))
+         (cond
+           (in-place
+            (run-program-in-directory directory '("find" "." "-depth" "-mindepth" "1" "-delete")
+                                      :error-output :string)
+            (uiop:delete-empty-directory directory))
+           (t
+            (uiop:run-program (list "rm" "-rf" "--" name)
+                              :error-output *error-output*
+                              :ignore-error-status t)))))
       ;; `rd' can fail with the exit code 0.
       (when (existsp)
         (error 'file-error :pathname path))
@@ -282,31 +298,33 @@ with trailing slashes are handled correctly."
 (defun acquire-lock (stream mode)
   #+(and sbcl (not win32))
   (let ((fd (sb-sys:fd-stream-fd stream)))
-    (ecase mode
-      (:shared
-       (sb-posix:fcntl fd sb-posix:f-setlkw
-                       (make-instance 'sb-posix:flock
-                                      :type sb-posix:f-rdlck
-                                      :whence sb-posix:seek-set
-                                      :start 0
-                                      :len 0)))
-      (:exclusive
-       (sb-posix:fcntl fd sb-posix:f-setlkw
-                       (make-instance 'sb-posix:flock
-                                      :type sb-posix:f-wrlck
-                                      :whence sb-posix:seek-set
-                                      :start 0
-                                      :len 0)))))
+    (zerop (ecase mode
+             (:shared
+              (sb-posix:fcntl fd sb-posix:f-setlkw
+                              (make-instance 'sb-posix:flock
+                                             :type sb-posix:f-rdlck
+                                             :whence sb-posix:seek-set
+                                             :start 0
+                                             :len 0)))
+             (:exclusive
+              (sb-posix:fcntl fd sb-posix:f-setlkw
+                              (make-instance 'sb-posix:flock
+                                             :type sb-posix:f-wrlck
+                                             :whence sb-posix:seek-set
+                                             :start 0
+                                             :len 0))))))
   #+ccl
   (let ((fd (ccl::stream-device stream :input)))
     (ecase mode
       (:shared (ccl::%flock fd 1))
-      (:exclusive (ccl::%flock fd 2))))
+      (:exclusive (ccl::%flock fd 2)))
+    t)
   #+ecl
   ;; Not every ECL has EXT:FLOCK, so it can't be named here.
   (let ((flock (find-symbol "FLOCK" "EXT")))
     (when (and flock (fboundp flock))
-      (funcall flock (ext:file-stream-fd stream) mode :wait t)))
+      (funcall flock (ext:file-stream-fd stream) mode :wait t)
+      t))
   #-(or (and sbcl (not win32)) ccl ecl)
   (declare (ignore stream mode)))
 
@@ -339,7 +357,7 @@ with trailing slashes are handled correctly."
   #-(or (and sbcl (not win32)) ccl (and ecl threads)) nil)
 
 (defvar *held-lock-files* '()
-  "The lock files that the current thread has open. Only ever bound, never set.")
+  "Alist of open cache lock files and their acquired modes in the current thread.")
 
 (defmacro with-cache-mutex (() &body body)
   "Evaluate BODY in one thread at a time. The same thread may nest it."
@@ -348,23 +366,30 @@ with trailing slashes are handled correctly."
   #+(and ecl threads) `(mp:with-lock (*cache-mutex*) ,@body)
   #-(or (and sbcl (not win32)) ccl (and ecl threads)) `(progn ,@body))
 
+(defun cache-lock-name (lock-file)
+  (merge-pathnames (file-namestring lock-file)
+                   (truename (uiop:pathname-directory-pathname lock-file))))
+
+(defun held-cache-lock-mode (cache-directory)
+  (cdr (assoc (cache-lock-name (cache-lock-file cache-directory))
+              *held-lock-files* :test #'equal)))
+
 (defun call-with-cache-lock (cache-directory mode function)
   (let ((lock-file (cache-lock-file cache-directory)))
     (ensure-directories-exist lock-file)
     ;; The directory may be known by several names.
-    (let ((held-name (merge-pathnames (file-namestring lock-file)
-                                      (truename (uiop:pathname-directory-pathname lock-file)))))
-      (if (member held-name *held-lock-files* :test #'equal)
+    (let ((held-name (cache-lock-name lock-file)))
+      (if (assoc held-name *held-lock-files* :test #'equal)
           (funcall function)
           (with-cache-mutex ()
             (let ((stream (open lock-file
                                 :direction :io
                                 :if-does-not-exist :create
-                                :if-exists :overwrite))
-                  (*held-lock-files* (cons held-name *held-lock-files*)))
+                                :if-exists :overwrite)))
               (unwind-protect
-                   (progn
-                     (acquire-lock stream mode)
+                   (let ((*held-lock-files*
+                           (acons held-name (and (acquire-lock stream mode) mode)
+                                  *held-lock-files*)))
                      (funcall function))
                 (release-lock stream)
                 (close stream))))))))
@@ -383,32 +408,25 @@ Nested in the same thread, it only evaluates BODY, under the lock the outer one 
   "Return the directory where release caches are stored."
   (merge-pathnames "releases/" cache-directory))
 
-(defun http-url-has-userinfo-p (url)
-  "Return T if URL is an HTTP(S) URL with userinfo, such as a token without a colon."
-  (let ((scheme (search "://" url)))
-    (when (and scheme
-               (member (subseq url 0 scheme) '("http" "https") :test #'string-equal))
-      (let* ((start (+ scheme 3))
+(defun url-userinfo-end (url)
+  (let ((scheme-end (search "://" url)))
+    (when scheme-end
+      (let* ((start (+ scheme-end 3))
              (end (position-if (lambda (char) (find char "/?#")) url :start start)))
-        (not (null (position #\@ url :start start :end end)))))))
+        (position #\@ url :start start :end end :from-end t)))))
 
-(defun url-has-credentials-p (url)
-  "Return T if URL carries credentials: any userinfo over HTTP(S), or a password
-otherwise. A lone user name, as in ssh://git@host/, isn't a credential."
-  (when (stringp url)
-    (or (http-url-has-userinfo-p url)
-        (let ((at (position #\@ url))
-              (scheme (search "://" url)))
-          (and at scheme
-               (< scheme at)
-               (not (null (position #\: url :start (+ scheme 3) :end at))))))))
+(defun scrub-url-credentials (url)
+  (let ((end (and (stringp url) (url-userinfo-end url))))
+    (if end
+        (concatenate 'string (subseq url 0 (+ (search "://" url) 3))
+                     (subseq url (1+ end)))
+        url)))
 
 (defun canonicalize-dist-url (url)
   "Convert dist URL to filesystem-safe identifier.
 e.g., https://dist.quicklisp.org/dist/quicklisp.txt -> dist.quicklisp.org/quicklisp"
-  (when (and url (stringp url) (< 0 (length url))
-             (not (url-has-credentials-p url)))
-    (let ((result url))
+  (when (and url (stringp url) (< 0 (length url)))
+    (let ((result (scrub-url-credentials url)))
       ;; Remove scheme
       (when (uiop:string-prefix-p "https://" result)
         (setf result (subseq result (length "https://"))))

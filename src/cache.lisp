@@ -30,11 +30,11 @@
   (:import-from #:qlot/logger
                 #:warn-masked)
   (:import-from #:qlot/local-init/cache-core
-                #:url-has-credentials-p
                 #:reduce-cache-path
                 #:split-path
                 #:staging-path
                 #:symlink-p
+                #:run-program-in-directory
                 #:delete-directory-tree
                 #:remove-path
                 #:create-symlink
@@ -42,6 +42,8 @@
                 #:move-directory
                 #:make-directory-read-only
                 #:canonicalize-dist-url
+                #:url-userinfo-end
+                #:scrub-url-credentials
                 #:release-cache-key)
   (:export #:*cache-directory*
            #:*cache-enabled*
@@ -109,7 +111,8 @@
   (when *cache-enabled*
     (write-cache-version))
   (when *cache-enabled*
-    (cleanup-orphaned-staging)))
+    (cleanup-orphaned-staging)
+    (cleanup-credential-folders)))
 
 (defun ensure-cache-writable ()
   (handler-case
@@ -169,7 +172,8 @@
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
-           (when (uiop:directory-exists-p base)
+           (when (and (not (symlink-p base))
+                      (uiop:directory-exists-p base))
              (remove-if-not (lambda (dir)
                               (uiop:string-suffix-p (namestring dir) ".staging/"))
                             (uiop:subdirectories base)))))
@@ -178,7 +182,8 @@
       ;; Cleanup is best effort. A staging directory that can't be deleted stays, unreported.
       #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
       (ignore-errors
-        (delete-directory-tree dir)))))
+        #+sbcl (delete-directory-tree dir)
+        #-sbcl (delete-directory-tree dir :in-place t)))))
 
 (defgeneric cache-key (source)
   (:documentation "Return list components representing cache path for SOURCE."))
@@ -271,10 +276,17 @@ The cached metadata names the project, so it can't serve a source under another 
     (when key
       (reduce-cache-path (sources-directory) key))))
 
+(defun http-url-p (url)
+  (let ((scheme (and (stringp url) (search "://" url))))
+    (and scheme
+         (member (subseq url 0 scheme) '("http" "https") :test #'string-equal))))
+
 (defun normalize-git-url (url)
   (when (and (stringp url)
              (plusp (length url)))
-    (let ((result (string-right-trim "/" url)))
+    (let ((result (string-right-trim "/" (if (http-url-p url)
+                                              (scrub-url-credentials url)
+                                              url))))
       (when (uiop:string-suffix-p result ".git")
         (setf result (subseq result 0 (- (length result) 4))))
       (cond
@@ -305,11 +317,25 @@ The cached metadata names the project, so it can't serve a source under another 
                      (subseq trimmed slash)))))
         (t result)))))
 
+(defun url-has-credentials-p (url)
+  (when (stringp url)
+    (if (http-url-p url)
+        (not (null (url-userinfo-end url)))
+        (let ((at (position #\@ url))
+              (scheme (search "://" url)))
+          (and at scheme
+               (< scheme at)
+               (not (null (position #\: url :start (+ scheme 3) :end at))))))))
+
+(defun git-url-has-password-p (url)
+  (if (http-url-p url)
+      (let ((end (url-userinfo-end url)))
+        (and end (not (null (position #\: url :start (+ (search "://" url) 3) :end end)))))
+      (url-has-credentials-p url)))
+
 (defun source-has-credentials-p (source)
   (cond
     ((typep source 'source-git)
-     (url-has-credentials-p (source-git-remote-url source)))
-    ((typep source 'source-ql-upstream)
      (url-has-credentials-p (source-git-remote-url source)))
     ((typep source 'source-github)
      (url-has-credentials-p (source-github-repos source)))
@@ -319,6 +345,11 @@ The cached metadata names the project, so it can't serve a source under another 
     ((typep source '(or source-dist source-ql-dist))
      (url-has-credentials-p (source-distribution source)))
     (t nil)))
+
+(defun source-credentials-prevent-cache-p (source)
+  (if (typep source 'source-git)
+      (git-url-has-password-p (source-git-remote-url source))
+      (source-has-credentials-p source)))
 
 (defparameter +metadata-files+ '("distinfo.txt" "systems.txt" "releases.txt"))
 
@@ -337,7 +368,7 @@ The cached metadata names the project, so it can't serve a source under another 
 
 (defun cache-exists-p (source)
   (when (and *cache-enabled*
-             (not (source-has-credentials-p source)))
+             (not (source-credentials-prevent-cache-p source)))
     (let ((metadata (cache-metadata-path source))
           (sources (cache-sources-path source)))
       (and metadata
@@ -389,6 +420,109 @@ embedded newlines."
 (defmacro with-cache-lock ((mode) &body body)
   `(qlot/local-init/cache-core::with-cache-lock (*cache-directory* ,mode)
      ,@body))
+
+(defun cache-child-directories (directory)
+  (unless (symlink-p directory)
+    (remove-if-not
+     (lambda (child)
+       (equal (butlast (pathname-directory child))
+              (pathname-directory directory)))
+     (uiop:subdirectories directory))))
+
+(defun directory-component (directory)
+  (car (last (pathname-directory directory))))
+
+(defun looks-like-host-p (name)
+  (or (find #\. name) (find #\: name) (string-equal name "localhost")))
+
+(defun credential-authority-host (name)
+  (let ((at (position #\@ name :from-end t)))
+    (when (and at (< (1+ at) (length name)))
+      (let* ((host (subseq name (1+ at)))
+             (bracket (and (char= (char host 0) #\[)
+                           (position #\] host)))
+             (colon (position #\: host :start (if bracket (1+ bracket) 0))))
+        (when (or (null colon)
+                  (and (< (1+ colon) (length host))
+                       (every #'digit-char-p (subseq host (1+ colon)))))
+          host)))))
+
+(defun git-credential-folders (directory)
+  (loop for first in (cache-child-directories directory)
+        for name = (directory-component first)
+        if (credential-authority-host name)
+          collect first
+        else unless (string-equal name "ssh:")
+          append (loop for second in (cache-child-directories first)
+                       for host = (credential-authority-host (directory-component second))
+                       when (and host (or (not (looks-like-host-p name))
+                                          (looks-like-host-p host)))
+                         collect second)))
+
+(defun credential-folders ()
+  (let ((root (truename *cache-directory*)))
+    (append
+     (remove-if-not (lambda (directory) (find #\@ (directory-component directory)))
+                    (cache-child-directories (merge-pathnames "releases/" root)))
+     (loop for name in '("metadata/" "sources/")
+           for parent = (merge-pathnames name root)
+           unless (symlink-p parent)
+             append (loop for kind in '("git/" "ql-upstream/")
+                          append (git-credential-folders (merge-pathnames kind parent)))))))
+
+(defun remove-credential-folder (directory)
+  (handler-case
+      (let ((*error-output* (make-broadcast-stream)))
+        (handler-bind ((warning #'muffle-warning))
+          #+sbcl (delete-directory-tree directory)
+          #-sbcl (delete-directory-tree directory :in-place t))
+        t)
+    ((or error storage-condition) () nil)))
+
+(defun credential-folder-recent-p (directory)
+  (cond
+    ((symlink-p directory)
+     (let ((output (run-program-in-directory
+                    (uiop:pathname-parent-directory-pathname directory)
+                    '("find" "." "-maxdepth" "1" "-mmin" "-60" "-print0")
+                    :output :string :error-output :string)))
+       (not (null (member (concatenate 'string "./" (directory-component directory))
+                          (uiop:split-string output :separator (string (code-char 0)))
+                          :test #'string=)))))
+    (t
+     (not (equal "" (run-program-in-directory directory
+                     '("find" "." "-mmin" "-60" "-print" "-quit")
+                     :output :string :error-output :string))))))
+
+(defun remove-credential-folders ()
+  (let* ((folders (credential-folders))
+         (recent (remove-if-not #'credential-folder-recent-p folders))
+         (eligible (set-difference folders recent))
+         (removed (count-if #'remove-credential-folder eligible))
+         (failed (- (length eligible) removed)))
+    (when recent
+      (warn "Kept ~D cache folder~:P with credentials in the folder names because they were modified within the last hour. A later run removes them."
+            (length recent)))
+    (when (plusp removed)
+      (warn "Removed ~D cache folder~:P with credentials in the folder names. Change those credentials if the cache was shared or copied. Run qlot2 install to restore the removed entries."
+            removed))
+    (when (plusp failed)
+      (warn "Could not remove ~D cache folder~:P with credentials in the folder names."
+            failed))))
+
+(defun cleanup-credential-folders ()
+  (handler-case
+      (with-cache-lock (:exclusive)
+        (cond
+          ((eq (qlot/local-init/cache-core::held-cache-lock-mode *cache-directory*) :exclusive)
+           (remove-credential-folders))
+          (t
+           (let ((count (length (credential-folders))))
+             (when (plusp count)
+               (warn "Could not remove ~D cache folder~:P with credentials in the folder names because an exclusive cache lock is unavailable."
+                     count))))))
+    ((or error storage-condition) ()
+      (warn "Could not clean up cache folders with credentials in their names."))))
 
 (defun cached-source-directories (metadata-cache sources-cache)
   (let ((prefixes (cached-release-prefixes metadata-cache)))
@@ -460,7 +594,7 @@ and unpacks a release into software/, through any link left there."
 
 (defun save-to-cache (source dist-path &optional (mark-installing (constantly nil)))
   "Attempt to save SOURCE from DIST-PATH into cache; non-fatal on failure."
-  (when (source-has-credentials-p source)
+  (when (source-credentials-prevent-cache-p source)
     (warn "Skipping cache for ~A: credentials present in URL" (source-project-name source))
     (return-from save-to-cache))
   (handler-case

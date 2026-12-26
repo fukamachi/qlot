@@ -20,7 +20,8 @@
   (:import-from #:qlot/utils/distify
                 #:releases.txt
                 #:systems.txt
-                #:write-source-distinfo)
+                #:write-source-distinfo
+                #:extract-source-tarball)
   (:import-from #:qlot/utils/git
                 #:git-clone
                 #:git-ref
@@ -28,8 +29,6 @@
                 #:create-git-tarball)
   (:import-from #:qlot/utils/quickdocs
                 #:project-upstream-url)
-  (:import-from #:qlot/utils/archive
-                #:extract-tarball)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
   (:import-from #:qlot/utils
@@ -129,7 +128,7 @@
           ((not (and (uiop:file-exists-p "systems.txt")
                      (uiop:file-exists-p "releases.txt")))
            (progress "Extracting a tarball.")
-           (let ((source-directory (extract-tarball archive-file softwares-dir)))
+           (let ((source-directory (extract-source-tarball source archive-file softwares-dir)))
              (progress "Writing metadata files.")
              (write-metadata-files source *default-pathname-defaults* source-directory archive-file))))))
 

@@ -11,9 +11,8 @@
   (:import-from #:qlot/utils/distify
                 #:releases.txt
                 #:systems.txt
-                #:write-source-distinfo)
-  (:import-from #:qlot/utils/archive
-                #:extract-tarball)
+                #:write-source-distinfo
+                #:extract-source-tarball)
   (:import-from #:qlot/utils/ql
                 #:parse-distinfo-file)
   (:import-from #:qlot/utils/tmp
@@ -102,7 +101,7 @@
     (unless (and (uiop:file-exists-p "systems.txt")
                  (uiop:file-exists-p "releases.txt"))
       (with-tmp-directory (softwares-dir)
-        (let ((source-directory (extract-tarball archive-file softwares-dir)))
+        (let ((source-directory (extract-source-tarball source archive-file softwares-dir)))
           (progress "Writing the systems.txt.")
           (uiop:with-output-file (out "systems.txt" :if-exists :supersede)
             (princ (systems.txt (source-project-name source)
