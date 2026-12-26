@@ -34,6 +34,7 @@
                 #:split-path
                 #:staging-path
                 #:symlink-p
+                #:run-program-in-directory
                 #:delete-directory-tree
                 #:remove-path
                 #:create-symlink
@@ -175,7 +176,8 @@
       ;; Cleanup is best effort. A staging directory that can't be deleted stays, unreported.
       #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
       (ignore-errors
-        (delete-directory-tree dir)))))
+        #+sbcl (delete-directory-tree dir)
+        #-sbcl (delete-directory-tree dir :in-place t)))))
 
 (defgeneric cache-key (source)
   (:documentation "Return list components representing cache path for SOURCE."))
@@ -466,16 +468,25 @@ embedded newlines."
   (handler-case
       (let ((*error-output* (make-broadcast-stream)))
         (handler-bind ((warning #'muffle-warning))
-          (delete-directory-tree directory))
+          #+sbcl (delete-directory-tree directory)
+          #-sbcl (delete-directory-tree directory :in-place t))
         t)
     ((or error storage-condition) () nil)))
 
 (defun credential-folder-recent-p (directory)
-  (not (equal "" (uiop:run-program
-                  (list "find"
-                        (qlot/local-init/cache-core::strip-trailing-slash directory)
-                        "-mmin" "-60" "-print" "-quit")
-                  :output :string :error-output :string))))
+  (cond
+    ((symlink-p directory)
+     (let ((output (run-program-in-directory
+                    (uiop:pathname-parent-directory-pathname directory)
+                    '("find" "." "-maxdepth" "1" "-mmin" "-60" "-print0")
+                    :output :string :error-output :string)))
+       (not (null (member (concatenate 'string "./" (directory-component directory))
+                          (uiop:split-string output :separator (string (code-char 0)))
+                          :test #'string=)))))
+    (t
+     (not (equal "" (run-program-in-directory directory
+                     '("find" "." "-mmin" "-60" "-print" "-quit")
+                     :output :string :error-output :string))))))
 
 (defun remove-credential-folders ()
   (let* ((folders (credential-folders))

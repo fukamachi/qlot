@@ -88,6 +88,13 @@
         (subseq str 0 (1- (length str)))
         str)))
 
+(defun run-program-in-directory (directory command &rest options)
+  #+sbcl
+  (apply #'uiop:run-program command :directory directory options)
+  #-sbcl
+  (uiop:with-current-directory (directory)
+    (apply #'uiop:run-program command options)))
+
 (defun symlink-p (path)
   "Return T if PATH is a symbolic link."
   #+(and sbcl win32)
@@ -118,14 +125,17 @@
     ;; Fallback: use shell command (works on Unix-like systems)
     (handler-case
         (zerop (nth-value 2
-                 (uiop:run-program (list "test" "-L" clean-path)
+                 (uiop:run-program '("sh" "-c" "path=$(cat; printf .); test -L \"${path%.}\"")
+                                   :input (make-string-input-stream clean-path)
                                    :ignore-error-status t)))
       (error () nil))))
 
-(defun delete-directory-tree (path)
+(defun delete-directory-tree (path &key in-place)
   "Delete the directory PATH, a pathname or a native namestring, with everything in it.
 A link, PATH itself or one in the tree, is deleted as a link and its target is left as it is.
-It is not an error if there is nothing at PATH."
+It is not an error if there is nothing at PATH.
+With IN-PLACE, a command which deletes runs inside PATH."
+  (declare (ignorable in-place))
   (let* ((path (merge-pathnames (uiop:ensure-pathname path :namestring :native)))
          (name (strip-trailing-slash path))
          ;; Not with :ENSURE-DIRECTORY, which escapes special characters twice.
@@ -142,8 +152,8 @@ It is not an error if there is nothing at PATH."
              (error 'file-error :pathname path))
            (uiop:run-program (format nil "rd /s /q \"~A\"" name)
                              :ignore-error-status t)))
-        #+sbcl
-        ((symlink-p name)
+        (#+sbcl (symlink-p name)
+         #-sbcl (and in-place (symlink-p name))
          (delete-file (uiop:parse-native-namestring name)))
         ((not (existsp)))
         (t
@@ -151,9 +161,15 @@ It is not an error if there is nothing at PATH."
          #+sbcl
          (uiop:delete-directory-tree directory :validate t)
          #-sbcl
-         (uiop:run-program (list "rm" "-rf" "--" name)
-                           :error-output *error-output*
-                           :ignore-error-status t)))
+         (cond
+           (in-place
+            (run-program-in-directory directory '("find" "." "-depth" "-mindepth" "1" "-delete")
+                                      :error-output :string)
+            (uiop:delete-empty-directory directory))
+           (t
+            (uiop:run-program (list "rm" "-rf" "--" name)
+                              :error-output *error-output*
+                              :ignore-error-status t)))))
       ;; `rd' can fail with the exit code 0.
       (when (existsp)
         (error 'file-error :pathname path))
