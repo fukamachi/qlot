@@ -84,3 +84,7 @@
   (append (call-next-method)
           (when (source-git-remote-url source)
             `(:remote-url ,(source-git-remote-url source)))))
+
+(defmethod defrost-source :after ((source source-ql-upstream))
+  (setf (source-git-remote-url source)
+        (getf (source-defrost-args source) :remote-url (source-git-remote-url source))))

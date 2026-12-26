@@ -19,7 +19,8 @@
                 #:extract-tarball)
   (:import-from #:qlot/errors
                 #:unsafe-archive-entry
-                #:unsafe-archive-entry-name)
+                #:unsafe-archive-entry-name
+                #:unsafe-archive-entry-reason)
   (:import-from #:qlot/utils
                 #:https-of
                 #:split-with)
@@ -206,5 +207,6 @@ An error for a refused entry names SOURCE."
                    (lambda (e)
                      (error 'unsafe-archive-entry
                             :name (unsafe-archive-entry-name e)
+                            :reason (unsafe-archive-entry-reason e)
                             :source-name (source-project-name source)))))
     (extract-tarball tarball destination)))

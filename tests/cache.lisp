@@ -27,7 +27,10 @@
                 #:with-tmp-directory)
   ;; For the tests which install a qlfile.
   (:import-from #:qlot/http)
+  (:import-from #:qlot/cli)
+  (:import-from #:usocket)
   (:import-from #:qlot/install)
+  (:import-from #:qlot/parser)
   (:import-from #:qlot/utils/ql)
   (:import-from #:qlot/utils/qlot))
 (in-package #:qlot-tests/cache)
@@ -62,7 +65,13 @@
     (ok (equal "bitbucket.org/user/repo"
                (normalize-git-url "https://BITBUCKET.ORG/user/repo")))
     (ok (equal "github.com/foo/bar"
-               (normalize-git-url "http://github.com/foo/bar")))))
+               (normalize-git-url "http://github.com/foo/bar")))
+    (ok (equal "github.com/foo/bar@v1"
+               (normalize-git-url "https://github.com/foo/bar@v1.git")))
+    (ok (equal "github.com/foo/bar"
+               (normalize-git-url "https://NAME:PASS@WORD@github.com/foo/bar.git")))
+    (ng (normalize-git-url ""))
+    (ng (normalize-git-url nil))))
 
 (deftest test-split-path
   (ok (equal '("github.com" "foo" "bar")
@@ -105,7 +114,7 @@
     (ng (url-has-credentials-p "ssh://git@github.com/foo/bar"))
     (ng (url-has-credentials-p nil))))
 
-(deftest test-source-with-token-url-is-not-cached
+(deftest test-source-with-url-credentials-cache
   (with-tmp-directory (tmp)
     (let ((*cache-directory* (merge-pathnames "cache/" tmp))
           (*cache-enabled* t))
@@ -116,25 +125,92 @@
                                          (merge-pathnames file dist-path))
                                         :direction :output)
                      (write-line "#" out)))
-                 (ensure-directories-exist (merge-pathnames "software/lib/" dist-path))
+                 (with-open-file (out (ensure-directories-exist (merge-pathnames "software/lib/lib.asd" dist-path))
+                                      :direction :output)
+                   (write-line "(defsystem \"lib\")" out))
                  (setf (source-version source) "1")
                  (handler-bind ((warning #'muffle-warning))
                    (save-to-cache source dist-path))
                  (cache-exists-p source))))
         (ng (cached-after-save-p
-             (make-source :git "lib" "https://TOKEN@example.com/user/lib.git" :ref "abc")
-             "git"))
+             (make-source :git "lib" "https://user:password@example.com/user/lib.git" :ref "abc")
+             "git-password"))
         (ng (cached-after-save-p
              (make-source :dist "lib" "https://TOKEN@example.com/dist.txt")
              "dist"))
         (ng (uiop:directory-exists-p *cache-directory*)
             "Nothing is written to the cache")
+        (dolist (source (list (make-source :git "lib" "https://TOKEN@example.com/user/lib.git" :ref "abc")
+                              (make-instance 'qlot/source/ql:source-ql-upstream :project-name "lib"
+                                             :remote-url "http://TOKEN@example.com/user/lib.git" :ref "abc")))
+          (ok (cached-after-save-p source (first (cache-key source))))
+          (ok (equal (rest (cache-key source)) '("lib" "example.com" "user" "lib" "abc")))
+          (let ((restored (merge-pathnames (format nil "reuse-~A/" (first (cache-key source))) tmp)))
+            (ok (restore-from-cache source restored))
+            (ok (uiop:file-exists-p (merge-pathnames "software/lib/lib.asd" restored)))))
         (ok (cached-after-save-p
              (make-source :git "lib" "ssh://git@example.com/user/lib.git" :ref "abc")
              "ssh"))
         (ok (cached-after-save-p
              (make-source :git "lib" "git@example.org:user/lib.git" :ref "abc")
              "scp"))))))
+
+(deftest test-release-url-userinfo
+  (load (asdf:system-relative-pathname :qlot "local-init/qlot-30-cache.lisp"))
+  (dolist (package '(:qlot/cache :qlot/local-init/cache))
+    (dolist (url '("https://example.com/dist/lib.txt"
+                   "https://USER:SECRET@example.com/dist/lib.txt"
+                   "https://TOKEN@example.com/dist/lib.txt"
+                   "https://USER:SEC@RET@example.com/dist/lib.txt"
+                   "https://TOK@EN@example.com/dist/lib.txt"
+                   "https://@example.com/dist/lib.txt"))
+      (ok (equal "example.com/lib"
+                 (uiop:symbol-call package :canonicalize-dist-url url))))
+    (ok (equal "example.com/lib@v1"
+               (uiop:symbol-call package :canonicalize-dist-url "https://example.com/lib@v1.txt")))
+    (ok (equal "example.com?email=a@b"
+               (uiop:symbol-call package :canonicalize-dist-url "https://example.com?email=a@b")))
+    (ng (uiop:symbol-call package :canonicalize-dist-url nil))
+    (ng (uiop:symbol-call package :canonicalize-dist-url ""))))
+
+#-win32
+(deftest test-release-cache-with-url-userinfo
+  (load (asdf:system-relative-pathname :qlot "local-init/qlot-30-cache.lisp"))
+  (with-tmp-directory (root)
+    (dolist (case '((:qlot/cache :qlot/install :release-cache-install-around "cli/")
+                    (:qlot/local-init/cache :qlot/local-init/cache :release-cache-install-impl "local-init/")))
+      (destructuring-bind (settings package hook directory) case
+        (let* ((directory (merge-pathnames directory root))
+               (cache (merge-pathnames "cache/" directory))
+               (first (merge-pathnames "first/" directory))
+               (second (merge-pathnames "second/" directory))
+               (url "https://TESTUSER:TEST@SECRET@example.com/dist/lib.txt"))
+          (flet ((release (base)
+                   (make-instance (uiop:find-symbol* :release :ql-dist)
+                                  :dist (make-instance (uiop:find-symbol* :dist :ql-dist)
+                                                       :base-directory base :canonical-distinfo-url url)
+                                  :project-name "lib" :prefix "lib-1"
+                                  :archive-url "https://example.com/lib.tgz" :archive-md5 "abc"
+                                  :system-files nil :provided-systems nil)))
+            (progv (list (uiop:find-symbol* :*cache-directory* settings)
+                         (uiop:find-symbol* :*cache-enabled* settings))
+                (list cache t)
+              (let ((first-release (release first))
+                     (second-release (release second))
+                     (first-source (merge-pathnames "software/lib-1/" first))
+                     (second-source (merge-pathnames "software/lib-1/" second))
+                     (cached-source (merge-pathnames "releases/example.com/lib/lib/abc/lib-1/" cache)))
+                (uiop:symbol-call package hook first-release
+                                  (lambda ()
+                                    (with-open-file (out (ensure-directories-exist (merge-pathnames "lib.asd" first-source))
+                                                         :direction :output)
+                                      (write-line "(defsystem \"lib\")" out))
+                                    first-release))
+                (ok (uiop:directory-exists-p cached-source))
+                (ok (equal (truename first-source) (truename cached-source)))
+                (uiop:symbol-call package hook second-release
+                                  (lambda () (error "Unexpected second download")))
+                (ok (equal (truename first-source) (truename second-source)))))))))))
 
 (deftest test-staging-path
   (let ((path #P"/home/user/.cache/qlot/metadata/ql/quicklisp/alexandria-20250622/"))
@@ -1389,6 +1465,20 @@ warnings."
   (uiop:with-output-file (out (ensure-directories-exist path) :if-exists :supersede)
     (format out "~{~A~%~}" lines)))
 
+(deftest test-upstream-cache-key-after-lock
+  (with-tmp-directory (root)
+    (let ((source (make-source :ql "lib" :upstream))
+          (qlfile (merge-pathnames "qlfile" root))
+          (lock (merge-pathnames "qlfile.lock" root)))
+      (setf (qlot/source/git:source-git-remote-url source) "https://TOKEN@example.com/user/lib.git"
+            (source-git-ref source) "abc"
+            (source-version source) "ql-upstream-abc")
+      (write-test-lines qlfile "ql lib :upstream")
+      (qlot/utils/qlot:dump-qlfile-lock lock (list source))
+      (let ((restored (find "lib" (qlot/parser:read-qlfile-for-install qlfile :silent t)
+                            :key #'qlot/source/base:source-project-name :test #'equal)))
+        (ok (equal (cache-key source) (cache-key restored)))))))
+
 (defun cache-empty-quicklisp-dist (root)
   "Cache an empty \"quicklisp\" dist, which every qlfile includes, and return its source."
   (let ((source (make-source :dist "quicklisp" "http://example.invalid/quicklisp.txt"))
@@ -1638,3 +1728,662 @@ keeps an earlier definition from hiding a call ahead of its defun."
                               ("mylib" . ,version)
                               ("other" . "github-ccc3333"))
                             (locked-versions lock))))))))))))
+
+#+(and sbcl (not win32))
+(deftest test-initialize-removes-credential-folders
+  (with-tmp-directory (tmp)
+    (let ((root (merge-pathnames "cache/" tmp))
+          (outside (merge-pathnames "outside/" tmp))
+          (removed (list "releases/secret@host/dist/a"
+                         "releases/user:secret@host/dist/a"))
+          (kept (list "releases/host/repo@v1/a"
+                      "metadata/http/secret@host/a"
+                      "metadata/git/secret@host.txt")))
+      (dolist (base '("metadata/git/" "sources/git/"
+                      "metadata/ql-upstream/" "sources/ql-upstream/"))
+        (dolist (name '("secret@host/repo/a" "project/secret@host/repo/a"
+                        "project/secret@host:8443/repo/a"
+                        "host.example/secret@other.example/repo/a"))
+          (push (concatenate 'string base name) removed))
+        (dolist (name '("user@host:org/repo/a" "project/user@host:org/repo/a"
+                        "user@host:org]/repo/a"
+                        "project/ssh:/user@host/repo/a" "ssh:/user@host.example/repo/a"
+                        "host.example/repo@v1/a" "localhost/ref@v1/a"
+                        "project/host.example/ref@v1/a"))
+          (push (concatenate 'string base name) kept)))
+      (dolist (name (append removed kept))
+        (write-test-file root name "contents"))
+      (write-test-file outside "secret@host/keep" "outside")
+      (make-symlink outside (merge-pathnames "sources/git/linked-project" root))
+      (make-symlink outside (merge-pathnames "releases/secret@host/link" root))
+      (multiple-value-bind (enabled warnings) (initialize-aged-cache-at root)
+        (ok enabled)
+        (ok (= 1 (length warnings)))
+        (ok (some (lambda (message) (search "18" message)) warnings))
+        (ng (some (lambda (message) (search "secret" message)) warnings))
+        (ng (some (lambda (message) (search (namestring root) message)) warnings)))
+      (dolist (name removed)
+        (ng (test-file-content root name)))
+      (dolist (name kept)
+        (ok (equal "contents" (test-file-content root name))))
+      (ok (equal "outside" (test-file-content outside "secret@host/keep")))
+      (ok (qlot/cache:symlink-p (merge-pathnames "sources/git/linked-project" root)))
+      (ok (null (nth-value 1 (initialize-aged-cache-at root)))))))
+
+#+(and sbcl (not win32))
+(deftest test-initialize-credential-removal-failure
+  (with-tmp-directory (root)
+    (write-test-file root "releases/secret@host/a" "contents")
+    (let ((original (fdefinition 'qlot/cache:delete-directory-tree))
+          (locked nil))
+      (with-stubbed-function (qlot/local-init/cache-core::acquire-lock
+                              (lambda (stream mode)
+                                (declare (ignore stream))
+                                (setf locked (eq mode :exclusive))))
+        (with-stubbed-function (qlot/local-init/cache-core::release-lock
+                                (lambda (stream)
+                                  (declare (ignore stream))
+                                  (setf locked nil)))
+          (with-stubbed-function (qlot/cache:delete-directory-tree
+                                  (lambda (path)
+                                    (cond
+                                      ((search "secret@" (namestring path))
+                                       (ok locked)
+                                       (error 'file-error :pathname path))
+                                      (t (funcall original path)))))
+            (multiple-value-bind (enabled warnings) (initialize-aged-cache-at root)
+              (ok enabled)
+              (ok warnings)
+              (ng (some (lambda (message) (search "secret" message)) warnings))))))
+      (ok (equal "contents" (test-file-content root "releases/secret@host/a"))))))
+
+#+(and sbcl (not win32))
+(deftest test-install-after-credential-folder-removal
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (repository (ensure-directories-exist (merge-pathnames "repository/" root)))
+           (dist (merge-pathnames "project/.qlot/dists/mylib/" root)))
+      (write-test-lines (merge-pathnames "mylib.asd" repository) "(defsystem \"mylib\")")
+      (git-output repository "init" "--quiet")
+      (git-output repository "add" "mylib.asd")
+      (git-output repository "commit" "--quiet" "-m" "init")
+      (let ((line (format nil "git mylib file://~A :ref ~A"
+                          (uiop:native-namestring repository)
+                          (git-output repository "rev-parse" "HEAD"))))
+        (call-with-offline-downloads
+         nil
+         (lambda ()
+           (ok (search "mylib" (install-offline-project root "project" line quicklisp)))
+           (let* ((prefix (caar (qlot/cache::parse-releases-txt dist)))
+                  (link (merge-pathnames (format nil "software/~A/" prefix) dist))
+                  (target (truename link))
+                  (old (merge-pathnames "sources/git/mylib/secret@host/repo/" *cache-directory*)))
+             (ok (qlot/cache:symlink-p link))
+             (ensure-directories-exist (uiop:pathname-parent-directory-pathname old))
+             (rename-file target old)
+             (qlot/cache:delete-directory-tree link)
+             (qlot/cache:create-symlink old link)
+             (ok (test-file-content link "mylib.asd"))
+             (initialize-aged-cache-at *cache-directory*)
+             (ng (uiop:directory-exists-p old))
+             (ng (test-file-content link "mylib.asd"))
+             (ok (search "mylib" (install-offline-project root "project" line quicklisp)))
+             (ok (test-file-content link "mylib.asd")))))))))
+
+#+(and sbcl win32)
+(deftest test-initialize-credential-folders-without-lock
+  (with-tmp-directory (root)
+    (write-test-file root "releases/secret@host/a" "contents")
+    (multiple-value-bind (enabled warnings) (initialize-cache-at root)
+      (ok enabled)
+      (ok (= 1 (length warnings)))
+      (ok (some (lambda (message) (search "1" message)) warnings))
+      (ng (some (lambda (message) (search "secret" message)) warnings)))
+    (ok (equal "contents" (test-file-content root "releases/secret@host/a")))))
+
+#+(and sbcl (not win32))
+(deftest test-install-restores-previously-installed-dist-release
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (source (make-source :dist "example" "http://example.invalid/example.txt"))
+           (seed (merge-pathnames "seed-example/" root))
+           (qlfile (merge-pathnames "project/qlfile" root))
+           (home (merge-pathnames "project/.qlot/" root))
+           (software (merge-pathnames "dists/example/software/" home))
+           (old (merge-pathnames "releases/secret@host/example/" *cache-directory*))
+           (installed '("mylib" "other")))
+      (setf (source-version source) "2000-01-01")
+      (write-test-lines (merge-pathnames "distinfo.txt" seed)
+                        "name: example" "version: 2000-01-01"
+                        "distinfo-subscription-url: http://example.invalid/example.txt"
+                        "canonical-distinfo-url: http://example.invalid/example.txt"
+                        "release-index-url: http://example.invalid/releases.txt"
+                        "system-index-url: http://example.invalid/systems.txt")
+      (write-test-lines (merge-pathnames "releases.txt" seed)
+                        "#"
+                        "mylib http://example.invalid/mylib.tgz 1 md5 sha1 mylib mylib.asd"
+                        "other http://example.invalid/other.tgz 1 md5 sha1 other other.asd"
+                        "unused http://example.invalid/unused.tgz 1 md5 sha1 unused unused.asd")
+      (write-test-lines (merge-pathnames "systems.txt" seed)
+                        "#" "mylib mylib mylib" "other other other" "unused unused unused")
+      (save-to-cache source seed)
+      (dolist (name installed)
+        (let ((clean (qlot/cache:release-cache-path "example.invalid/example" name "md5")))
+          (write-test-file clean (format nil "~A/~A.asd" name name)
+                           (format nil "(defsystem ~S)" name))))
+      (write-test-lines qlfile "dist quicklisp http://example.invalid/quicklisp.txt"
+                        "dist example http://example.invalid/example.txt")
+      (qlot/utils/qlot:dump-qlfile-lock (merge-pathnames "project/qlfile.lock" root)
+                                        (list quicklisp source))
+      (call-with-offline-downloads
+       nil
+       (lambda ()
+         (flet ((install ()
+                  (qlot/install:install-qlfile qlfile :quicklisp-home home
+                                                      :install-deps nil :concurrency 1)))
+           (install)
+           (qlot/utils/ql:with-quicklisp-home home
+             (qlot/install:with-release-cache
+               (dolist (name installed)
+                 (uiop:symbol-call :ql-dist :ensure-installed
+                                   (uiop:symbol-call :ql-dist :find-system name)))))
+           (dolist (name installed)
+             (let ((link (merge-pathnames (format nil "~A/" name) software))
+                   (legacy (merge-pathnames (format nil "~A/md5/~A/" name name) old))
+                   (asd (format nil "~A.asd" name)))
+               (write-test-file legacy asd (format nil "(defsystem ~S)" name))
+               (qlot/cache:delete-directory-tree link)
+               (qlot/cache:create-symlink legacy link)
+               (ok (test-file-content link asd))))
+           (initialize-aged-cache-at *cache-directory*)
+           (ng (uiop:directory-exists-p old))
+           (dolist (name installed)
+             (ng (test-file-content software (format nil "~A/~A.asd" name name))))
+           (install)
+           (qlot/utils/ql:with-quicklisp-home home
+             (dolist (name installed)
+               (ok (test-file-content software (format nil "~A/~A.asd" name name)))
+               (ok (uiop:symbol-call :ql-dist :installedp
+                                     (uiop:symbol-call :ql-dist :find-system name))))
+             (ng (uiop:symbol-call :ql-dist :installedp
+                                   (uiop:symbol-call :ql-dist :find-system "unused"))))))))))
+
+#+(and sbcl (not win32))
+(deftest test-initialize-credential-folders-under-existing-shared-lock
+  (with-tmp-directory (root)
+    (let ((*cache-directory* root))
+      (write-test-file root "releases/secret@host/a" "contents")
+      (qlot/cache:with-cache-lock (:shared)
+        (multiple-value-bind (enabled warnings) (initialize-aged-cache-at root)
+          (ok enabled)
+          (ok warnings)
+          (ok (equal "contents" (test-file-content root "releases/secret@host/a")))))
+      (initialize-aged-cache-at root)
+      (ng (test-file-content root "releases/secret@host/a")))))
+
+#+(and sbcl (not win32))
+(deftest test-initialize-keeps-credential-folders-outside-cache
+  (with-tmp-directory (tmp)
+    (let ((root (ensure-directories-exist (merge-pathnames "cache/" tmp)))
+          (outside (merge-pathnames "outside/" tmp)))
+      (write-test-file outside "git/secret@host/a" "outside")
+      (write-test-file outside "keep.staging/a" "outside")
+      (make-symlink outside (merge-pathnames "metadata" root))
+      (ensure-directories-exist (merge-pathnames "sources/" root))
+      (make-symlink (merge-pathnames "git/" outside) (merge-pathnames "sources/git" root))
+      (ok (initialize-aged-cache-at root))
+      (ok (equal "outside" (test-file-content outside "git/secret@host/a")))
+      (ok (equal "outside" (test-file-content outside "keep.staging/a"))))))
+
+#+(and sbcl (not win32))
+(deftest test-initialize-credential-folders-under-existing-exclusive-lock
+  (with-tmp-directory (root)
+    (let ((*cache-directory* root))
+      (write-test-file root "releases/secret@host/a" "contents")
+      (qlot/cache:with-cache-lock (:exclusive)
+        (ok (initialize-aged-cache-at root))
+        (ng (test-file-content root "releases/secret@host/a"))))))
+
+#+(and sbcl (not win32))
+(deftest test-initialize-credential-folders-when-lock-is-a-no-op
+  (with-tmp-directory (root)
+    (write-test-file root "releases/secret@host/a" "contents")
+    (with-stubbed-function (qlot/local-init/cache-core::acquire-lock (constantly nil))
+      (with-stubbed-function (qlot/local-init/cache-core::release-lock (constantly nil))
+        (multiple-value-bind (enabled warnings) (initialize-aged-cache-at root)
+          (ok enabled)
+          (ok (= 1 (length warnings)))
+          (ok (some (lambda (message) (search "1" message)) warnings)))))
+    (ok (equal "contents" (test-file-content root "releases/secret@host/a")))))
+
+#+(and sbcl (not win32))
+(defun age-credential-test-tree (root)
+  (uiop:run-program (list "find" (namestring root) "-exec"
+                          "touch" "-h" "-t" "200001010000" "{}" "+")))
+
+#+(and sbcl (not win32))
+(deftest test-old-cache-folder-removal-in-place
+  (with-tmp-directory (root)
+    (let ((run-program (symbol-function 'uiop:run-program))
+          (commands '())
+          (path "releases/synthetic-credential@host/sub/a")
+          (link (merge-pathnames "releases/synthetic-credential@link" root))
+          (recent-link (merge-pathnames "releases/synthetic-credential@recent-link" root))
+          (target (merge-pathnames "outside/" root)))
+      (write-test-file root path "contents")
+      (write-test-file root "metadata/synthetic-credential.staging/a" "contents")
+      (ensure-directories-exist target)
+      (make-symlink target link)
+      (age-credential-test-tree root)
+      (write-test-file target "recent" "outside")
+      (make-symlink target recent-link)
+      (with-stubbed-function (uiop:run-program
+                              (lambda (command &rest args)
+                                (push command commands)
+                                (apply run-program command args)))
+        (ng (qlot/cache::credential-folder-recent-p (uiop:ensure-directory-pathname link)))
+        (ok (qlot/cache::credential-folder-recent-p (uiop:ensure-directory-pathname recent-link)))
+        (ok (qlot/cache::remove-credential-folder (uiop:ensure-directory-pathname link)))
+        (ok (initialize-cache-at root)))
+      (ng (qlot/cache:symlink-p link))
+      (ok (equal "outside" (test-file-content target "recent")))
+      (ng (test-file-content root path))
+      (ng (test-file-content root "metadata/synthetic-credential.staging/a"))
+      (dolist (command commands)
+        (ng (search "synthetic-credential" (format nil "~A" command)))))))
+
+#+(and sbcl (not win32))
+(deftest test-initialize-defers-recent-credential-folders
+  (with-tmp-directory (root)
+    (dolist (name '("folder" "file" "directory" "link" "old"))
+      (write-test-file root (format nil "releases/secret@~A/sub/a" name) "contents"))
+    (make-symlink (merge-pathnames "missing/" root)
+                  (merge-pathnames "releases/secret@link/sub/dangling" root))
+    (age-credential-test-tree root)
+    (uiop:run-program (list "touch" "-h"
+                            (namestring (merge-pathnames "releases/secret@link/sub/dangling" root))))
+    (dolist (path '("releases/secret@folder/"
+                    "releases/secret@file/sub/a"
+                    "releases/secret@directory/sub/"))
+      (uiop:run-program (list "touch" (namestring (merge-pathnames path root)))))
+    (multiple-value-bind (enabled warnings) (initialize-cache-at root)
+      (ok enabled)
+      (ok (= 2 (length warnings)))
+      (ng (some (lambda (message) (search "secret@" message)) warnings)))
+    (ng (test-file-content root "releases/secret@old/sub/a"))
+    (dolist (name '("folder" "file" "directory" "link"))
+      (ok (test-file-content root (format nil "releases/secret@~A/sub/a" name))))
+    (age-credential-test-tree root)
+    (initialize-cache-at root)
+    (ng (uiop:subdirectories (merge-pathnames "releases/" root)))
+    (ok (null (nth-value 1 (initialize-cache-at root))))))
+
+#+(and sbcl (not win32))
+(defun initialize-aged-cache-at (root)
+  (age-credential-test-tree root)
+  (initialize-cache-at root))
+
+#+(and sbcl (not win32))
+(deftest test-await-install-shutdown-with-bt2-threads
+  (let* ((qlot/utils/cli:*install-workers-alive-predicate* nil)
+         (release (bt2:make-semaphore))
+         (worker (bt2:make-thread (lambda () (bt2:wait-on-semaphore release)))))
+    (unwind-protect
+         (progn
+           (qlot/progress::await-install-shutdown (list (bt2:current-thread) worker))
+           (ok (funcall qlot/utils/cli:*install-workers-alive-predicate*)))
+      (bt2:signal-semaphore release)
+      (bt2:join-thread worker))
+    (ng (funcall qlot/utils/cli:*install-workers-alive-predicate*))))
+
+#+(and sbcl (not win32))
+(defparameter *install-subprocess-source-registry*
+  `(:source-registry
+    ,@(remove-duplicates
+       (loop for name in (asdf:registered-systems)
+             for system = (asdf:registered-system (asdf:primary-system-name name))
+             for directory = (and system (asdf:system-source-directory system))
+             when (and directory (uiop:directory-exists-p directory))
+               collect (list :directory (namestring directory)))
+       :test #'equal)
+    :ignore-inherited-configuration))
+
+#+(and sbcl (not win32))
+(defun run-install-subprocess (root directory forms timeout)
+  (let ((script (merge-pathnames "install.lisp" root))
+        (stdout (merge-pathnames "install.out" root))
+        (stderr (merge-pathnames "install.err" root)))
+    (with-open-file (out script :direction :output :if-exists :supersede)
+      (format out "(require :asdf)~%")
+      (format out "(asdf:initialize-source-registry '~S)~%"
+              *install-subprocess-source-registry*)
+      (format out "(asdf:load-system :qlot/cli)~%(asdf:load-system :qlot/progress)~%")
+      (dolist (form forms)
+        (let ((*package* (find-package :qlot-tests/cache)))
+          (write form :stream out :readably t)
+          (terpri out))))
+    (let ((process (uiop:launch-program
+                    (if (find-package "ROSWELL")
+                        (list "ros" "run" "--" "--noinform" "--non-interactive" "--load" (namestring script))
+                        (list (namestring sb-ext:*runtime-pathname*) "--noinform" "--script" (namestring script)))
+                    :directory directory :output stdout :error-output stderr)))
+      (unwind-protect
+           (let ((status (handler-case (sb-ext:with-timeout timeout (uiop:wait-process process))
+                           (sb-ext:timeout () :timeout))))
+             (values status (uiop:read-file-string stdout) (uiop:read-file-string stderr)))
+        (when (uiop:process-alive-p process)
+          (uiop:terminate-process process :urgent t)
+          (uiop:wait-process process))))))
+
+#+(and sbcl (not win32))
+(deftest test-cli-exits-with-uninterruptible-install-worker
+  (with-tmp-directory (root)
+    (let ((cleanup (merge-pathnames "cleanup" root))
+          (failure (merge-pathnames "failure" root))
+          (queued-after-failure (merge-pathnames "queued-after-failure" root)))
+      (multiple-value-bind (status stdout stderr)
+          (run-install-subprocess
+           root root
+           `((setf (symbol-function 'qlot/cli::%qlot-command)
+                   (lambda (&rest args)
+                     (declare (ignore args))
+                     (let ((started (sb-thread:make-semaphore)))
+                       (unwind-protect
+                            (qlot/progress:run-in-parallel
+                             (lambda (job)
+                               (ecase job
+                                 (:held (sb-sys:without-interrupts
+                                          (sb-thread:signal-semaphore started)
+                                          (sleep 120)))
+                                 (:fail (sb-thread:wait-on-semaphore started)
+                                        (with-open-file (out ,failure :direction :output)
+                                          (write-line "failed" out))
+                                        (error "Install failed"))
+                                 (:queued (when (probe-file ,failure)
+                                            (with-open-file (out ,queued-after-failure
+                                                                 :direction :output
+                                                                 :if-exists :append
+                                                                 :if-does-not-exist :create)
+                                              (write-line "started" out))))))
+                             '(:held :queued :fail :queued) :concurrency 2)
+                         (with-open-file (out ,cleanup :direction :output)
+                           (write-line "cleaned" out))))))
+             (qlot/cli:qlot-command "install"))
+           15)
+        (ok (equal status 255) (format nil "~A~%~A" stdout stderr))
+        (ok (probe-file cleanup))
+        (ok (probe-file failure))
+        (ok (not (probe-file queued-after-failure)))))))
+
+#+(and sbcl (not win32))
+(defun serve-install-request (listener response)
+  (usocket:with-connected-socket (socket (usocket:socket-accept listener :element-type '(unsigned-byte 8)))
+    (let ((stream (usocket:socket-stream socket)))
+      (loop with end = '(13 10 13 10)
+            for byte = (read-byte stream nil nil)
+            until (null byte)
+            do (setf end (cond ((eql byte (first end)) (rest end))
+                               ((eql byte 13) '(10 13 10))
+                               (t '(13 10 13 10))))
+            until (null end))
+      (funcall response stream))))
+
+#+(and sbcl (not win32))
+(defun send-install-response (stream archive)
+  (let* ((size (if archive (with-open-file (in archive :element-type '(unsigned-byte 8))
+                             (file-length in)) 0))
+         (header (with-output-to-string (out)
+                   (dolist (line (list (if archive "HTTP/1.1 200 OK" "HTTP/1.1 404 Not Found")
+                                       (format nil "Content-Length: ~D" size) "Connection: close" ""))
+                     (format out "~A~C~C" line #\Return #\Newline)))))
+    (write-sequence (map '(vector (unsigned-byte 8)) #'char-code header) stream)
+    (when archive
+      (with-open-file (in archive :element-type '(unsigned-byte 8))
+        (uiop:copy-stream-to-stream in stream :element-type '(unsigned-byte 8))))
+    (finish-output stream)))
+
+#+(and sbcl (not win32))
+(defun invoke-install-cli (root project cache &optional setup-forms)
+  (multiple-value-bind (status stdout stderr)
+      (run-install-subprocess
+       root project
+       `((asdf:load-system :qlot/install)
+         (setf (uiop:getenv "TMPDIR") ,(namestring (merge-pathnames "tmp/" root))
+               (uiop:getenv "no_proxy") "127.0.0.1")
+         (uiop:setup-temporary-directory)
+         ,@setup-forms
+         (qlot/cli:qlot-command "install" "--no-deps" "--jobs" "2" "--cache" ,(namestring cache)))
+       30)
+    (values status (format nil "~A~%~A" stdout stderr))))
+
+#+(and sbcl (not win32))
+(defun make-retry-archives (root)
+  (loop for name in '("held" "failed")
+        for archive = (merge-pathnames (format nil "~A.tgz" name) root)
+        do (write-test-lines (merge-pathnames (format nil "archive/~A/~A.asd" name name) root)
+                             (format nil "(defsystem ~S)" name))
+           (write-test-lines (merge-pathnames (format nil "archive/~A/payload.txt" name) root) "complete")
+           (uiop:run-program (list "tar" "czf" (namestring archive) "-C"
+                                   (namestring (merge-pathnames "archive/" root)) name))
+        collect archive))
+
+#+(and sbcl (not win32))
+(deftest test-cli-failed-local-download-retry
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (project (merge-pathnames "project/" root))
+           (tmp (merge-pathnames "tmp/" root))
+           (listeners (loop repeat 2 collect (usocket:socket-listen "127.0.0.1" 0 :reuse-address t)))
+           (started (sb-thread:make-semaphore))
+           (release (sb-thread:make-semaphore))
+           (threads nil)
+           (archives (make-retry-archives root)))
+      (ensure-directories-exist tmp)
+      (apply #'write-test-lines (merge-pathnames "qlfile" project)
+             "dist quicklisp http://example.invalid/quicklisp.txt"
+             (loop for name in '("held" "failed") for listener in listeners
+                   collect (format nil "http ~A http://127.0.0.1:~D/~A.tgz" name
+                                   (usocket:get-local-port listener) name)))
+      (qlot/utils/qlot:dump-qlfile-lock (merge-pathnames "qlfile.lock" project) (list quicklisp))
+      (unwind-protect
+           (progn
+             (push (bt2:make-thread (lambda ()
+                                     (serve-install-request (first listeners)
+                                      (lambda (stream)
+                                        (declare (ignore stream))
+                                        (sb-thread:signal-semaphore started)
+                                        (sb-thread:wait-on-semaphore release))))) threads)
+             (push (bt2:make-thread (lambda ()
+                                     (serve-install-request (second listeners)
+                                      (lambda (stream)
+                                        (sb-thread:wait-on-semaphore started)
+                                        (send-install-response stream nil))))) threads)
+             (multiple-value-bind (status output) (invoke-install-cli root project *cache-directory*)
+               (ok (equal 255 status) output))
+             (ok (null (uiop:subdirectories tmp)))
+             (sb-thread:signal-semaphore release)
+             (dolist (thread threads)
+               (sb-ext:with-timeout 5 (bt2:join-thread thread)))
+             (setf threads nil)
+             (loop for listener in listeners for archive in archives
+                   do (let ((listener listener) (archive archive))
+                        (push (bt2:make-thread (lambda ()
+                                                (serve-install-request listener
+                                                  (lambda (stream) (send-install-response stream archive))))) threads)))
+             (multiple-value-bind (status output) (invoke-install-cli root project *cache-directory*)
+               (ok (eql 0 status) output))
+             (dolist (name '("held" "failed"))
+               (let ((software (merge-pathnames (format nil ".qlot/dists/~A/software/" name) project)))
+                 (ok (some (lambda (dir)
+                             (probe-file (merge-pathnames (format nil "~A.asd" name) dir)))
+                           (uiop:subdirectories software))))))
+        (sb-thread:signal-semaphore release)
+        (dolist (listener listeners) (usocket:socket-close listener))
+        (dolist (thread threads)
+          (when (bt2:thread-alive-p thread) (bt2:destroy-thread thread)))))))
+
+#+(and sbcl (not win32))
+(deftest test-aborted-release-cache-save-is-a-miss
+  (with-tmp-directory (root)
+    (let* ((cache (merge-pathnames "cache/" root))
+           (software (merge-pathnames "software/" root))
+           (asd (merge-pathnames "lib-1/lib.asd" software)))
+      (write-test-lines asd "(defsystem \"lib\")")
+      (multiple-value-bind (status stdout stderr)
+          (run-install-subprocess
+           root root
+           `((asdf:load-system :qlot/local-init/cache-core)
+             (setf (symbol-function 'qlot/local-init/cache-core::stage-directory)
+                   (lambda (from to)
+                     (declare (ignore from))
+                     (with-open-file (out (ensure-directories-exist (merge-pathnames "partial" to))
+                                          :direction :output)
+                       (write-line "partial" out))
+                     (sb-ext:exit :abort t :code 255)))
+             (qlot/local-init/cache-core::save-release-to-cache ,cache t "local/dist" "lib" "md5" ,software "lib-1"))
+           15)
+        (ok (equal status 255) (format nil "~A~%~A" stdout stderr)))
+      (ok (probe-file
+           (merge-pathnames "lib-1/partial"
+                            (staging-path
+                             (qlot/local-init/cache-core::release-cache-path cache "local/dist" "lib" "md5")))))
+      (ng (qlot/local-init/cache-core::release-cache-exists-p cache t "local/dist" "lib" "md5"))
+      (qlot/local-init/cache-core::save-release-to-cache cache t "local/dist" "lib" "md5" software "lib-1")
+      (ok (qlot/local-init/cache-core::release-cache-exists-p cache t "local/dist" "lib" "md5"))
+      (ok (probe-file asd)))))
+
+#+(and sbcl (not win32))
+(deftest test-cli-repairs-partly-unpacked-release
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (project (merge-pathnames "project/" root))
+           (tmp (merge-pathnames "tmp/" root))
+           (archives (make-retry-archives root)))
+      (ensure-directories-exist tmp)
+      (write-test-lines (merge-pathnames "qlfile" project)
+                        "dist quicklisp http://example.invalid/quicklisp.txt"
+                        "http held http://127.0.0.1/held.tgz"
+                        "http failed http://127.0.0.1/failed.tgz")
+      (qlot/utils/qlot:dump-qlfile-lock (merge-pathnames "qlfile.lock" project) (list quicklisp))
+      (multiple-value-bind (status output)
+          (invoke-install-cli
+           root project *cache-directory*
+           `((let ((started (sb-thread:make-semaphore))
+                   (install-releases (symbol-function 'qlot/install::install-all-releases)))
+               (setf (symbol-function 'qlot/http:fetch)
+                     (lambda (url target &rest args)
+                       (declare (ignore args))
+                       (cond ((search "/held.tgz" url) (uiop:copy-file ,(first archives) target))
+                             ((search "/failed.tgz" url)
+                              (sb-thread:wait-on-semaphore started)
+                              (error "Download failed"))
+                             (t (error "Unexpected download ~A" url)))))
+               (setf (symbol-function 'qlot/install::install-all-releases)
+                     (lambda (source)
+                       (cond
+                         ((string= "held" (qlot/source/base:source-project-name source))
+                          (let* ((dist (uiop:symbol-call :ql-dist :find-dist "held"))
+                                 (release (first (uiop:symbol-call :ql-dist :provided-releases dist)))
+                                 (base (uiop:symbol-call :ql-dist :base-directory release)))
+                            (with-open-file (out (ensure-directories-exist (merge-pathnames "held.asd" base))
+                                                 :direction :output)
+                              (write-line "(defsystem \"held\")" out))
+                            (let ((worker-tmp (qlot/utils/tmp:tmp-directory)))
+                              (unwind-protect
+                                   (progn
+                                     (with-open-file (out (merge-pathnames "partial" worker-tmp) :direction :output)
+                                       (write-line "partial" out))
+                                     (sb-sys:without-interrupts
+                                       (sb-thread:signal-semaphore started)
+                                       (sleep 120)))
+                                (qlot/utils/tmp:delete-tmp-directory worker-tmp)))))
+                         (t (funcall install-releases source))))))))
+        (ok (equal 255 status) output))
+      (ok (null (uiop:subdirectories tmp)))
+      (let ((software (merge-pathnames ".qlot/dists/held/software/" project)))
+        (ok (some (lambda (dir) (probe-file (merge-pathnames "held.asd" dir)))
+                  (uiop:subdirectories software)))
+        (ng (some (lambda (dir) (probe-file (merge-pathnames "payload.txt" dir)))
+                  (uiop:subdirectories software))))
+      (multiple-value-bind (status output)
+          (invoke-install-cli
+           root project *cache-directory*
+           `((setf (symbol-function 'qlot/http:fetch)
+                   (lambda (url target &rest args)
+                     (declare (ignore args))
+                     (uiop:copy-file
+                      (cond ((search "/held.tgz" url) ,(first archives))
+                            ((search "/failed.tgz" url) ,(second archives))
+                            (t (error "Unexpected download ~A" url)))
+                      target)))))
+        (ok (eql 0 status) output))
+      (dolist (name '("held" "failed"))
+        (let ((software (merge-pathnames (format nil ".qlot/dists/~A/software/" name) project)))
+          (ok (some (lambda (dir) (probe-file (merge-pathnames "payload.txt" dir)))
+                    (uiop:subdirectories software))))))))
+
+#+(and sbcl (not win32))
+(deftest test-leftover-staging-must-be-removed-before-saving
+  (with-git-dist (source dist-path)
+    (let ((staging (staging-path (cache-sources-path source)))
+           (delete-tree (symbol-function 'qlot/cache:delete-directory-tree)))
+      (write-test-lines (merge-pathnames "stale/partial" staging) "partial")
+      (with-stubbed-function (qlot/cache:delete-directory-tree
+                              (lambda (path)
+                                (if (equal path staging)
+                                    (error 'file-error :pathname path)
+                                    (funcall delete-tree path))))
+        (ok (save-and-collect-warnings source dist-path))
+        (ng (cache-exists-p source))
+        (ok (project-has-library-p dist-path))))))
+
+#+(and sbcl (not win32))
+(deftest test-cli-preserves-release-after-failed-download
+  (with-tmp-directory (root)
+    (let* ((*cache-directory* (merge-pathnames "cache/" root))
+           (*cache-enabled* t)
+           (quicklisp (cache-empty-quicklisp-dist root))
+           (project (merge-pathnames "project/" root))
+           (qlfile (merge-pathnames "qlfile" project))
+           (archive (first (make-retry-archives root)))
+           (dist-line "dist quicklisp http://example.invalid/quicklisp.txt")
+           (old-line "http held http://127.0.0.1/held.tgz")
+           (software (merge-pathnames ".qlot/dists/held/software/" project)))
+      (ensure-directories-exist (merge-pathnames "tmp/" root))
+      (write-test-lines qlfile dist-line)
+      (qlot/utils/qlot:dump-qlfile-lock (merge-pathnames "qlfile.lock" project) (list quicklisp))
+      (labels ((install (archive)
+                 (invoke-install-cli
+                  root project *cache-directory*
+                  `((setf (uiop:getenv "QLOT_NO_CACHE") "1")
+                    (setf (symbol-function 'qlot/http:fetch)
+                          (lambda (url target &rest args)
+                            (declare (ignore args))
+                            (cond ((and ,archive (search "/held.tgz" url))
+                                   (uiop:copy-file ,archive target))
+                                  (t (error "Download unavailable: ~A" url))))))))
+               (present-p ()
+                 (some (lambda (dir) (probe-file (merge-pathnames "payload.txt" dir)))
+                       (uiop:subdirectories software))))
+        (multiple-value-bind (status output) (invoke-install-cli root project *cache-directory*)
+          (ok (eql 0 status) output))
+        (write-test-lines qlfile dist-line old-line)
+        (multiple-value-bind (status output) (install archive)
+          (ok (eql 0 status) output))
+        (ok (present-p))
+        (write-test-lines qlfile dist-line "http held http://127.0.0.1/unavailable.tgz")
+        (multiple-value-bind (status output) (install nil)
+          (ok (eql 255 status) output))
+        (ok (present-p))
+        (write-test-lines qlfile dist-line old-line)
+        (multiple-value-bind (status output) (install nil)
+          (ok (eql 0 status) output))
+        (ok (present-p))))))

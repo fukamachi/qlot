@@ -35,6 +35,9 @@
   (:import-from #:qlot/progress
                 #:run-in-parallel
                 #:progress)
+  #+(and sbcl (not win32))
+  (:import-from #:qlot/utils/cli
+                #:*install-workers-alive-predicate*)
   (:import-from #:qlot/utils
                 #:with-package-functions
                 #:https-of)
@@ -499,12 +502,13 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
       (install-all-releases source)
       new-dist)))
 
-(defun update-source (source tmp-dir)
+(defun update-source (source tmp-dir mark-installing)
   (with-package-functions #:ql-dist (find-dist update-in-place available-update version uninstall installed-releases)
     (let ((dist (find-dist (source-dist-name source))))
       (let ((new-dist (available-update dist)))
         (cond
           (new-dist
+           (funcall mark-installing)
            (map nil #'uninstall (installed-releases dist))
            (distify source tmp-dir)
            (setf dist (find-dist (source-dist-name source))
@@ -575,6 +579,48 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
   (ignore-errors
     (delete-directory-tree dist-path)))
 
+(defun restore-broken-dist-releases (dist)
+  (with-package-functions #:ql-dist (base-directory find-release-in-dist install)
+    (with-release-cache
+      (dolist (marker (uiop:directory-files
+                       (merge-pathnames "installed/releases/" (base-directory dist))
+                       #P"*.txt"))
+        (let ((release (find-release-in-dist (pathname-name marker) dist)))
+          (when release
+            (let ((directory (base-directory release)))
+              (unless (uiop:directory-exists-p directory)
+                (delete-directory-tree directory)
+                (install release)
+                (install-release-roswell-scripts release)))))))))
+
+#+(and sbcl (not win32))
+(defun recover-interrupted-dists (qlhome)
+  (dolist (marker (uiop:directory-files (merge-pathnames "dists/" qlhome) "*.installing"))
+    (delete-directory-tree
+     (merge-pathnames (make-pathname :directory (list :relative "dists" (pathname-name marker)))
+                      qlhome))
+    (delete-file marker)))
+
+#+(and sbcl (not win32))
+(defun install-marker (source qlhome)
+  (make-pathname :name (source-dist-name source) :type "installing"
+                 :defaults (merge-pathnames "dists/" qlhome)))
+
+(defun install-worker-with-marker (worker qlhome record-marker)
+  #-(and sbcl (not win32))
+  (declare (ignore qlhome record-marker))
+  (lambda (source)
+    (let ((marker #+(and sbcl (not win32))
+                  (when record-marker (install-marker source qlhome))
+                  #-(and sbcl (not win32)) nil)
+          (marked nil))
+      (flet ((mark-installing ()
+               (when (and marker (not marked))
+                 (with-open-file (out marker :direction :output :if-exists :supersede))
+                 (setf marked t))))
+        (multiple-value-prog1 (funcall worker source #'mark-installing)
+          (when marked (delete-file marker)))))))
+
 (defun apply-qlfile-to-qlhome (qlfile qlhome &key ignore-lock projects concurrency)
   (check-type concurrency (or null (integer 0)))
   (let ((sources (read-qlfile-for-install qlfile
@@ -585,6 +631,8 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                      :test #'string=)))
         (when missing
           (error 'missing-projects :projects missing))))
+    #+(and sbcl (not win32))
+    (recover-interrupted-dists qlhome)
     (let ((tmp-dir (tmp-directory)))
       (ensure-directories-exist tmp-dir)
       ;; A source which is new or changed against the lock has no version yet.
@@ -614,6 +662,8 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                             ;; it is to change, as an update can't start from a
                                             ;; broken one.
                                             (whole (typep source 'source-dist)))
+                                       (when (and whole unchanged)
+                                         (restore-broken-dist-releases dist))
                                        (when (and dist (or unchanged (not whole)))
                                          (cond
                                            ((validate-dist-installation dist-path
@@ -623,7 +673,12 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                             (invalidate-broken-dist dist-path)
                                             nil)))))
                                    sources-non-local))))
-                  (bt2:*default-special-bindings* (append `((*enable-color* . ,*enable-color*)
+                  (record-install-marker
+                    #+(and sbcl (not win32)) (boundp '*install-workers-alive-predicate*)
+                    #-(and sbcl (not win32)) nil)
+                  (bt2:*default-special-bindings* (append (when record-install-marker
+                                                          `((uiop:*temporary-directory* . ,tmp-dir)))
+                                                        `((*enable-color* . ,*enable-color*)
                                                             (*terminal* . ,*terminal*)
                                                             (*debug* . ,*debug*)
                                                             (*enable-whisper* . nil)
@@ -636,7 +691,8 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                   (current-count 0)
                   (max-count (length sources-to-install)))
              (run-in-parallel
-             (lambda (source)
+             (install-worker-with-marker
+              (lambda (source mark-installing)
                 (with-quicklisp-home qlhome
                   (with-package-functions #:ql-dist (find-dist version)
                     (block install-source-block
@@ -654,13 +710,13 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                    (cond
                                      ((not *cache-enabled*) :disabled)
                                      ((progn
-                                        (save-to-cache source dist-path)
+                                        (save-to-cache source dist-path mark-installing)
                                         (cache-exists-p source))
                                       :miss)
                                      (t :skip))))
                           (when (and cache-restore-allowed
                                      (cache-exists-p source)
-                                     (restore-from-cache source dist-path))
+                                     (restore-from-cache source dist-path mark-installing))
                             (register-dist-with-quicklisp source qlhome)
                             ;; Install releases (needed when sources-cache is empty due to release-level caching)
                             (install-all-releases source)
@@ -672,6 +728,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                        (source-dist-name source))
                              (with-qlot-server (source :destination tmp-dir :silent t)
                                (bt2:with-lock-held (install-lock)
+                                 (funcall mark-installing)
                                  (install-source source)))
                              (report (cache-status) :new))
                             ((and (not ignore-lock)
@@ -685,6 +742,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                              (with-package-functions #:ql-dist (uninstall version)
                                (let* ((current-dist (find-dist (source-dist-name source)))
                                       (current-version (version current-dist)))
+                                 (funcall mark-installing)
                                  (uninstall current-dist)
                                  (with-qlot-server (source :destination tmp-dir :silent t)
                                    (bt2:with-lock-held (install-lock)
@@ -703,8 +761,9 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                                                        :distinfo-only t
                                                        :silent t)
                                (bt2:with-lock-held (install-lock)
-                                 (update-source source tmp-dir)))
+                                 (update-source source tmp-dir mark-installing)))
                              (report (cache-status) :update)))))))))
+              qlhome record-install-marker)
               sources-to-install
               :concurrency (or concurrency 4)
               :job-header-fn

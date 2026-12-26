@@ -104,27 +104,7 @@ with the same key."
       url))
 
 (defun scrub-url-credentials (url)
-  (if (stringp url)
-      (let ((scheme-end (search "://" url)))
-        (if scheme-end
-            (let* ((authority-start (+ scheme-end 3))
-                   (authority-end (or (position #\/ url :start authority-start)
-                                      (length url)))
-                   ;; Strip up to the LAST @ within the authority so a
-                   ;; literal @ in the userinfo (e.g. a token or password
-                   ;; containing @) is fully removed rather than leaking a
-                   ;; residue past the first @.
-                   (userinfo-end (position #\@ url
-                                           :start authority-start
-                                           :end authority-end
-                                           :from-end t)))
-              (if userinfo-end
-                  (concatenate 'string
-                               (subseq url 0 authority-start)
-                               (subseq url (1+ userinfo-end)))
-                  url))
-            url))
-      url))
+  (qlot/local-init/cache-core::scrub-url-credentials url))
 
 (defun ensure-list (object)
   (if (listp object)
