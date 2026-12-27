@@ -25,7 +25,7 @@
 (defun cache-directory () (under "cache/"))
 (defun local-archive () (under "project/.qlot/dists/quicklisp/archives/demo-1.tgz"))
 (defun unpacked-p () (uiop:directory-exists-p (under "project/.qlot/dists/quicklisp/software/demo-1/")))
-(defun cached-p () (uiop:subdirectories (under "cache/releases/")))
+(defun cached-p () (uiop:subdirectories (under "cache/releases-v2/")))
 
 (defun write-text (path control &rest args)
   (ensure-directories-exist (under path))

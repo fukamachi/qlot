@@ -58,7 +58,8 @@
           (subseq (source-version source)
                   (length (source-version-prefix source)))))
   (setf (source-distinfo-url source)
-        (https-of (source-distinfo-url source))))
+        (https-of (getf (source-defrost-args source) :distinfo
+                        (source-distinfo-url source)))))
 
 (defmethod print-object ((source source-dist-project) stream)
   (print-unreadable-object (source stream :type t :identity t)

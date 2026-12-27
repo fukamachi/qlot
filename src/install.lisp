@@ -104,7 +104,7 @@
 ;;;
 ;;; NOTE ON DOWNGRADE RISK:
 ;;; Release-level caching creates symlinks in .qlot/dists/*/software/ pointing
-;;; to ~/.cache/qlot/releases/. Older Qlot versions do not have the :around
+;;; to the shared release cache. Older Qlot versions do not have the :around
 ;;; methods on uninstall that replace symlinks before deletion. If a user
 ;;; downgrades Qlot after using this version, the old delete-directory-tree
 ;;; (which calls truename, resolving symlinks) could follow symlinks into the

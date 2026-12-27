@@ -406,7 +406,7 @@ Nested in the same thread, it only evaluates BODY, under the lock the outer one 
 
 (defun releases-directory (cache-directory)
   "Return the directory where release caches are stored."
-  (merge-pathnames "releases/" cache-directory))
+  (merge-pathnames "releases-v2/" cache-directory))
 
 (defun url-userinfo-end (url)
   (let ((scheme-end (search "://" url)))

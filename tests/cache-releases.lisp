@@ -53,11 +53,11 @@
     (let ((*cache-directory* (uiop:ensure-directory-pathname cache-dir)))
       (testing "Path generation"
         (let ((path (release-cache-path "dist.quicklisp.org/quicklisp" "alexandria" "abc123")))
-          (ok (uiop:string-suffix-p (namestring path) "releases/dist.quicklisp.org/quicklisp/alexandria/abc123/"))))
+          (ok (uiop:string-suffix-p (namestring path) "releases-v2/dist.quicklisp.org/quicklisp/alexandria/abc123/"))))
       (testing "Distified Quicklisp release path"
         (let* ((dist-url (canonicalize-dist-url "qlot://localhost/quicklisp.txt"))
                (path (release-cache-path dist-url "alexandria" "abc123")))
-          (ok (equal (merge-pathnames #P"releases/localhost/quicklisp/alexandria/abc123/"
+          (ok (equal (merge-pathnames #P"releases-v2/localhost/quicklisp/alexandria/abc123/"
                                       *cache-directory*)
                      path)))))))
 
@@ -102,7 +102,7 @@
   (with-tmp-directory (cache-dir)
     (let ((*cache-directory* (uiop:ensure-directory-pathname cache-dir)))
       (testing "Returns correct releases directory"
-        (ok (uiop:string-suffix-p (namestring (releases-directory)) "releases/"))))))
+        (ok (uiop:string-suffix-p (namestring (releases-directory)) "releases-v2/"))))))
 
 #+(and sbcl (not win32))
 (eval-when (:compile-toplevel :load-toplevel :execute)
