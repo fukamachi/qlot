@@ -1,6 +1,7 @@
 (defpackage #:qlot/fetch
   (:use #:cl)
   (:import-from #:qlot/http)
+  (:import-from #:dexador)
   (:import-from #:qlot/utils/cli
                 #:command-line-arguments))
 (in-package #:qlot/fetch)
@@ -9,11 +10,21 @@
   (with-open-file (in file :element-type '(unsigned-byte 8))
     (file-length in)))
 
+(defun format-fetch-url (url)
+  (let* ((separator (search "://" url))
+         (start (and separator (+ separator 3)))
+         (end (and start (position-if (lambda (char) (find char "/?#"))
+                                      url :start start)))
+         (at (and start (position #\@ url :start start :end end :from-end t))))
+    (if at
+        (concatenate 'string (subseq url 0 start) "***" (subseq url at))
+        url)))
+
 (defun fetch-file (url file &rest args &key quietly &allow-other-keys)
   (declare (ignore args))
   (ensure-directories-exist file)
   (unless quietly
-    (format t "~&; Fetching '~A'.~%" url))
+    (format t "~&; Fetching '~A'.~%" (format-fetch-url url)))
   (let ((now (get-internal-real-time)))
     (multiple-value-bind (body-stream status headers)
         (qlot/http:get url :want-stream t :force-binary t)
@@ -71,6 +82,16 @@
         (format *error-output* "~&Error: Invalid number of arguments.~%"))
       (destructuring-bind (url file &rest option-args)
           args
-        (apply #'fetch-file url file
-               (parse-options option-args)))))
+        (when (equal url "-")
+          (setf url (read-line *standard-input*)))
+        (handler-case
+            (apply #'fetch-file url file (parse-options option-args))
+          (serious-condition (condition)
+            (format *error-output* "~&Failed to download '~A' (~A).~%"
+                    (format-fetch-url url)
+                    (typecase condition
+                      (dex:http-request-failed
+                       (format nil "HTTP status ~D" (dex:response-status condition)))
+                      (otherwise (type-of condition))))
+            (uiop:quit 1))))))
   (uiop:quit))

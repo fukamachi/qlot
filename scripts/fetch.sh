@@ -2,6 +2,11 @@
 
 set -eu
 
+if [ "${1:-}" = "--supports-url-input" ]; then
+  printf 'url-input\n'
+  exit 0
+fi
+
 QLOT_SOURCE_DIR=$(dirname -- "${0%/*}")
 
 ansi() {
