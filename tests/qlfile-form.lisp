@@ -803,16 +803,15 @@ Return the new bytes of it and whether the command failed."
                  (sectioned "(:overrides" "  (\"a\")) ; keep" "#| end |#"))
   (check-removed (sectioned "(:overrides (\"a\")) ; about a" "(:dists (:quicklisp))")
                  '("a")
-                 (sectioned "(:overrides)" "(:dists (:quicklisp))"))
+                 (sectioned " ; about a" "(:dists (:quicklisp))"))
   (check-removed (sectioned "(:overrides (\"a\") ; about a" ")")
                  '("a")
-                 (sectioned "(:overrides" ")"))
-  ;; Entries sharing a line keep the comment while one of them stays
+                 (sectioned "(:overrides ; about a" ")"))
   (let ((shared (sectioned "(:overrides" "  (\"a\") (\"b\") (\"c\") ; all" ")")))
     (check-removed shared '("a") (sectioned "(:overrides" "  (\"b\") (\"c\") ; all" ")"))
     (check-removed shared '("b") (sectioned "(:overrides" "  (\"a\") (\"c\") ; all" ")"))
     (check-removed shared '("c") (sectioned "(:overrides" "  (\"a\") (\"b\") ; all" ")"))
-    (check-removed shared '("c" "a" "b") (sectioned "(:overrides" ")")))
+    (check-removed shared '("c" "a" "b") (sectioned "(:overrides" "   ; all" ")")))
   (check-removed (sectioned "(:overrides (\"a\") (\"b\")) (:dists (:quicklisp)) ; end")
                  '("b")
                  (sectioned "(:overrides (\"a\")) (:dists (:quicklisp)) ; end"))
@@ -832,6 +831,20 @@ Return the new bytes of it and whether the command failed."
                  '("a" "a")
                  (sectioned "(:overrides" "  (\"b\"))")))
 
+(deftest remove-entry-with-neighboring-block-comment
+  (check-removed (sectioned "(:overrides" "  #| keep |# (\"a\"))")
+                 '("a")
+                 (sectioned "(:overrides" "  #| keep |#)"))
+  (check-removed (sectioned "(:overrides" "  (\"a\")" "  #| keep |# (\"b\"))")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\"))" "  #| keep |#"))
+  (check-removed (sectioned "(:overrides" "  (\"a\") ; first" "  (\"b\")) #| keep |#")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\")) ; first" "  #| keep |#"))
+  (check-removed (sectioned "(:overrides" "  (\"a\") ; first" "  (\"b\") #| keep |#)")
+                 '("b")
+                 (sectioned "(:overrides" "  (\"a\") ; first" "   #| keep |#)")))
+
 (deftest remove-dists
   (with-distinfo
     (let ((content (sectioned "(:overrides" "  (\"a\"))"
@@ -840,10 +853,9 @@ Return the new bytes of it and whether the command failed."
                               "  (:dist \"https://example.com/e.txt\")"
                               "  (:asdf \"3.3.5\")" "  )")))
       (check-removed content '("quicklisp" "d" "e" "asdf")
-                     (sectioned "(:overrides" "  (\"a\"))" "(:dists" "  )"))
+                     (sectioned "(:overrides" "  (\"a\"))" "(:dists" "   ; q" "  )"))
       (check-removed content '("e" "a")
-                     (sectioned "(:overrides)"
-                                "(:dists" "  (:quicklisp) ; q"
+                     (sectioned "(:dists" "  (:quicklisp) ; q"
                                 "  (:dist \"d\" \"https://example.com/x.txt\")"
                                 "  (:asdf \"3.3.5\")" "  )")))))
 
@@ -856,23 +868,25 @@ Return the new bytes of it and whether the command failed."
         (ok (equalp bytes (utf-8 content)) names)))))
 
 (deftest add-then-remove
-  (dolist (content (list (sectioned "(:overrides" "  (\"a\"))")
-                         (sectioned "(:overrides" "  (\"a\") )")
-                         (sectioned "(:overrides" "  (\"a\")) ; end")
-                         (sectioned "(:overrides" "  (\"a\") #| one" "    two |#)")
-                         (sectioned "(:overrides" "  (\"a\") ; keep" "  )")
-                         (sectioned "(:overrides (\"a\")) (:dists (:quicklisp))")
-                         (sectioned "(:overrides(\"a\"))")
-                         (sectioned "(:overrides)")
-                         (sectioned "(:overrides) ; none")))
-    (dolist (variant (list #'identity #'crlf #'with-bom (lambda (c) (with-bom (crlf c)))))
-      (let* ((before (funcall variant content))
-             (added (map 'string #'code-char (add-to before "alexandria"))))
-        ;; ADDED holds the bytes of the UTF-8 file, one char each.
-        (when (char= (char added 0) (code-char #xEF))
-          (setf added (format nil "~C~A" (code-char #xFEFF) (subseq added 3))))
-        (ok (equalp (remove-from added "alexandria") (utf-8 before))
-            (format nil "~S" before))))))
+  (flet ((check (content expected)
+           (dolist (variant (list #'identity #'crlf #'with-bom (lambda (c) (with-bom (crlf c)))))
+             (let* ((before (funcall variant content))
+                    (added (map 'string #'code-char (add-to before "alexandria"))))
+               (when (char= (char added 0) (code-char #xEF))
+                 (setf added (format nil "~C~A" (code-char #xFEFF) (subseq added 3))))
+               (ok (equalp (remove-from added "alexandria") (utf-8 (funcall variant expected)))
+                   (format nil "~S" before))))))
+    (dolist (content (list (sectioned "(:dists (:quicklisp))")
+                           (sectioned "(:overrides" "  (\"a\"))")
+                           (sectioned "(:overrides" "  (\"a\") )")
+                           (sectioned "(:overrides" "  (\"a\")) ; end")
+                           (sectioned "(:overrides" "  (\"a\") #| one" "    two |#)")
+                           (sectioned "(:overrides" "  (\"a\") ; keep" "  )")
+                           (sectioned "(:overrides (\"a\")) (:dists (:quicklisp))")
+                           (sectioned "(:overrides(\"a\"))")))
+      (check content content))
+    (check (sectioned "(:overrides)") (sectioned))
+    (check (sectioned "(:overrides) ; none") (sectioned " ; none"))))
 
 (deftest remove-last-entry-after-comment
   (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\"))")
@@ -886,7 +900,7 @@ Return the new bytes of it and whether the command failed."
                  (sectioned "(:overrides" "  (\"a\") #| c |#) ; d" "  #| e |#"))
   (check-removed (sectioned "(:overrides ; mine" "  (\"a\"))")
                  '("a")
-                 (sectioned "(:overrides) ; mine"))
+                 (sectioned "(:overrides ; mine" "  )"))
   ;; Several of the last ones
   (check-removed (sectioned "(:overrides" "  (\"a\") ; keep" "  (\"b\")" "  (\"c\"))")
                  '("b" "c")
@@ -1039,6 +1053,20 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
       (ok (not failed))
       ;; The dist and Quicklisp below a, and Quicklisp below the dist
       (ok (= 3 (length warnings))))))
+
+(deftest migrate-sectioned-legacy-encoding
+  (dolist (content (list (sectioned (format nil ";; caf~C" (code-char 233)))
+                         (format nil ";; caf~C~%~A" (code-char 233)
+                                 (sectioned "(:dists (:quicklisp))"))))
+    (with-tmp-directory (tmp)
+      (let ((file (merge-pathnames "qlfile" tmp)))
+        (with-open-file (out file :direction :output :external-format :iso-8859-1)
+          (write-string content out))
+        (let ((before (read-bytes file)))
+          (ok (handler-case
+                  (progn (run-in tmp #'qlot/cli::qlot-command-migrate) nil)
+                (qlot-error (e) (search "already written in sections" (princ-to-string e)))))
+          (ok (equalp before (read-bytes file))))))))
 
 (deftest migrate-fails
   (with-distinfo
@@ -1276,6 +1304,36 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
                                 (invoke-restart (find-restart 'qlot/install::create-qlfile e)))))
                (qlot/install:install-qlfile qlfile))))
       (setf (fdefinition 'qlot/install::local-quicklisp-installed-p) original))))
+
+#+sbcl
+(deftest interrupted-add-or-remove-reports-backup
+  (let ((install (fdefinition 'qlot/install:install-project)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'qlot/install:install-project)
+                 (lambda (&rest args)
+                   (declare (ignore args))
+                   (error 'sb-sys:interactive-interrupt)))
+           (loop for (command name) in (list (list #'qlot/cli::qlot-command-add "b")
+                                            (list #'qlot/cli::qlot-command-remove "a"))
+                 do (with-tmp-directory (tmp)
+                      (let* ((file (merge-pathnames "qlfile" tmp))
+                             (uiop:*temporary-directory* tmp)
+                             (before (sectioned "(:overrides (\"a\"))"))
+                             (output (make-string-output-stream))
+                             (*error-output* output)
+                             (qlot/logger:*logger-message-stream* output))
+                        (write-file file before)
+                        (ok (handler-case
+                                (progn (run-in tmp command name) nil)
+                              (sb-sys:interactive-interrupt () t)))
+                        (ok (not (equalp (read-bytes file) (utf-8 before))))
+                        (let ((backups (uiop:directory-files tmp "qlfile-*.bak")))
+                          (ok (= 1 (length backups)))
+                          (when backups
+                            (ok (equalp (read-bytes (first backups)) (utf-8 before)))
+                            (ok (search (namestring (first backups)) (get-output-stream-string output)))))))))
+      (setf (fdefinition 'qlot/install:install-project) install))))
 
 (deftest new-qlfile
   (flet ((check (before run &optional (expected *new-qlfile*))

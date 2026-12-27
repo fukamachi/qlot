@@ -579,8 +579,12 @@ QLFILE is restored if the installation fails."
                (uiop:symbol-call '#:qlot/install '#:install-project *default-pathname-defaults*
                                  :install-deps nil))
              (setf keep-backup nil)))
-      (when (and qlfile.bak (not keep-backup))
-        (uiop:delete-file-if-exists qlfile.bak)))))
+      (when qlfile.bak
+        (cond
+          (keep-backup
+           (warn-message "The original qlfile is backed up at '~A'." qlfile.bak)
+           (finish-output *error-output*))
+          (t (uiop:delete-file-if-exists qlfile.bak)))))))
 
 (defun qlot-command-add (argv)
   (flet ((print-add-usage ()

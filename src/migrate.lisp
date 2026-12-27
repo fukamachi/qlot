@@ -229,8 +229,7 @@
   (unless (uiop:file-exists-p qlfile)
     (error 'qlfile-not-found :path qlfile))
   (when (sectioned-qlfile-p qlfile)
-    ;; A file which can't be read is refused for what's wrong in it.
-    (check-content qlfile (read-file-content qlfile))
+    (check-content qlfile (read-file-content qlfile :iso-8859-1))
     (error 'qlot-simple-error
            :format-control "'~A' is already written in sections."
            :format-arguments (list qlfile)))
