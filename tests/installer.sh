@@ -237,6 +237,31 @@ case_install_sh_keeps_qlot() {
     fi
     rm "$dir/bin/qlot2"
   done
+  mkdir -p "$dir/delegate/scripts"
+  printf '#!/bin/sh\necho "personal-$PERSONAL_SETTING"\n' > "$dir/delegate/scripts/run.sh"
+  chmod +x "$dir/delegate/scripts/run.sh"
+  for delegate in "$dir/delegate" "$dir/tree"; do
+    printf '#!/bin/sh\nexport PERSONAL_SETTING=custom\nexec %s/scripts/run.sh "$@"\n' "$delegate" > "$dir/bin/qlot2"
+    cp "$dir/bin/qlot2" "$dir/command-before"
+    if run 1000 QLOT2_BIN_DIR="$dir/bin" sh "$dir/tree/scripts/install.sh"; then
+      fail "direct installation accepted a customized wrapper"
+    fi
+    [ ! -L "$dir/bin/qlot2" ]
+    cmp "$dir/command-before" "$dir/bin/qlot2"
+    rm "$dir/bin/qlot2"
+  done
+  printf '#!/bin/sh\nexec %s/scripts/run.sh "$@"\n' "$dir/delegate" > "$dir/bin/qlot2"
+  cp "$dir/bin/qlot2" "$dir/command-before"
+  if run 1000 QLOT2_BIN_DIR="$dir/bin" sh "$dir/tree/scripts/install.sh"; then
+    fail "direct installation accepted an unrelated launcher"
+  fi
+  [ ! -L "$dir/bin/qlot2" ]
+  cmp "$dir/command-before" "$dir/bin/qlot2"
+  rm "$dir/bin/qlot2"
+  printf '#!/bin/sh\nexport QLOT_SETUP_FILE=%s/.qlot/setup.lisp\nexec %s/scripts/run.sh "$@"\n' "$dir/tree" "$dir/tree" > "$dir/bin/qlot2"
+  run 1000 QLOT2_BIN_DIR="$dir/bin" sh "$dir/tree/scripts/install.sh"
+  [ -L "$dir/bin/qlot2" ]
+  rm "$dir/bin/qlot2"
   ln -s ../tree/bin/qlot2 "$dir/bin/qlot2"
   run 1000 QLOT2_BIN_DIR="$dir/bin" sh "$dir/tree/scripts/install.sh"
   run 1000 "$dir/bin/qlot2"
