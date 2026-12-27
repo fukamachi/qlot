@@ -2,202 +2,26 @@ name: CI
 
 on:
   push:
-  pull_request:
-  schedule:
-    - cron: '0 15 * * *'
+    branches:
+      - deliver-ci/image-check
 
 jobs:
-  test-unix:
-    name: ${{ matrix.lisp }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        lisp: [sbcl-bin]
-        os: [ubuntu-latest, macOS-latest]
-      fail-fast: false
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Roswell
-        env:
-          LISP: ${{ matrix.lisp }}
-          ROSWELL_INSTALL_DIR: /usr
-        run: |
-          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
-      - name: Install Ultralisp
-        run: ros -e '(ql-dist:install-dist "http://dist.ultralisp.org/" :prompt nil)'
-      - name: Install Rove
-        run: ros install rove
-      - name: Run tests
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          PATH="~/.roswell/bin:$PATH"
-          rove qlot.asd
-      - name: Run setup.sh
-        run: scripts/setup.sh
-      - name: Run patched tests
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ros +Q -L sbcl-bin run -- --noinform --non-interactive \
-            --load .qlot/setup.lisp \
-            --eval "(ql:quickload :rove)" \
-            --eval "(unless (every #'identity
-                             (loop for system in '(:qlot-tests/cache-integration :qlot-tests/quicklisp/clean)
-                                   collect (multiple-value-bind (passedp results) (rove:run system)
-                                             (let ((count (loop for result in results
-                                                                sum (loop for suite in (append (rove:passed-tests result)
-                                                                                               (rove:failed-tests result))
-                                                                          sum (+ (length (rove:passed-tests suite))
-                                                                                 (length (rove:failed-tests suite)))))))
-                                               (print (list system count))
-                                               (and passedp (plusp count))))))
-                      (uiop:quit 1))"
-      - name: Run install.sh
-        run: scripts/install.sh
-      - name: Run qlot install for Lem
-        run: |
-          PATH="~/.qlot/bin:~/.local/bin:~/.roswell/bin:$PATH"
-          git clone https://github.com/lem-project/lem
-          cd lem
-          qlot install --debug
-          [ -f ".qlot/setup.lisp" ]
-      - name: Test installation from tarball
-        if: runner.os == 'Linux'
-        run: |
-          scripts/run.sh install
-          scripts/run.sh bundle --exclude qlot-tests --exclude "qlot-tests/*"
-          tar czf /tmp/qlot.tar.gz --exclude '.git' --exclude '.qlot' --exclude '.github' -C ../ qlot
-          docker run --rm -v /tmp:/tmp --entrypoint /bin/sh fukamachi/sbcl:latest \
-            -c "cd /tmp && tar xzf qlot.tar.gz && cd qlot && scripts/setup.sh"
-      - name: Run qlot-uninstaller.sh
-        run: |
-          scripts/qlot-uninstaller.sh
-          ! command -v qlot
-
-  test-windows:
-    name: ${{ matrix.lisp }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        lisp: [sbcl-bin/2.3.9]
-        os: [windows-latest]
-
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            git
-            mingw-w64-ucrt-x86_64-roswell
-      - name: Prepare git
-        run: git config --global core.autocrlf input
-        shell: bash
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Roswell
-        env:
-          LISP: ${{ matrix.lisp }}
-        run: |
-          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
-      - name: Install Ultralisp
-        run: ros -e '(ql-dist:install-dist "http://dist.ultralisp.org/" :prompt nil)'
-      - name: Install Rove
-        run: |
-          ros install fukamachi/rove
-      - name: Install dependencies
-        run: ros install fukamachi/dexador
-      - name: Run tests
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ros -e '(sb-ext:disable-debugger)' -s rove -s qlot-tests -e '(unless (rove:run :qlot-tests) (uiop:quit 1))'
-      - name: Run shell tests with Git for Windows
-        run: |
-          export PATH="/c/Program Files/Git/cmd:$PATH"
-          ros -e '(sb-ext:disable-debugger)' -s rove -s qlot-tests/shell -e '(unless (rove:run :qlot-tests/shell) (uiop:quit 1))'
-
-  test-exec:
-    name: qlot exec - ${{ matrix.lisp }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    # Allow failures due to Roswell compatibility issues with recent Lisp implementations
-    # See: https://github.com/fukamachi/qlot/issues/333
-    continue-on-error: true
-    strategy:
-      matrix:
-        lisp: [sbcl-bin, ecl, ccl-bin]
-        os: [ubuntu-latest]
-      fail-fast: false
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Roswell
-        env:
-          LISP: ${{ matrix.lisp }}
-          ROSWELL_INSTALL_DIR: /usr
-        run: |
-          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
-      - name: Compile local-inits
-        run: |
-          for file in $(find ./local-init -name "*.lisp"); do
-            ros -e "(or (compile-file #P\"$file\") (uiop:quit -1))"
-          done
-
-  test-installer:
-    name: Installer on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macOS-latest]
-      fail-fast: false
-
-    steps:
-      - uses: actions/checkout@v4
-      # Not Roswell: `ros` has no Lisp in the throwaway HOME of the tests
-      - name: Install SBCL (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y sbcl libssl-dev
-      - name: Install SBCL (macOS)
-        if: runner.os == 'macOS'
-        run: brew install sbcl openssl
-      - name: Test the installer and the uninstaller
-        run: sh tests/installer.sh
-      - name: Test a real installation
-        run: sh tests/installer.sh real
-
-  shellcheck:
-    name: ShellCheck
+  images:
+    name: published images
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        tag: ['1.8.12', latest]
+      fail-fast: false
     steps:
-      - uses: actions/checkout@v4
-      - name: Run ShellCheck
+      - name: Install a project with the image
         run: |
-          docker run --rm -v "$PWD:/mnt" koalaman/shellcheck:stable scripts/* bin/qlot tests/installer.sh
-
-  lint:
-    name: Mallet
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Mallet
-        env:
-          MALLET_VERSION: 0.10.1
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/fukamachi/mallet/$MALLET_VERSION/scripts/install.sh" -o "$RUNNER_TEMP/install-mallet.sh"
-          sh "$RUNNER_TEMP/install-mallet.sh"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Run Mallet
-        run: mallet src tests local-init qlot.asd qlot-tests.asd
+          docker run --rm --entrypoint sh fukamachi/qlot:${{ matrix.tag }} -euxc '
+            ros -e "(progn (print (lisp-implementation-version)) (terpri))"
+            qlot --version
+            mkdir a b
+            echo "ql alexandria" > a/qlfile
+            (cd a && qlot install && qlot install)
+            cp a/qlfile a/qlfile.lock b/
+            cd b && qlot install && qlot exec ros -e "(ql:quickload :alexandria)"
+          '
