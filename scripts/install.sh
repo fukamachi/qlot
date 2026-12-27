@@ -46,9 +46,25 @@ if [ ! -f "$QLOT2_SOURCE_DIR/.bundle-libs/setup.lisp" ] && \
   exit 1
 fi
 
+is_qlot_command() {
+  if [ -L "$1" ]; then
+    target=$(realpath "$1") || return 1
+    [ -f "$target" ] || return 1
+    [ "$target" != "$QLOT2_SOURCE_DIR/bin/qlot2" ] || return 0
+    case "$target" in
+      */bin/qlot2)
+        tree=${target%/bin/qlot2}
+        [ -f "$tree/scripts/qlot-installer.sh" ] &&
+          grep -q '^(defsystem "qlot"' "$tree/qlot.asd" 2>/dev/null ;;
+      *) return 1 ;;
+    esac
+  else
+    [ -f "$1" ] && grep -q '^exec [^"].*/scripts/run\.sh "\$@"$' "$1"
+  fi
+}
+
 command_path="$QLOT2_BIN_DIR/qlot2"
-if [ -e "$command_path" ] && [ ! -L "$command_path" ] &&
-   { [ ! -f "$command_path" ] || ! grep -q '^exec [^"].*/scripts/run\.sh "\$@"$' "$command_path"; }; then
+if { [ -e "$command_path" ] || [ -L "$command_path" ]; } && ! is_qlot_command "$command_path"; then
   errmsg "'$command_path' was not installed by Qlot. Move it away, or set QLOT2_BIN_DIR."
   exit 1
 fi

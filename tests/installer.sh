@@ -224,6 +224,23 @@ case_install_sh_keeps_qlot() {
   [ ! -L "$dir/bin/qlot2" ]
   run 1000 "$dir/bin/qlot2"
   [ "$(cat "$dir/out")" = personal-wrapper ]
+  mv "$dir/bin/qlot2" "$dir/personal"
+  for target in "$dir/personal" ../personal "$dir/missing" "$dir/tree"; do
+    ln -s "$target" "$dir/bin/qlot2"
+    if run 1000 QLOT2_BIN_DIR="$dir/bin" sh "$dir/tree/scripts/install.sh"; then
+      fail "direct installation accepted a personal link"
+    fi
+    [ "$(readlink "$dir/bin/qlot2")" = "$target" ]
+    if [ -f "$dir/bin/qlot2" ]; then
+      run 1000 "$dir/bin/qlot2"
+      [ "$(cat "$dir/out")" = personal-wrapper ]
+    fi
+    rm "$dir/bin/qlot2"
+  done
+  ln -s ../tree/bin/qlot2 "$dir/bin/qlot2"
+  run 1000 QLOT2_BIN_DIR="$dir/bin" sh "$dir/tree/scripts/install.sh"
+  run 1000 "$dir/bin/qlot2"
+  [ "$(cat "$dir/out")" = qlot2-fixture ]
   run 1000 QLOT2_HOME="$dir/custom" QLOT_HOME="$home/.qlot" sh "$dir/tree/scripts/install.sh"
   run 1000 "$dir/custom/bin/qlot2"
   [ "$(cat "$dir/out")" = qlot2-fixture ]
