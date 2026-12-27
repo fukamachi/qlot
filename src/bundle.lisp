@@ -162,6 +162,16 @@ under a (:feature ...) form in its .asd. Their releases are installed if needed.
                               (= end (length directory))))))
                  local-project-paths)))))
 
+(defun bundle-write-marker (directory)
+  (merge-pathnames #P".qlot-bundling" directory))
+
+(defun interrupted-bundle-p (directory)
+  (let ((marker (bundle-write-marker directory)))
+    (and (not (symlink-p marker))
+         (uiop:file-exists-p marker)
+         (equal (uiop:read-file-lines marker :external-format :latin-1)
+                '("qlot bundle")))))
+
 (defun earlier-bundle-p (directory)
   "Return T if DIRECTORY holds a bundle written by this or an earlier version."
   (let ((index (merge-pathnames #P"system-index.txt" directory)))
@@ -199,7 +209,12 @@ Return T if DIRECTORY holds an earlier bundle."
                   :format-control "Can't bundle into '~A' because ~A:~%~{  ~A~%~}Choose another directory with --output."
                   :format-arguments (list (uiop:native-namestring directory) reason names))))
     (cond
-      ((not (earlier-bundle-p directory))
+      ((and (or (probe-file (bundle-write-marker directory))
+                (symlink-p (bundle-write-marker directory)))
+            (not (interrupted-bundle-p directory)))
+       (refuse "these would be replaced" '(".qlot-bundling")))
+      ((not (or (earlier-bundle-p directory)
+                (interrupted-bundle-p directory)))
        (let ((names (paths-to-replace directory local-project-paths)))
          (when names
            (refuse "it is not an earlier bundle and these would be replaced" names)))
@@ -354,14 +369,24 @@ Non-existent paths are skipped. A local project that is already there is left as
                             :install-deps nil)))
 
       (let ((earlier-bundle-p (check-bundle-directory bundle-directory local-project-paths omitted-paths))
+            (marker (bundle-write-marker bundle-directory))
             (done nil))
+        (unless (interrupted-bundle-p bundle-directory)
+          (ensure-directories-exist marker)
+          (uiop:with-temporary-file (:stream out :pathname temporary :direction :output
+                                     :directory bundle-directory :type :unspecific)
+            (write-line "qlot bundle" out)
+            :close-stream
+            (rename-file temporary marker)))
         (unwind-protect
              (multiple-value-prog1
                  (write-project-bundle project-root bundle-directory local-project-paths omitted-paths
                                        :exclude exclude)
                (setf done t))
           (unless (or done earlier-bundle-p)
-            (remove-partial-bundle bundle-directory local-project-paths)))))))
+            (remove-partial-bundle bundle-directory local-project-paths))
+          (when (or done (not earlier-bundle-p))
+            (delete-file marker)))))))
 
 (defun bundle-project (object &key exclude output)
   (etypecase object
