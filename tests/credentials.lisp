@@ -118,6 +118,16 @@
                     "Host: foo:bar" "Host: foo. Write to me@example.invalid" "localhost:a@b"))
       (ok (equal (mask-credentials text) text) text))))
 
+(deftest passwords-that-start-like-a-port-after-a-dotted-user-are-masked
+  (with-credential-variables ()
+    (let ((url "https://john.doe:12/34word@example.invalid/foo"))
+      (ng (search "34word" (mask-credentials url))))
+    (dolist (url '("https://host.example:8080/path"
+                   "https://github.com/owner/repo.git"
+                   "https://example.com:8080/foo@v1"
+                   "https://example.com:8080/path?mail=a@example.com"))
+      (ok (equal url (mask-credentials url)) url))))
+
 #-win32
 (defun request-trace (status)
   "What a request with --debug prints, to a local server that answers with STATUS."

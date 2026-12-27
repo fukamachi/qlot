@@ -295,13 +295,24 @@ The printer can cut a vector off with \"...\" after some of the numbers."
              (= end (length text))
              (not (find (char text end) "/?#"))))))
 
+(defun url-word-end (text start limit)
+  (or (position-if (lambda (char) (or (blank-p char) (find char "\"'<>()`")))
+                   text :start start :end limit)
+      limit))
+
 (defun user-like-p (text start colon limit)
-  "Whether the name before COLON is rather a user than a host: it has no domain, and an @
-follows in the same word."
-  (let ((word-end (or (position-if #'blank-p text :start colon :end limit) limit)))
-    (and (not (find #\. text :start start :end colon))
-         (not (string-equal "localhost" (subseq text start colon)))
-         (last-userinfo-end text colon word-end))))
+  (let* ((word-end (or (position-if #'blank-p text :start colon :end limit) limit))
+         (at (last-userinfo-end text colon word-end)))
+    (and at
+         (or (and (not (find #\. text :start start :end colon))
+                  (not (string-equal "localhost" (subseq text start colon))))
+             (and (< at (url-word-end text colon word-end))
+                  (find #\/ text :start colon :end at)
+                  (not (find-if (lambda (char) (find char "?#")) text :start colon :end at))
+                  (find #\. text :start (1+ at)
+                        :end (or (position-if (lambda (char) (find char "/?#:"))
+                                              text :start (1+ at) :end word-end)
+                                 word-end)))))))
 
 (defun userinfo-secrets (user password &key (pieces t))
   "The strings that a library or a qlfile parser can make of USER and PASSWORD."
