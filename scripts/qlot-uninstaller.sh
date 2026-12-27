@@ -146,7 +146,36 @@ for bin in "$QLOT2_BIN_DIR/qlot2" "$QLOT2_HOME/bin/qlot2"; do
   fi
 done
 
+remove_source_dir() {
+  if [ -L "$QLOT2_SOURCE_DIR" ]; then
+    rm "$QLOT2_SOURCE_DIR"
+  elif is_source_tree "$QLOT2_SOURCE_DIR"; then
+    : > "$QLOT2_SOURCE_DIR/$MARKER"
+    find "$QLOT2_SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name "$MARKER" -exec rm -rf {} +
+    rm -rf "$QLOT2_SOURCE_DIR"
+  fi
+}
+
 if [ -L "$QLOT2_HOME" ]; then
+  if home_target=$(CDPATH='' cd -- "$QLOT2_HOME" 2>/dev/null && pwd -P); then
+    if [ ! -L "$QLOT2_SOURCE_DIR" ] && [ -d "$QLOT2_SOURCE_DIR" ]; then
+      source_path=$(CDPATH='' cd -- "$QLOT2_SOURCE_DIR" && pwd -P)
+    elif source_parent=$(CDPATH='' cd -- "$(dirname -- "$QLOT2_SOURCE_DIR")" 2>/dev/null && pwd -P); then
+      source_path="$source_parent/$(basename -- "$QLOT2_SOURCE_DIR")"
+    else
+      source_path="$home_target"
+    fi
+    case "$source_path/" in
+      "${home_target%/}/"*) ;;
+      *)
+        case "$home_target/" in
+          "$source_path/"*) ;;
+          *) remove_source_dir ;;
+        esac ;;
+    esac
+  else
+    remove_source_dir
+  fi
   rm "$QLOT2_HOME"
 elif [ -d "$QLOT2_HOME" ]; then
   if [ "$(id -u)" -eq 0 ] && is_source_tree "$QLOT2_HOME"; then
@@ -156,13 +185,7 @@ elif [ -d "$QLOT2_HOME" ]; then
       rm -rf "${QLOT2_HOME:?}/$entry"
     done
   fi
-  if [ -L "$QLOT2_SOURCE_DIR" ]; then
-    rm "$QLOT2_SOURCE_DIR"
-  elif is_source_tree "$QLOT2_SOURCE_DIR"; then
-    : > "$QLOT2_SOURCE_DIR/$MARKER"
-    find "$QLOT2_SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name "$MARKER" -exec rm -rf {} +
-    rm -rf "$QLOT2_SOURCE_DIR"
-  fi
+  remove_source_dir
   remove_leftovers "$QLOT2_HOME/tmp"
   if [ ! -L "$QLOT2_HOME/logs" ]; then
     for log in "$QLOT2_HOME"/logs/install-*.log; do
@@ -181,6 +204,8 @@ elif [ -d "$QLOT2_HOME" ]; then
     echo "Left in '$QLOT2_HOME', as Qlot did not install it:"
     find "$QLOT2_HOME" -mindepth 1 -maxdepth 1 -exec printf '  %s\n' {} +
   fi
+elif [ ! -e "$QLOT2_HOME" ]; then
+  remove_source_dir
 fi
 
 printf "%sQlot has been successfully deleted.%s\n" "$(ansi 32)" "$(ansi 0)"

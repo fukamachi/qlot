@@ -46,4 +46,10 @@ if [ ! -f "$QLOT2_SOURCE_DIR/.bundle-libs/setup.lisp" ] && \
   exit 1
 fi
 
-ln -sf "$QLOT2_SOURCE_DIR/bin/qlot2" "$QLOT2_BIN_DIR/qlot2"
+command_path="$QLOT2_BIN_DIR/qlot2"
+if [ -e "$command_path" ] && [ ! -L "$command_path" ] &&
+   { [ ! -f "$command_path" ] || ! grep -q '^exec [^"].*/scripts/run\.sh "\$@"$' "$command_path"; }; then
+  errmsg "'$command_path' was not installed by Qlot. Move it away, or set QLOT2_BIN_DIR."
+  exit 1
+fi
+ln -sf "$QLOT2_SOURCE_DIR/bin/qlot2" "$command_path"

@@ -215,6 +215,15 @@ case_install_sh_keeps_qlot() {
     snapshot "$home/.local/share" > "$dir/registry-after"
     diff "$dir/registry-before" "$dir/registry-after"
   done
+  rm "$dir/bin/qlot2"
+  printf '#!/bin/sh\necho personal-wrapper\n' > "$dir/bin/qlot2"
+  chmod +x "$dir/bin/qlot2"
+  if run 1000 QLOT2_BIN_DIR="$dir/bin" sh "$dir/tree/scripts/install.sh"; then
+    fail "direct installation accepted a personal wrapper"
+  fi
+  [ ! -L "$dir/bin/qlot2" ]
+  run 1000 "$dir/bin/qlot2"
+  [ "$(cat "$dir/out")" = personal-wrapper ]
   run 1000 QLOT2_HOME="$dir/custom" QLOT_HOME="$home/.qlot" sh "$dir/tree/scripts/install.sh"
   run 1000 "$dir/custom/bin/qlot2"
   [ "$(cat "$dir/out")" = qlot2-fixture ]
@@ -249,6 +258,27 @@ cp "$ARCHIVE" "$4"
 STUB
   chmod +x "$dir/stubs/curl"
   run 1000 PATH="$dir/stubs:$STUBS:/usr/bin:/bin" ARCHIVE="$WORK/v1.tar.gz" sh "$ROOT/scripts/qlot-installer.sh"
+  check_installed "$home/.qlot2/qlot2" v1
+}
+
+case_old_archive() {
+  install_user v1
+  cp -R "$WORK/release-v2" "$dir/old"
+  mv "$dir/old/qlot/bin/qlot2" "$dir/old/qlot/bin/qlot"
+  printf '#!/bin/sh\nexit 0\n' > "$dir/old/qlot/scripts/install.sh"
+  tar czf "$dir/old.tar.gz" -C "$dir/old" qlot
+  mkdir "$dir/stubs"
+  cat > "$dir/stubs/curl" <<'STUB'
+#!/bin/sh
+[ "$2" = https://github.com/fukamachi/qlot/archive/refs/tags/1.8.8.tar.gz ] || exit 1
+cp "$ARCHIVE" "$4"
+touch "$DOWNLOADED"
+STUB
+  chmod +x "$dir/stubs/curl"
+  if run 1000 PATH="$dir/stubs:$STUBS:/usr/bin:/bin" VERSION=tags/1.8.8 ARCHIVE="$dir/old.tar.gz" DOWNLOADED="$dir/downloaded" sh "$ROOT/scripts/qlot-installer.sh"; then
+    fail "the installer accepted the old archive"
+  fi
+  [ -f "$dir/downloaded" ]
   check_installed "$home/.qlot2/qlot2" v1
 }
 
@@ -821,6 +851,30 @@ case_uninstall_linked_home() {
   check_checkout "$dir/checkout"
 }
 
+case_uninstall_linked_home_independent_source() {
+  mkdir "$dir/target"
+  echo precious > "$dir/target/canary"
+  ln -s "$dir/target" "$dir/link"
+  install_user v1 QLOT2_HOME="$dir/link" QLOT2_SOURCE_DIR="$dir/source"
+  uninstall_user QLOT2_HOME="$dir/link" QLOT2_SOURCE_DIR="$dir/source"
+  check_gone "$dir/source"
+  check_gone "$dir/link"
+  [ "$(cat "$dir/target/canary")" = precious ]
+  uninstall_user QLOT2_HOME="$dir/link" QLOT2_SOURCE_DIR="$dir/source"
+  make_source_tree "$dir/source"
+  ln -s "$dir/missing" "$dir/link"
+  uninstall_user QLOT2_HOME="$dir/link" QLOT2_SOURCE_DIR="$dir/source"
+  check_gone "$dir/source"
+  check_gone "$dir/link"
+  make_source_tree "$dir/source"
+  uninstall_user QLOT2_HOME="$dir/link" QLOT2_SOURCE_DIR="$dir/source"
+  check_gone "$dir/source"
+  make_source_tree "$dir/target/source"
+  ln -s "$dir/target" "$dir/link"
+  uninstall_user QLOT2_HOME="$dir/link" QLOT2_SOURCE_DIR="$dir/target/source"
+  [ -f "$dir/target/source/qlot.asd" ]
+}
+
 case_uninstall_linked_home_with_slash() {
   make_checkout "$dir/checkout"
   ln -s "$dir/checkout" "$dir/link"
@@ -893,7 +947,7 @@ case "${1:-stub}" in
     make_release v1
     make_release v2
     for name in install_sh_keeps_qlot keeps_1x uninstall_keeps_1x default_version_is_next \
-      make_installer clean failed_setup_keeps_installation refuse_unwritable_bin refuse_1x_source \
+      old_archive make_installer clean failed_setup_keeps_installation refuse_unwritable_bin refuse_1x_source \
       uninstall_without_local_bin_in_path second_installation plain_directory link_to_directory \
       link_with_trailing_slashes link_to_nothing plain_file leftover_in_tmp bad_archive \
       xdg_data_home qlot_home_is_link dot_qlot_is_link root root_link_to_directory \
@@ -904,7 +958,8 @@ case "${1:-stub}" in
       root_own_files root_legacy_upgrade root_legacy_uninstall root_modern_old_names \
       root_refuse_other_directory source_entries \
       uninstall uninstall_root uninstall_other_directory uninstall_script_command \
-      uninstall_linked_source uninstall_linked_home uninstall_linked_home_with_slash
+      uninstall_linked_source uninstall_linked_home uninstall_linked_home_with_slash \
+      uninstall_linked_home_independent_source
     do
       run_case "$name"
     done
