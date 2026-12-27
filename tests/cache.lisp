@@ -2458,6 +2458,14 @@ keeps an earlier definition from hiding a call ahead of its defun."
           (ng (cache-exists-p b))
           (ng (cache-exists-p https)))))))
 
+(deftest test-dist-cache-key-ignores-string-type
+  (flet ((key (type)
+           (qlot/cache::cache-key
+            (make-source :dist "example"
+                         (coerce "https://example.invalid/example.txt" type)))))
+    (ok (equal (key 'simple-base-string)
+               (key '(simple-array character (*)))))))
+
 (deftest test-ql-dist-cache-url-identity
   (with-tmp-directory (root)
     (let* ((*cache-directory* (merge-pathnames "cache/" root))
