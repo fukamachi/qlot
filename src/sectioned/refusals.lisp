@@ -153,10 +153,9 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (:sharp (setf pos (line-end content pos)))
           (otherwise (setf pos end)))))))
 
-(defun list-end (content start)
-  "Return the position after the ')' closing the list at START, or NIL if there's none."
-  (let ((depth 0)
-        (pos start))
+(defun list-end (content start &optional (depth 0))
+  "Scan from START with DEPTH open parentheses. Return the position after the matching close, or NIL."
+  (let ((pos start))
     (loop
       (multiple-value-bind (kind end) (scan content pos)
         (case kind
@@ -378,16 +377,12 @@ The ')'s which closed the section there are kept."
          (end (or (position #\Newline content :start pos) (length content)))
          (line (string-trim *whitespaces* (subseq content pos end)))
          (definition (string-right-trim *whitespaces* (trim-comment line)))
-         (body (if section
-                   (loop with balance = (- (count #\( definition) (count #\) definition))
-                         with body = definition
-                         while (and (minusp balance)
-                                    (plusp (length body))
-                                    (char= (char body (1- (length body))) #\)))
-                         do (setf body (string-right-trim *whitespaces*
-                                                          (subseq body 0 (1- (length body)))))
-                            (incf balance)
-                         finally (return body))
+         (body (if (and section
+                        (< (count #\( definition) (count #\) definition))
+                        (char= (char definition (1- (length definition))) #\))
+                        (not (list-end content end 1)))
+                   (string-right-trim *whitespaces*
+                                      (subseq definition 0 (1- (length definition))))
                    definition)))
     (flet ((refuse-line (text control &optional (end end))
              (refuse-span reader pos end text control))

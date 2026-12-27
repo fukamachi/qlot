@@ -342,6 +342,18 @@ A section which the header holds, as its ')' is missing, is kept."
                      control args)))
         (apply #'refuse-span reader pos end *header* control args))))
 
+(defun refuse-unopened-section (reader pos form replacement control)
+  (when (and (proper-list-p* form)
+             (some (lambda (item) (member item *section-names*)) (rest form)))
+    (let ((content (reader-content reader))
+          (start (1+ pos)))
+      (loop
+        (setf start (skip-blank content start))
+        (multiple-value-bind (item next) (read-datum reader start)
+          (when (member item *section-names*)
+            (refuse-span reader pos start replacement control))
+          (setf start next))))))
+
 (defun check-header (reader pos end form)
   (unless (and (consp form)
                (member (first form) '(:qlot :qlot-version)))
@@ -351,17 +363,8 @@ A section which the header holds, as its ')' is missing, is kept."
                (if (inside-block-comment-p (reader-content reader) pos)
                    "as a new line at the top of the file"
                    "as a new line above this one")))
-  (when (and (proper-list-p* form)
-             (some (lambda (item) (member item *section-names*)) (rest form)))
-    (let ((content (reader-content reader))
-          (start (1+ pos)))
-      (loop
-        (setf start (skip-blank content start))
-        (multiple-value-bind (item next) (read-datum reader start)
-          (when (member item *section-names*)
-            (refuse-span reader pos start (format nil "~A (" *header*)
-                         "The header is not closed and the section is missing its opening parenthesis."))
-          (setf start next)))))
+  (refuse-unopened-section reader pos form (format nil "~A (" *header*)
+                           "The header is not closed and the section is missing its opening parenthesis.")
   (check-closed reader pos form)
   (when (eq (first form) :qlot-version)
     (refuse-header reader pos end form "The header is ~A, not (:qlot-version ...)." *header*))
@@ -417,6 +420,9 @@ START is where the section opens."
                    "Unknown section (the sections are :overrides, :dev-dependencies and :dists); a newer Qlot may be needed.")
       (multiple-value-bind (form end)
           (read-datum reader pos)
+        (when (member head '(:qlot :qlot-version))
+          (refuse-unopened-section reader pos form "("
+                                   "The header is written twice and the section is missing its opening parenthesis."))
         (check-closed reader pos form)
         (let ((written (if (proper-list-p* form)
                            (entry-string form)
