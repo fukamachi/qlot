@@ -1,5 +1,7 @@
 (defpackage #:qlot/install
   (:use #:cl)
+  (:import-from #:qlot/install/no-dev
+                #:select-development-entries)
   (:import-from #:qlot/install/quicklisp
                 #:install-quicklisp
                 #:install-local-init-files
@@ -49,7 +51,8 @@
                 #:with-quicklisp-home)
   (:import-from #:qlot/utils/qlot
                 #:dump-source-registry-conf
-                #:write-qlfile-lock)
+                #:write-qlfile-lock
+                #:write-omitted-development-entries)
   (:import-from #:qlot/utils/project
                 #:*qlot-directory*
                 #:*default-qlfile*
@@ -61,6 +64,7 @@
                 #:project-dependencies-in-child-process)
   (:import-from #:qlot/utils/tmp
                 #:tmp-directory
+                #:with-tmp-directory
                 #:delete-tmp-directory)
   (:import-from #:qlot/utils/git
                 #:git-switch-tag
@@ -74,6 +78,7 @@
                 #:save-to-cache
                 #:validate-dist-installation
                 #:delete-directory-tree
+                #:remove-path
                 #:canonicalize-dist-url
                 #:release-cache-exists-p
                 #:restore-release-from-cache
@@ -357,10 +362,13 @@ Should be called after Quicklisp is loaded."
        (prefetch-archives-in-parallel jobs workers))
       (t (mapc #'prefetch-archive jobs)))))
 
-(defun install-dependencies (project-root qlhome &key concurrency)
+(defun install-dependencies (project-root qlhome &key concurrency (dependency-names nil supplied-p))
   (with-quicklisp-home qlhome
     (let ((all-dependencies (with-package-functions #:ql-dist (find-system)
-                              (mapcar #'find-system (project-dependencies-in-child-process project-root qlhome)))))
+                              (mapcar #'find-system
+                                      (if supplied-p
+                                          dependency-names
+                                          (project-dependencies-in-child-process project-root qlhome))))))
       (with-package-functions #:ql-dist (ensure-installed release name)
         (let ((releases (delete-duplicates
                          (mapcar #'release all-dependencies)
@@ -373,6 +381,7 @@ Should be called after Quicklisp is loaded."
 
 (defun install-qlfile (qlfile &key quicklisp-home
                                    (install-deps t)
+                                   no-dev
                                    concurrency)
   (unless (uiop:file-exists-p qlfile)
     (restart-case
@@ -385,28 +394,37 @@ Should be called after Quicklisp is loaded."
   (let* ((project-root (uiop:pathname-directory-pathname qlfile))
          (quicklisp-home (if quicklisp-home
                              (uiop:ensure-directory-pathname quicklisp-home)
-                             (local-quicklisp-home project-root))))
+                             (local-quicklisp-home project-root)))
+         (quicklisp-loaded-p (find-package '#:ql)))
 
-    (cond
-      ((not (local-quicklisp-installed-p project-root))
-       (install-quicklisp quicklisp-home))
-      (t
-       (install-local-init-files quicklisp-home)
-       (install-qlot-config-file quicklisp-home)))
+    (multiple-value-bind (sources omitted dependency-names)
+        (when (and no-dev (sectioned-qlfile-p qlfile))
+          (with-tmp-directory (staging)
+            (unless (find-package '#:ql)
+              (install-quicklisp staging)
+              (load (merge-pathnames #P"setup.lisp" staging)))
+            (with-secure-installer ()
+              (select-development-entries qlfile quicklisp-home staging))))
+      (cond
+        ((not (local-quicklisp-installed-p project-root))
+         (install-quicklisp quicklisp-home))
+        (t
+         (install-local-init-files quicklisp-home)
+         (install-qlot-config-file quicklisp-home)))
 
-    (unless (find-package '#:ql)
-      (load (merge-pathnames #P"setup.lisp" quicklisp-home)))
+      (unless quicklisp-loaded-p
+        (load (merge-pathnames #P"setup.lisp" quicklisp-home)))
 
-    (load-release-cache-method)
+      (load-release-cache-method)
 
-    (without-linewrap ()
-      (with-secure-installer ()
-        (apply-qlfile-to-qlhome qlfile quicklisp-home
-                                :concurrency concurrency)
-
-        ;; Install project dependencies
-        (when install-deps
-          (install-dependencies project-root quicklisp-home :concurrency concurrency))))
+      (without-linewrap ()
+        (with-secure-installer ()
+          (apply-qlfile-to-qlhome qlfile quicklisp-home
+                                  :sources sources :omitted omitted
+                                  :concurrency concurrency)
+          (when install-deps
+            (apply #'install-dependencies project-root quicklisp-home :concurrency concurrency
+                   (when sources (list :dependency-names dependency-names)))))))
 
     (message "Successfully installed.")))
 
@@ -446,7 +464,14 @@ Should be called after Quicklisp is loaded."
 
     (message "Successfully installed.")))
 
-(defun install-release-roswell-scripts (release)
+(defun roswell-script-filename (script)
+  (file-namestring
+   (make-pathname :name (pathname-name script)
+                  :type #+unix (unless (equalp (pathname-type script) "ros")
+                                 (pathname-type script))
+                        #-unix (pathname-type script))))
+
+(defun install-release-roswell-scripts (release &key only)
   (let* ((qlhome (symbol-value (intern (string '#:*quicklisp-home*) '#:ql)))
          (ros-dir (merge-pathnames #P"roswell/" (uiop:symbol-call '#:ql-dist '#:base-directory release)))
          (bin-dir (merge-pathnames #P"bin/" qlhome))
@@ -454,30 +479,25 @@ Should be called after Quicklisp is loaded."
     (when scripts
       (ensure-directories-exist bin-dir)
       (dolist (script scripts)
-        (let ((to (make-pathname
-                   :name (pathname-name script)
-                   :type #+unix (if (equalp (pathname-type script) "ros")
-                                    nil
-                                    (pathname-type script))
-                   #-unix (pathname-type script)
-                   :defaults bin-dir)))
-          (uiop:with-output-file (out to
-                                      :if-exists :supersede
-                                      :if-does-not-exist :create)
-            (format out "#!/bin/sh
+        (let ((to (merge-pathnames (roswell-script-filename script) bin-dir)))
+          (when (or (null only) (member (file-namestring to) only :test #'equal))
+            (uiop:with-output-file (out to
+                                        :if-exists :supersede
+                                        :if-does-not-exist :create)
+              (format out "#!/bin/sh
 CURRENT=$(dirname $0)
 cd \"$CURRENT/../..\"
 ROOT=$(pwd)
 export QUICKLISP_HOME=\"$CURRENT/../\"
 exec /bin/sh \"$CURRENT/../~A\" \"$@\"
 "
-                    ;; Use ros-dir (the symlink path under qlhome) to construct the relative path,
-                    ;; not (namestring script) which may resolve through symlinks to the cache directory
-                    (subseq (namestring (make-pathname :name (pathname-name script)
-                                                      :type (pathname-type script)
-                                                      :defaults ros-dir))
-                            (length (namestring qlhome)))))
-          #+(and sbcl (not win32)) (sb-posix:chmod to #o700)))))
+                      ;; Use ros-dir (the symlink path under qlhome) to construct the relative path,
+                      ;; not (namestring script) which may resolve through symlinks to the cache directory
+                      (subseq (namestring (make-pathname :name (pathname-name script)
+                                                        :type (pathname-type script)
+                                                        :defaults ros-dir))
+                              (length (namestring qlhome)))))
+            #+(and sbcl (not win32)) (sb-posix:chmod to #o700))))))
   (values))
 
 (defun install-release (release)
@@ -628,11 +648,35 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
         (multiple-value-prog1 (funcall worker source #'mark-installing)
           (when marked (delete-file marker)))))))
 
-(defun apply-qlfile-to-qlhome (qlfile qlhome &key ignore-lock projects concurrency)
+(defun remove-omitted-dists (omitted qlhome)
+  (let ((scripts nil))
+    (dolist (source omitted)
+      (unless (typep source '(or source-local source-asdf))
+        (let ((dist (source-dist-path source qlhome)))
+          (dolist (release (uiop:subdirectories (merge-pathnames "software/" dist)))
+            (dolist (script (uiop:directory-files (merge-pathnames "roswell/" release) "*.*"))
+              (pushnew (roswell-script-filename script) scripts :test #'equal)))
+          (remove-path dist))))
+    (dolist (script scripts)
+      (remove-path (merge-pathnames script (merge-pathnames "bin/" qlhome))))
+    scripts))
+
+(defun restore-kept-scripts (sources scripts qlhome)
+  (when scripts
+    (with-quicklisp-home qlhome
+      (with-package-functions #:ql-dist (find-dist installed-releases)
+        (dolist (source sources)
+          (unless (typep source '(or source-local source-asdf))
+            (dolist (release (installed-releases (find-dist (source-dist-name source))))
+              (install-release-roswell-scripts release :only scripts))))))))
+
+(defun apply-qlfile-to-qlhome (qlfile qlhome &key ignore-lock projects concurrency sources omitted)
   (check-type concurrency (or null (integer 0)))
-  (let ((sources (read-qlfile-for-install qlfile
-                                          :ignore-lock ignore-lock
-                                          :projects projects)))
+  (let* ((all-sources (or sources (read-qlfile-for-install qlfile
+                                                         :ignore-lock ignore-lock
+                                                         :projects projects)))
+         (sources (remove-if (lambda (source) (member source omitted)) all-sources))
+         (removed-scripts (remove-omitted-dists omitted qlhome)))
     (when projects
       (let ((missing (set-difference projects (mapcar #'source-project-name sources)
                                      :test #'string=)))
@@ -831,11 +875,13 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                          :if-does-not-exist :create
                          :if-exists :supersede)
       (dump-source-registry-conf out sources))
-    (write-qlfile-lock qlfile sources)
+    (restore-kept-scripts sources removed-scripts qlhome)
+    (write-qlfile-lock qlfile all-sources)
+    (write-omitted-development-entries qlhome (mapcar #'source-project-name omitted))
 
     (values)))
 
-(defun install-project (object &key (install-deps t) cache-directory concurrency)
+(defun install-project (object &key (install-deps t) no-dev cache-directory concurrency)
   (when cache-directory
     (initialize-cache (uiop:ensure-absolute-pathname
                        (uiop:ensure-directory-pathname cache-directory)
@@ -847,6 +893,7 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
       ((or symbol string)
        (install-project (asdf:find-system object)
                         :install-deps install-deps
+                        :no-dev no-dev
                         :cache-directory cache-directory
                         :concurrency concurrency))
       (asdf:system
@@ -854,10 +901,12 @@ exec /bin/sh \"$CURRENT/../~A\" \"$@\"
                        :quicklisp-home (asdf:system-relative-pathname
                                         object *qlot-directory*)
                        :install-deps install-deps
+                       :no-dev no-dev
                        :concurrency concurrency))
       (pathname
        (install-qlfile (ensure-qlfile-pathname object)
                        :install-deps install-deps
+                       :no-dev no-dev
                        :concurrency concurrency)))))
 
 (defun update-project (object &key projects

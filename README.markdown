@@ -457,12 +457,16 @@ Qlot stops with an error when the MD5 of a downloaded archive is not the one lis
 ```
 
 * `:overrides` lists the libraries whose source or version you choose.
-* `:dev-dependencies` lists the libraries used while developing. They are written and installed the same way, and a name can't be in both sections.
+* `:dev-dependencies` lists the libraries used while developing. They are written the same way as overrides and installed by default. A name can't be in both sections.
 * `:dists` lists the distributions, and the version of ASDF.
 
 Every section is optional. Comments start with `;`. `qlot2 init` creates a `qlfile` with `(:quicklisp :latest)` in `:dists`.
 
 ### Libraries
+
+Use `qlot2 install --no-dev` to omit development entries that none of the project's `.asd` files (including test systems), overrides, or other needed libraries require. A needed development library is installed at its declared source and version, even when the dependency names a different system it provides. `--no-dev` reads the `.asd` files even with `--no-deps` and fails if a required file cannot be read. It may fetch archives to determine which systems they provide.
+
+After a full install, `--no-dev` removes omitted dists, `:path` registry entries and their scripts from `.qlot`. Previously fetched Quicklisp dependencies stay on disk, and local source directories are untouched. The lock file keeps all entries, and `.qlot/no-dev.sexp` records the omitted names. Run `qlot2 install` without the option to restore the tools. `qlot2 bundle` follows the project's systems and skips omitted `:path` entries. The Lisp API accepts `(qlot:install :no-dev t)`.
 
 An entry of `:overrides` or `:dev-dependencies` is the project name followed by where it comes from.
 

@@ -13,6 +13,7 @@
                 #:lisp-file-dependencies)
   (:import-from #:qlot/utils/ql
                 #:parse-distinfo-stream
+                #:parse-space-delimited-stream
                 #:make-versioned-distinfo-url
                 #:make-versioned-distinfo-url-with-template)
   (:import-from #:qlot/utils/archive
@@ -32,6 +33,7 @@
   (:import-from #:ironclad)
   (:export #:releases.txt
            #:systems.txt
+           #:directory-system-entries
            #:get-distinfo-url
            #:extract-source-tarball
            #:write-source-distinfo))
@@ -129,6 +131,10 @@ Quicklisp expects this for proper installation of releases."
                                       (lisp-file-dependencies file))
                               :test 'equal
                               :from-end t)))))))))
+
+(defun directory-system-entries (directory)
+  (with-input-from-string (in (systems.txt "local" directory))
+    (parse-space-delimited-stream in)))
 
 (defun find-versioned-distinfo-url (available-versions-url version)
   (let ((stream

@@ -295,11 +295,14 @@ Run 'qlot2 COMMAND --help' for more information on a subcommand.
 
 (defun qlot-command-install (argv)
   (let ((install-deps t)
+        (no-dev nil)
         (cache nil)
         concurrency)
     (do-options (option argv)
       ("--no-deps"
        (setf install-deps nil))
+      ("--no-dev"
+       (setf no-dev t))
       (("--cache" cache-dir)
        (setf cache cache-dir))
       (("--jobs" jobs)
@@ -317,9 +320,16 @@ Run 'qlot2 COMMAND --help' for more information on a subcommand.
                "~&qlot2 install - Install libraries to './.qlot'.
 
 SYNOPSIS:
-    qlot2 install [--no-deps] [--cache DIRECTORY] [--no-cache]
+    qlot2 install [--no-dev] [--no-deps] [--cache DIRECTORY] [--no-cache]
 
 OPTIONS:
+    --no-dev
+        Skip development entries that the project (including tests), overrides
+        and their dependencies do not require. Keep needed entries at their declared
+        versions. Remove omitted dists, local registry entries and scripts from a
+        full install. Local source folders and previously fetched Quicklisp libraries
+        stay. Bundle skips omitted local entries too. The lock retains all entries.
+        Read system definitions even with --no-deps.
     --no-deps
         Don't install dependencies of all systems from the current directory.
     --cache [directory]
@@ -348,6 +358,7 @@ OPTIONS:
     (uiop:symbol-call '#:qlot/install '#:install-project
                       *default-pathname-defaults*
                       :install-deps install-deps
+                      :no-dev no-dev
                       :concurrency concurrency)))
 
 (defun qlot-command-update (argv)

@@ -122,7 +122,7 @@
                  (not (feature-conditional-dependency-p system-file system-name name)))
         (return-from unconditional-project-dependency-p t)))))
 
-(defun project-dependencies (project-root &key exclude ignore-directories)
+(defun project-dependencies (project-root &key exclude ignore-directories local-system-names)
   (with-package-functions #:ql-dist (find-system name)
     (let* ((all-dependencies '())
            (pis-already-seen-files '())
@@ -194,7 +194,11 @@
                              :test 'equal))
                       (setf pis-already-seen-files
                             (append pis-already-seen-files lisp-files))))))))
-          (let ((dependencies (remove-if-not #'find-system dependencies)))
+          (let ((dependencies (remove-if-not
+                               (lambda (name)
+                                 (and (not (member name local-system-names :test #'equal))
+                                      (find-system name)))
+                               dependencies)))
             (debug-log "'~A' requires ~S" system-name dependencies)
             (setf all-dependencies
                   (nconc all-dependencies dependencies)))))
@@ -205,7 +209,8 @@
                      (or (find-system system-name)
                          (find-system (asdf:primary-system-name system-name))))
                    (system-dependencies (system-name)
-                     (unless (gethash system-name already-seen)
+                     (unless (or (gethash system-name already-seen)
+                                 (member system-name local-system-names :test #'equal))
                        (setf (gethash system-name already-seen) t)
                        (let ((system (find-system-with-fallback system-name)))
                          (when system

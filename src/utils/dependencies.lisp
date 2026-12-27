@@ -15,7 +15,7 @@
 (in-package #:qlot/utils/dependencies)
 
 (defun project-dependencies-in-child-process (project-root quicklisp-home
-                                              &key exclude ignore-directories local-project-paths)
+                                              &key exclude ignore-directories local-project-paths local-system-names)
   (uiop:with-temporary-file (:pathname tmp)
     (run-lisp `((load ,(merge-pathnames #P"setup.lisp" quicklisp-home))
                 ;; Not there if .qlot/ was made by an earlier Qlot
@@ -36,10 +36,12 @@
                            (uiop:symbol-call '#:ql-dist '#:name cl-user::dep))
                          (nconc
                           (project-dependencies ,project-root :exclude (list ,@exclude)
-                                                :ignore-directories (list ,@ignore-directories))
+                                                :ignore-directories (list ,@ignore-directories)
+                                                :local-system-names (list ,@local-system-names))
                           ,@(mapcar (lambda (path)
                                       `(project-dependencies ,path
-                                                             :ignore-directories (list ,@ignore-directories)))
+                                                             :ignore-directories (list ,@ignore-directories)
+                                                             :local-system-names (list ,@local-system-names)))
                                     local-project-paths)))
                         :test 'equal
                         :from-end t)
