@@ -3,6 +3,8 @@
   (:import-from #:qlot/source/base
                 #:source
                 #:source-project-name
+                #:source-initargs
+                #:source-defrost-args
                 #:source-version
                 #:source-dist-name)
   (:import-from #:qlot/source/ql
@@ -15,7 +17,11 @@
                 #:source-ultralisp)
   (:import-from #:qlot/source/dist
                 #:source-dist
-                #:source-distribution)
+                #:source-distribution
+                #:source-dist-project
+                #:source-distinfo-url)
+  (:import-from #:ironclad)
+  (:import-from #:babel)
   (:import-from #:qlot/source/git
                 #:source-git
                 #:source-git-remote-url
@@ -91,10 +97,10 @@
   (merge-pathnames "VERSION" *cache-directory*))
 
 (defun metadata-directory ()
-  (merge-pathnames "metadata/" *cache-directory*))
+  (merge-pathnames "metadata-v2/" *cache-directory*))
 
 (defun sources-directory ()
-  (merge-pathnames "sources/" *cache-directory*))
+  (merge-pathnames "sources-v2/" *cache-directory*))
 
 (defun initialize-cache (&optional directory)
   "Set up the cache in DIRECTORY, else in QLOT_CACHE_DIRECTORY, else in *CACHE-DIRECTORY*."
@@ -168,7 +174,9 @@
   (dolist (directory (list (metadata-directory)
                            (sources-directory)
                            (releases-directory)))
-    (delete-directory-tree directory)))
+    (delete-directory-tree directory))
+  (dolist (name '("metadata/" "sources/" "releases/"))
+    (delete-directory-tree (merge-pathnames name *cache-directory*))))
 
 (defun cleanup-orphaned-staging ()
   (flet ((staging-directories (base)
@@ -201,30 +209,60 @@ and dist sources do not install releases during dist installation."
   (or (source-uses-release-level-cache-p source)
       (typep source 'source-dist)))
 
+(defun valid-source-dir-name-p (name)
+  (and (stringp name)
+       (not (member name '("" "." "..") :test #'string=))
+       (not (find #\/ name))
+       (not (find #\\ name))))
+
+(defun valid-cache-component-p (value)
+  (and (valid-source-dir-name-p value)
+       (not (uiop:string-suffix-p value ".staging"))))
+
+(defmethod cache-key :around ((source source))
+  (when (and (valid-cache-component-p (source-project-name source))
+             (or (not (slot-boundp source 'qlot/source/base::version))
+                 (valid-cache-component-p (source-version source))))
+    (call-next-method)))
+
+(defun supplied-distinfo-url (source)
+  (getf (source-defrost-args source) :distinfo
+        (getf (source-initargs source) :distinfo)))
+
+(defun dist-url-digest (source distinfo)
+  (ironclad:byte-array-to-hex-string
+   (ironclad:digest-sequence
+    :sha256
+    (babel:string-to-octets
+     (with-standard-io-syntax
+       (prin1-to-string (list (scrub-url-credentials (source-distribution source))
+                              (scrub-url-credentials distinfo))))
+     :encoding :utf-8))))
+
+(defun dist-project-cache-key (source name distinfo)
+  (when (and (valid-cache-component-p name)
+             (slot-boundp source 'qlot/source/base::version))
+    (append (list "ql")
+            (when (or distinfo (typep source 'source-ql-dist))
+              (list (dist-url-digest source distinfo)))
+            (list name
+                  (format nil "~A-~A" (source-project-name source)
+                          (source-version source))))))
+
 (defmethod cache-key ((source source-ql))
-  (when (slot-boundp source 'qlot/source/base::version)
-    (list "ql" "quicklisp"
-          (format nil "~A-~A"
-                  (source-project-name source)
-                  (source-version source)))))
+  (dist-project-cache-key source "quicklisp" (supplied-distinfo-url source)))
 
 (defmethod cache-key ((source source-ql-dist))
-  (when (slot-boundp source 'qlot/source/base::version)
-    (list "ql" (source-ql-dist-dist-name source)
-          (format nil "~A-~A"
-                  (source-project-name source)
-                  (source-version source)))))
+  (dist-project-cache-key source (source-ql-dist-dist-name source)
+                          (source-distinfo-url source)))
 
 (defmethod cache-key ((source source-ultralisp))
-  (when (slot-boundp source 'qlot/source/base::version)
-    (list "ql" "ultralisp"
-          (format nil "~A-~A"
-                  (source-project-name source)
-                  (source-version source)))))
+  (dist-project-cache-key source "ultralisp" (supplied-distinfo-url source)))
 
 (defmethod cache-key ((source source-dist))
   (when (slot-boundp source 'qlot/source/base::version)
     (list "dist"
+          (dist-url-digest source (supplied-distinfo-url source))
           (source-dist-name source)
           (source-version source))))
 
@@ -343,7 +381,8 @@ The cached metadata names the project, so it can't serve a source under another 
     ((typep source 'source-http)
      (url-has-credentials-p (source-http-url source)))
     ((typep source '(or source-dist source-ql-dist))
-     (url-has-credentials-p (source-distribution source)))
+     (or (url-has-credentials-p (source-distribution source))
+         (url-has-credentials-p (source-distinfo-url source))))
     (t nil)))
 
 (defun source-credentials-prevent-cache-p (source)
@@ -352,12 +391,6 @@ The cached metadata names the project, so it can't serve a source under another 
       (source-has-credentials-p source)))
 
 (defparameter +metadata-files+ '("distinfo.txt" "systems.txt" "releases.txt"))
-
-(defun valid-source-dir-name-p (name)
-  (and (stringp name)
-       (not (member name '("" "." "..") :test #'string=))
-       (not (find #\/ name))
-       (not (find #\\ name))))
 
 (defun cached-release-prefixes (metadata-cache)
   (when (and metadata-cache (uiop:directory-exists-p metadata-cache))
@@ -551,32 +584,34 @@ and unpacks a release into software/, through any link left there."
   "Restore SOURCE into DIST-PATH from cache. Returns T on success, NIL on fallback."
   (let ((restored-paths nil))
     (handler-case
-        (with-cache-lock (:shared)
-          (let ((metadata-cache (cache-metadata-path source))
-                (sources-cache (cache-sources-path source)))
-            (funcall mark-installing)
-            (ensure-directories-exist dist-path)
-            (discard-installed-state dist-path)
-            ;; copy metadata files
-            (dolist (file +metadata-files+)
-              (let ((src (merge-pathnames file metadata-cache))
-                    (dst (merge-pathnames file dist-path)))
-                (uiop:delete-file-if-exists dst)
-                (uiop:copy-file src dst)))
-            (unless (source-metadata-only-cache-p source)
-              (let ((software-dir (merge-pathnames "software/" dist-path)))
-                (ensure-directories-exist software-dir)
-                (when (and sources-cache (uiop:directory-exists-p sources-cache))
-                  (dolist (project-dir (cached-source-directories metadata-cache sources-cache))
-                    (let* ((dir-name (car (last (pathname-directory project-dir))))
-                           (link-path (merge-pathnames
-                                       (make-pathname :directory (list :relative dir-name))
-                                       software-dir)))
-                      (create-symlink project-dir link-path)
-                      (push link-path restored-paths))))
-                (when restored-paths
-                  (create-install-markers dist-path))))
-            t))
+        (let ((metadata-cache (cache-metadata-path source)))
+          (unless metadata-cache
+            (return-from restore-from-cache))
+          (with-cache-lock (:shared)
+            (let ((sources-cache (cache-sources-path source)))
+              (funcall mark-installing)
+              (ensure-directories-exist dist-path)
+              (discard-installed-state dist-path)
+              ;; copy metadata files
+              (dolist (file +metadata-files+)
+                (let ((src (merge-pathnames file metadata-cache))
+                      (dst (merge-pathnames file dist-path)))
+                  (uiop:delete-file-if-exists dst)
+                  (uiop:copy-file src dst)))
+              (unless (source-metadata-only-cache-p source)
+                (let ((software-dir (merge-pathnames "software/" dist-path)))
+                  (ensure-directories-exist software-dir)
+                  (when (and sources-cache (uiop:directory-exists-p sources-cache))
+                    (dolist (project-dir (cached-source-directories metadata-cache sources-cache))
+                      (let* ((dir-name (car (last (pathname-directory project-dir))))
+                             (link-path (merge-pathnames
+                                         (make-pathname :directory (list :relative dir-name))
+                                         software-dir)))
+                        (create-symlink project-dir link-path)
+                        (push link-path restored-paths))))
+                  (when restored-paths
+                    (create-install-markers dist-path))))
+              t)))
       ((or file-error type-error) (e)
         (warn-masked "Cache for ~A is unusable, will reinstall: ~A"
                      (source-project-name source) e)
@@ -658,6 +693,8 @@ Returns T unless one of them is left only in the cache."
   (let ((metadata-cache (cache-metadata-path source))
         (sources-cache (unless (source-metadata-only-cache-p source)
                          (cache-sources-path source))))
+    (unless metadata-cache
+      (return-from save-to-cache-impl))
     (with-cache-lock (:exclusive)
       (when (cache-exists-p source)
         ;; ensure local software points at cache if someone else wrote it

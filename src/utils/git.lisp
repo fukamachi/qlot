@@ -8,7 +8,10 @@
                 #:tmp-directory
                 #:delete-tmp-directory)
   (:import-from #:qlot/credentials
-                #:string-octets)
+                #:string-octets
+                #:*url-secrets*
+                #:url-secrets-table
+                #:mask-credentials)
   (:import-from #:qlot/local-init/cache-core
                 #:delete-directory-tree)
   (:import-from #:qlot/utils
@@ -116,12 +119,16 @@ else printf '%s\\npassword=\\n' \"$original\"; fi; }; f" path)
     (case status
       (0 nil)
       (1 (list "-c" (format nil "http.~A.followRedirects=true" key)))
-      (otherwise (error "Unable to read git configuration: ~A" stderr)))))
+      (otherwise (error "Unable to read git configuration: ~A" (mask-credentials stderr))))))
 
 (defun call-with-git-access (remote-url function &key directory submodule)
+  (let ((*url-secrets* (url-secrets-table remote-url)))
+    (call-with-git-access-options remote-url function directory submodule)))
+
+(defun call-with-git-access-options (remote-url function directory submodule)
   (multiple-value-bind (url user value) (git-http-url remote-url)
     (unless user
-      (return-from call-with-git-access (funcall function url nil)))
+      (return-from call-with-git-access-options (funcall function url nil)))
     (let* ((directory-args (when directory (list "-C" (uiop:native-namestring directory))))
            (effective-url (string-right-trim '(#\Newline #\Return)
                                            (safety-shell-command "git"
@@ -129,7 +136,7 @@ else printf '%s\\npassword=\\n' \"$original\"; fi; }; f" path)
                                                                          (list "ls-remote" "--get-url" url)))))
            (key (git-http-key effective-url submodule)))
       (unless key
-        (return-from call-with-git-access (funcall function url nil)))
+        (return-from call-with-git-access-options (funcall function url nil)))
       (#+(and sbcl (not (or win32 mswindows))) sb-sys:without-interrupts
        #-(and sbcl (not (or win32 mswindows))) progn
         (let ((tmp (git-access-directory)))

@@ -77,7 +77,7 @@ Return its output, and as the second value whether it succeeded."
        (qlot/local-init/cache::restore-release-from-cache
         \"example.org/dist\" \"lib\" \"md5\" other \"lib-1\")
        (assert (uiop:subpathp (truename (merge-pathnames \"lib-1/lib.asd\" other))
-                              (truename (merge-pathnames \"cache/releases/\" root))))
+                              (truename (merge-pathnames \"cache/releases-v2/\" root))))
        (assert (equal \"lib\" (uiop:read-file-string asd)))))")
 
 #+(and sbcl (not win32))
