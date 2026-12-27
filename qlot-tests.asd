@@ -22,6 +22,7 @@
                "qlot-tests/server"
                "qlot-tests/install/quicklisp"
                "qlot-tests/install/cache"
+               "qlot-tests/install/retry"
                "qlot-tests/install"
                "qlot-tests/prefetch"
                "qlot-tests/archive-md5"
