@@ -470,7 +470,7 @@ START is where the section opens."
                  (if (member head *section-names*)
                      (multiple-value-bind (section-entries end)
                          (read-section reader head pos head-end)
-                       (push (list head head-end (1- end)) (reader-sections reader))
+                       (push (list head head-end (1- end) pos) (reader-sections reader))
                        (setf entries (append entries section-entries)
                              pos end))
                      (refuse-outside reader pos head head-end))))))
