@@ -15,6 +15,11 @@
                 #:qlot-error)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
+  (:import-from #:qlot-tests/cli
+                #:run-cli #:install-empty-quicklisp-dist #:call-with-environment
+                #:*offline-quicklisp*)
+  (:import-from #:qlot/utils/ql
+                #:with-quicklisp-home)
   (:import-from #:qlot/http)
   (:import-from #:qlot/utils/shell)
   (:import-from #:qlot-tests/archive-cases
@@ -241,3 +246,51 @@
                                                     :ref ref)
                                        destination)
                         "git-project")))))))
+
+(deftest http-archive-layout
+  (dolist (layout '(:implicit :explicit :flat :flat-dot :flat-subdir :empty))
+    (testing (format nil "HTTP archive layout ~A" layout)
+      (with-tmp-directory (root)
+        (install-empty-quicklisp-dist root)
+        (let* ((home (merge-pathnames ".qlot/" root))
+               (library (merge-pathnames "dists/mylib/software/mylib-1.0/" home))
+               (prefix (if (member layout '(:flat :flat-dot :flat-subdir)) "" "mylib-1.0/"))
+               (entries (append
+                         (case layout
+                           (:explicit (list (tar-entry :directory prefix)))
+                           (:flat-dot (list (tar-entry :directory "./")))
+                           (:flat-subdir (list (tar-entry :directory "src/")))
+                           (otherwise nil))
+                         (unless (eq layout :empty)
+                           (list (tar-entry :file (concatenate 'string prefix "mylib.asd")
+                                            :content "(asdf:defsystem \"mylib\" :components ((:file \"src/a\")))")
+                                 (tar-entry :file (concatenate 'string prefix "src/a.lisp")
+                                            :content "(in-package :cl-user)"))))))
+          (with-open-file (out (merge-pathnames "qlfile" root) :direction :output)
+            (format out "(:qlot \"2.0\")~%(:dists (:dist \"quicklisp\" ~S))~%(:overrides (\"mylib\" :http \"https://example.invalid/mylib.tgz\"))~%"
+                    *offline-quicklisp*))
+          (call-with-environment
+           (list (cons "QLOT_NO_CACHE" "1"))
+           (lambda ()
+             (call-with-fetch
+              (lambda (url file &rest args)
+                (declare (ignore args))
+                (assert (string= url "https://example.invalid/mylib.tgz"))
+                (write-tarball file entries))
+              (lambda ()
+                (multiple-value-bind (status output)
+                    (run-cli root "install" "--no-deps" "--jobs" "1")
+                  (cond
+                    ((member layout '(:implicit :explicit))
+                     (ok (null status) output)
+                     (ok (file-content library "mylib.asd"))
+                     (ok (file-content library "src/a.lisp"))
+                     (with-quicklisp-home home
+                       (ok (uiop:symbol-call :ql-dist :find-system "mylib"))))
+                    ((eq layout :empty)
+                     (ok (null status) output))
+                    (t
+                     (ok (eql status -1) output)
+                     (ok (search "Archive for mylib" output))
+                     (ng (search "Unexpected error" output))
+                     (ng (uiop:directory-exists-p (merge-pathnames "dists/mylib/" home)))))))))))))))

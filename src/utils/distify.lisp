@@ -19,6 +19,7 @@
   (:import-from #:qlot/utils/archive
                 #:extract-tarball)
   (:import-from #:qlot/errors
+                #:qlot-simple-error
                 #:unsafe-archive-entry
                 #:unsafe-archive-entry-name
                 #:unsafe-archive-entry-reason)
@@ -215,4 +216,18 @@ An error for a refused entry names SOURCE."
                             :name (unsafe-archive-entry-name e)
                             :reason (unsafe-archive-entry-reason e)
                             :source-name (source-project-name source)))))
-    (extract-tarball tarball destination)))
+    (let ((first-entry (extract-tarball tarball destination)))
+      (let ((directories (uiop:subdirectories destination))
+            (files (uiop:directory-files destination)))
+        (cond
+          ((and (null files) (= (length directories) 1))
+           (first directories))
+          ((and (member first-entry directories :test #'uiop:pathname-equal)
+                (not (find "asd" files :key #'pathname-type :test #'equal)))
+           first-entry)
+          ((and (null files) (null directories))
+           first-entry)
+          (t
+           (error 'qlot-simple-error
+                  :format-control "Archive for ~A has no usable top-level directory."
+                  :format-arguments (list (source-project-name source)))))))))
