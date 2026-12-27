@@ -41,7 +41,7 @@
                                 (and (not (ip-address-p host))
                                      (uiop:string-suffix-p (string-downcase host)
                                                            (format nil ".~(~A~)" entry)))))))
-                   (uiop:split-string no-proxy :separator ","))))))
+                   (uiop:split-string no-proxy :separator '(#\, #\Space #\Tab)))))))
 
 (defun add-default-scheme (proxy)
   "Put http:// in front of PROXY when it has no scheme, as curl does."

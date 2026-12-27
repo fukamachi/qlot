@@ -3,6 +3,8 @@
   (:import-from #:qlot/logger
                 #:*debug*
                 #:debug-log)
+  #-sbcl
+  (:import-from #:babel)
   (:import-from #:qlot/credentials
                 #:mask-credentials)
   (:export #:safety-shell-command
@@ -35,11 +37,6 @@
                (slot-value condition 'stderr)))
       stream))))
 
-;; A command can write bytes that are not UTF-8, such as a file name
-(defparameter *stderr-external-format*
-  #+sbcl '(:utf-8 :replacement #\?)
-  #-sbcl uiop:*utf-8-external-format*)
-
 (defun safety-shell-command (program args &key (output :string))
   (setf args (mapcar #'princ-to-string args))
   (let ((display-args (mapcar #'mask-credentials args)))
@@ -47,9 +44,14 @@
     (uiop:with-temporary-file (:pathname stderr-file
                                          :stream stderr
                                          :direction :io
-                                         :external-format *stderr-external-format*)
+                                         :element-type '(unsigned-byte 8))
       (flet ((read-stderr ()
-               (let ((text (mask-credentials (uiop:slurp-stream-string stderr))))
+               (let* ((octets (make-array (file-length stderr) :element-type '(unsigned-byte 8)))
+                      (count (read-sequence octets stderr))
+                      (text (mask-credentials
+                             #+sbcl (sb-ext:octets-to-string octets :end count
+                                                           :external-format '(:utf-8 :replacement #\?))
+                             #-sbcl (babel:octets-to-string octets :end count :encoding :utf-8 :errorp nil))))
                  (when *debug*
                    (write-string text *error-output*)
                    (finish-output *error-output*))
