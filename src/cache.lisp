@@ -229,8 +229,10 @@ and dist sources do not install releases during dist installation."
     :sha256
     (babel:string-to-octets
      (with-standard-io-syntax
-       (prin1-to-string (list (scrub-url-credentials (source-distribution source))
-                              (scrub-url-credentials distinfo))))
+       ;; Printed readably, a base string differs from a character string with the same text
+       (let ((*print-readably* nil))
+         (prin1-to-string (list (scrub-url-credentials (source-distribution source))
+                                (scrub-url-credentials distinfo)))))
      :encoding :utf-8))))
 
 (defun dist-project-cache-key (source name distinfo)
