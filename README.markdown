@@ -468,6 +468,8 @@ Use `qlot2 install --no-dev` to omit development entries that none of the projec
 
 After a full install, `--no-dev` removes omitted dists, `:path` registry entries and their scripts from `.qlot`. Previously fetched Quicklisp dependencies stay on disk, and local source directories are untouched. The lock file keeps all entries, and `.qlot/no-dev.sexp` records the omitted names. Run `qlot2 install` without the option to restore the tools. `qlot2 bundle` follows the project's systems and skips omitted `:path` entries. The Lisp API accepts `(qlot:install :no-dev t)`.
 
+After `qlot2 install --no-dev`, run `qlot2 check --no-dev` to read the project's `.asd` files again and check the needed libraries. Plain `qlot2 check` reports the omitted entries as missing. `qlot2 exec` uses the recorded omissions without reading the `.asd` files again, so run `check --no-dev` to detect new dependencies on omitted tools. While the omission record exists, the repair hint for a version difference is `qlot2 install --no-dev`. `qlot2 outdated` skips omitted entries. If a system disappears from a local path, the locked dist can supply it when its release is installed. Run `qlot2 install --no-dev` to install a missing release. The Lisp API accepts `(qlot:check :no-dev t)`.
+
 An entry of `:overrides` or `:dev-dependencies` is the project name followed by where it comes from.
 
 #### Quicklisp
