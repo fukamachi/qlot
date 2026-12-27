@@ -238,7 +238,10 @@ case_install_sh_keeps_qlot() {
     rm "$dir/bin/qlot2"
   done
   mkdir -p "$dir/delegate/scripts"
-  printf '#!/bin/sh\necho "personal-$PERSONAL_SETTING"\n' > "$dir/delegate/scripts/run.sh"
+  cat > "$dir/delegate/scripts/run.sh" <<'STUB'
+#!/bin/sh
+echo "personal-$PERSONAL_SETTING"
+STUB
   chmod +x "$dir/delegate/scripts/run.sh"
   for delegate in "$dir/delegate" "$dir/tree"; do
     printf '#!/bin/sh\nexport PERSONAL_SETTING=custom\nexec %s/scripts/run.sh "$@"\n' "$delegate" > "$dir/bin/qlot2"
