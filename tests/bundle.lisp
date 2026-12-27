@@ -11,7 +11,6 @@
                 #:symlink-p)
   (:import-from #:qlot-tests/cli)
   (:import-from #:qlot/install/quicklisp)
-  (:import-from #:qlot/utils/shell)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory))
 (in-package #:qlot-tests/bundle)
@@ -279,25 +278,35 @@
       (with-open-file (stream (merge-pathnames "app.asd" root) :direction :output)
         (write-line "(defsystem \"app\")" stream))
       (dotimes (attempt 2)
-        (ok (handler-case
-                (progn
-                  (qlot/utils/shell:run-lisp
-                   `((setf asdf:*central-registry*
-                            ',(mapcar #'pathname (qlot-tests/cli::known-system-source-directories)))
-                     (asdf:load-system :qlot/cli)
-                     (asdf:load-system :qlot/bundle)
-                     (load ,(merge-pathnames ".qlot/setup.lisp" root))
-                     (setf (symbol-function (find-symbol "BUNDLE-SYSTEMS" "QL"))
-                           (lambda (&rest cl-user::args)
-                             (declare (ignore cl-user::args))
-                             (ensure-directories-exist ,(merge-pathnames "software/partial/" out))
-                             (sb-ext:exit :abort t :code 42)))
-                     (setf *default-pathname-defaults* ,root)
-                     (qlot/cli:qlot-command "bundle" "--output" "out/"))
-                   :output :string)
-                  nil)
-              (qlot/utils/shell:shell-command-error (e)
-                (ok (= 42 (slot-value e 'qlot/utils/shell::code)) (princ-to-string e)))))
+        (let* ((directory-forms
+                 (format nil "~{(:directory ~S)~^ ~}"
+                         (qlot-tests/cli::known-system-source-directories)))
+               (src-reg
+                 (format nil
+                   "(asdf:initialize-source-registry '(:source-registry ~A :ignore-inherited-configuration))"
+                   directory-forms))
+               (lisp-args
+                 (list "--noinform" "--non-interactive"
+                       "--eval" "(require :asdf)"
+                       "--eval" src-reg
+                       "--eval" "(asdf:load-system :qlot/cli)"
+                       "--eval" "(asdf:load-system :qlot/bundle)"
+                       "--load" (namestring (merge-pathnames ".qlot/setup.lisp" root))
+                       "--eval"
+                       (prin1-to-string
+                        `(setf (symbol-function (find-symbol "BUNDLE-SYSTEMS" "QL"))
+                               (lambda (&rest cl-user::args)
+                                 (declare (ignore cl-user::args))
+                                 (ensure-directories-exist ,(merge-pathnames "software/partial/" out))
+                                 (sb-ext:exit :abort t :code 42))))
+                       "--eval" (prin1-to-string `(setf *default-pathname-defaults* ,root))
+                       "--eval" "(qlot/cli:qlot-command \"bundle\" \"--output\" \"out/\")")))
+          (multiple-value-bind (output error-output status)
+              (uiop:run-program (qlot-tests/cli::child-lisp-command lisp-args)
+                                :output :string
+                                :error-output :string
+                                :ignore-error-status t)
+            (ok (eql status 42) (format nil "~A~A" output error-output))))
         (ok (uiop:directory-exists-p (merge-pathnames "software/partial/" out)))
         (dotimes (i 2)
           (multiple-value-bind (status output)
