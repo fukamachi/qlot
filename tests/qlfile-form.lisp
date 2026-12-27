@@ -181,6 +181,7 @@
     (("(:overrides" "  asdf 3.3.5)") 3 "(:dists (:asdf \"3.3.5\"))" "old syntax" "outside of")
     (("(:overrides" "  asdf 3.3.5" ")") 3 "(:dists (:asdf \"3.3.5\"))" "old syntax" "outside of")
     (("local rove ~/Programs/lib/rove") 2 "(:overrides (\"rove\" :path \"~/Programs/lib/rove\"))" "old syntax")
+    (("(:overrides" "local x ../x)" "(:|") 3 "(\"x\" :path \"../x\"))" "old syntax")
     (("local rove C:\\lib\\rove\\") 2 "(:overrides (\"rove\" :path \"C:\\\\lib\\\\rove\\\\\"))" "old syntax")
     (("(:overrides" "  \"a\")") 3 "(\"a\"))" "An entry is a list")
     (("(:overrides" "  what is this)") 3 "(\"NAME\"))" "Not an entry")
@@ -516,6 +517,10 @@ status (NIL when it returns) and everything it printed."
                            '("(:qlot \"2.0\")" "(:overrides (\"a\") (\"b\"))"))
                      (list '("(:qlot \"2.0\") :overrides (\"a\"))")
                            '("(:qlot \"2.0\") (:overrides (\"a\"))"))
+                     (list '("(:qlot \"2.0\")" "(:overrides" " local x ../x)"
+                             "(:dev-dependencies" " local y ../y))")
+                           '("(:qlot \"2.0\")" "(:overrides" "(\"x\" :path \"../x\"))"
+                             "(:dev-dependencies" "(\"y\" :path \"../y)\"))"))
                      (list a (cons full a))
                      (list '("#| about" "|# (:overrides (\"a\"))")
                            (list full "#| about" "|# (:overrides (\"a\"))")))

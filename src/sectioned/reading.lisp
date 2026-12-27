@@ -409,7 +409,7 @@ START is where the section opens."
            (push (list name pos entry end) entries)
            (setf pos end)))
         (otherwise
-         (refuse-old-line reader pos name))))))
+         (refuse-old-line reader pos name (list* :qlot :qlot-version *section-names*)))))))
 
 (defun refuse-outside (reader pos head head-end)
   "Refuse the list at POS, whose first element HEAD ends at HEAD-END and isn't a section."

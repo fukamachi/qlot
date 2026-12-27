@@ -153,9 +153,10 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (:sharp (setf pos (line-end content pos)))
           (otherwise (setf pos end)))))))
 
-(defun list-end (content start &optional (depth 0))
-  "Scan from START with DEPTH open parentheses. Return the position after the matching close, or NIL."
-  (let ((pos start))
+(defun list-end (content start)
+  "Return the position after the ')' closing the list at START, or NIL if there's none."
+  (let ((depth 0)
+        (pos start))
     (loop
       (multiple-value-bind (kind end) (scan content pos)
         (case kind
@@ -371,16 +372,48 @@ The ')'s which closed the section there are kept."
       "(:dist \"https://URL\")"
       "(\"NAME\")"))
 
-(defun refuse-old-line (reader pos section)
+(defun trailing-unmatched-close-p (line)
+  (and (< (count #\( line) (count #\) line))
+       (char= (char line (1- (length line))) #\))))
+
+(defun section-boundary-p (content pos boundaries)
+  (let ((head (if (char= (char content pos) #\()
+                  (skip-blank content (1+ pos))
+                  pos)))
+    (and (< head (length content))
+         (char= (char content head) #\:)
+         (member (handler-case
+                     (with-qlfile-syntax (read-from-string content nil nil :start head))
+                   (reader-error () nil)
+                   (end-of-file () nil))
+                 boundaries))))
+
+(defun section-closes-later-p (content pos boundaries)
+  (loop
+    (setf pos (skip-blank content pos :line-comments '(#\; #\#)))
+    (when (or (= pos (length content))
+              (section-boundary-p content pos boundaries))
+      (return nil))
+    (case (char content pos)
+      (#\) (return t))
+      (#\( (setf pos (list-end content pos))
+           (unless pos (return nil)))
+      (otherwise
+       (let* ((end (line-end content pos))
+              (line (string-right-trim *whitespaces* (trim-comment (subseq content pos end)))))
+         (when (trailing-unmatched-close-p line)
+           (return t))
+         (setf pos end))))))
+
+(defun refuse-old-line (reader pos section &optional boundaries)
   "Refuse the text at POS which isn't a list, telling what to write in SECTION (NIL outside of any)."
   (let* ((content (reader-content reader))
          (end (or (position #\Newline content :start pos) (length content)))
          (line (string-trim *whitespaces* (subseq content pos end)))
          (definition (string-right-trim *whitespaces* (trim-comment line)))
          (body (if (and section
-                        (< (count #\( definition) (count #\) definition))
-                        (char= (char definition (1- (length definition))) #\))
-                        (not (list-end content end 1)))
+                        (trailing-unmatched-close-p definition)
+                        (not (section-closes-later-p content end boundaries)))
                    (string-right-trim *whitespaces*
                                       (subseq definition 0 (1- (length definition))))
                    definition)))
