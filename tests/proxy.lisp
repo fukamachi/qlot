@@ -3,7 +3,11 @@
         #:rove)
   (:import-from #:qlot/proxy
                 #:*proxy*
-                #:proxy-for))
+                #:proxy-for)
+  (:import-from #:qlot/http)
+  (:import-from #:dexador)
+  (:import-from #:quri)
+  (:import-from #:flexi-streams))
 (in-package #:qlot-tests/proxy)
 
 (defun restore-env (name value)
@@ -69,3 +73,51 @@
     (with-env (("https_proxy" . "127.0.0.1:3128")
                ("no_proxy" . "example.com"))
       (ok (null (proxy-for "https://example.com/"))))))
+
+(deftest no-proxy-space-separated
+  (let ((*proxy* "http://proxy.test:3128"))
+    (dolist (entries (list "other.test example.com" " other.test, example.com  "
+                          (format nil "other.test~Cexample.com" #\Tab)))
+      (call-with-env `(("no_proxy" . ,entries))
+                     (lambda ()
+                       (ok (null (proxy-for "http://example.com/")))
+                       (ok (null (proxy-for "https://other.test/")))
+                       (ok (equal (proxy-for "http://unmatched.test/") *proxy*)))))))
+
+(deftest redirect-reselects-proxy
+  (let ((*proxy* "http://proxy.test:3128")
+        (original (symbol-function 'dex:get))
+        (auth '("user" . "password")))
+    (with-env (("no_proxy" . "direct.test")
+               ("https_proxy" . "https://secure-proxy.test:3128"))
+      (unwind-protect
+           (dolist (example '(("http://proxied.test/start" "http://direct.test/final" nil)
+                              ("http://direct.test/start" "http://proxied.test/final" nil)
+                              ("http://proxied.test/start" "https://proxied.test/final" nil)
+                              ("http://proxied.test/start" "/final" t)))
+             (destructuring-bind (start location same-origin) example
+               (let ((requests nil)
+                     (destination (quri:render-uri (quri:merge-uris location start))))
+                 (setf (symbol-function 'dex:get)
+                       (lambda (url &key proxy basic-auth (max-redirects 5) &allow-other-keys)
+                         (let ((url (quri:render-uri (quri:uri url)))
+                               (headers (make-hash-table :test 'equal)))
+                           (push (list url proxy basic-auth) requests)
+                           (cond
+                             ((and (equal url start) (zerop max-redirects))
+                              (setf (gethash "location" headers) location)
+                              (setf (gethash "content-length" headers) "0")
+                              (values (flexi-streams:make-in-memory-input-stream
+                                       (make-array 0 :element-type '(unsigned-byte 8)))
+                                      302 headers (quri:uri url)))
+                             (t
+                              (values (flexi-streams:make-in-memory-input-stream
+                                       (make-array 2 :element-type '(unsigned-byte 8)
+                                                     :initial-contents '(111 107)))
+                                      200 headers (quri:uri destination)))))))
+                 (ok (equalp (qlot/http:get start :force-binary t :basic-auth auth) #(111 107)))
+                 (ok (equal (reverse requests)
+                            (list (list start (proxy-for start) auth)
+                                  (list destination (proxy-for destination)
+                                        (when same-origin auth))))))))
+        (setf (symbol-function 'dex:get) original)))))

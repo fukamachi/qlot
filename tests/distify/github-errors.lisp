@@ -16,7 +16,8 @@
   (:import-from #:qlot/http)
   (:import-from #:dexador)
   (:import-from #:quri)
-  (:import-from #:local-time))
+  (:import-from #:local-time)
+  (:import-from #:flexi-streams))
 (in-package #:qlot-tests/distify/github-errors)
 
 (defparameter *repository* "test-owner/test-repo")
@@ -211,3 +212,25 @@
 (deftest missing-or-empty-default-head
   (dolist (status '(404 409))
     (check-simple-error (api-error (failing-request status)) *repository*)))
+
+(deftest api-forbidden-with-headerless-binary-stream
+  (let ((original (symbol-function 'dex:get)))
+    (unwind-protect
+         (dolist (message '("" "Forbidden" "Secondary rate limit exceeded"))
+           (setf (symbol-function 'dex:get)
+                 (lambda (url &rest args)
+                   (declare (ignore args))
+                   (dex:http-request-failed
+                    403 :headers (make-hash-table :test 'equal)
+                    :body (flexi-streams:make-in-memory-input-stream
+                           (map '(vector (unsigned-byte 8)) #'char-code message))
+                    :uri (quri:uri url))))
+           (with-tmp-directory (destination)
+             (let ((condition (handler-case
+                                  (distify-github (make-source :github *repository*)
+                                                  destination :distinfo-only t)
+                                (error (e) e))))
+               (if (search "Secondary rate limit" message)
+                   (ok (typep condition 'github-ratelimit-error))
+                   (check-simple-error condition *repository*)))))
+      (setf (symbol-function 'dex:get) original))))

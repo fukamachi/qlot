@@ -8,6 +8,7 @@
   (:import-from #:qlot/credentials
                 #:mask-credentials)
   (:import-from #:dexador)
+  (:import-from #:quri)
   (:import-from #:flexi-streams)
   (:import-from #:trivial-gray-streams
                 #:fundamental-character-output-stream
@@ -145,7 +146,7 @@
             (decode-response (response-octets body (dex:response-status condition) headers url)
                              headers)))))
 
-(defun request-stream (url args)
+(defun request-once (url args)
   (flet ((request ()
            (with-masked-output ()
              (handler-bind ((dex:http-request-failed
@@ -154,6 +155,7 @@
                (with-retry ()
                  (apply #'dex:get url
                         :want-stream t
+                        :max-redirects 0
                         :force-binary t
                         :keep-alive nil
                         :proxy (proxy-for url)
@@ -164,6 +166,29 @@
           ((and error (not dex:http-request-failed)) (condition)
             (error "Failed to download ~A (~A)." (mask-credentials url) (type-of condition))))
         (request))))
+
+(defun same-origin-p (first second)
+  (and (string-equal (quri:uri-scheme first) (quri:uri-scheme second))
+       (string-equal (quri:uri-host first) (quri:uri-host second))
+       (eql (quri:uri-port first) (quri:uri-port second))))
+
+(defun request-stream (url args)
+  (loop for remaining from 5 downto 0
+        do (multiple-value-bind (body status headers uri)
+               (request-once url args)
+             (let ((location (gethash "location" headers)))
+               (unless (and (plusp remaining) location
+                            (member status '(301 302 303 307 308)))
+                 (return (values body status headers uri)))
+               (when (streamp body) (close body))
+               (let ((origin (quri:uri url))
+                     (reference (quri:uri location)))
+                 (setf (quri:uri-userinfo reference) nil)
+                 (let ((target (quri:merge-uris reference origin)))
+                   (unless (same-origin-p origin target)
+                     (setf args (copy-list args))
+                     (remf args :basic-auth))
+                   (setf url (quri:render-uri target))))))))
 
 (defun fetch (url file &key basic-auth progress
                             (connect-timeout dex:*default-connect-timeout*)

@@ -88,6 +88,36 @@
             (unless debug
               (ok (equal output "")))))))))
 
+#-win32
+(deftest stderr-with-invalid-multibyte-sequences
+  (dolist (bytes '("\\365\\265\\251\\245" "\\366\\200\\200\\200" "\\343\\201" ""))
+    (dolist (debug '(nil t))
+      (let* ((*debug* debug)
+             (*logger-debug-stream* (make-broadcast-stream))
+             (*error-output* (make-string-output-stream))
+             (condition (handler-case
+                            (safety-shell-command
+                             "sh" (list "-c" (format nil "printf 'before ~A after' >&2; exit 7" bytes)))
+                          (error (e) e))))
+        (ok (typep condition 'shell-command-error))
+        (when (typep condition 'shell-command-error)
+          (ok (search "before" (qlot/utils/shell:shell-command-error-output condition)))
+          (ok (search "after" (qlot/utils/shell:shell-command-error-output condition)))
+          (ok (search "(Code=7)" (princ-to-string condition))))))))
+
+#-win32
+(deftest git-clone-with-legacy-stderr
+  (with-tmp-directory (directory)
+    (with-test-env-vars (("GIT_SSH_COMMAND" "sh -c 'printf \"legacy \\\\365\\\\265\\\\251\\\\245 diagnostic\\n\" >&2; exit 7'"))
+      (let ((condition (handler-case
+                           (qlot/utils/git:git-clone "ssh://example.invalid/repo.git"
+                                                     (merge-pathnames "clone/" directory) :recursive nil)
+                         (error (e) e))))
+        (ok (typep condition 'shell-command-error))
+        (when (typep condition 'shell-command-error)
+          (ok (search "legacy" (qlot/utils/shell:shell-command-error-output condition)))
+          (ok (search "diagnostic" (qlot/utils/shell:shell-command-error-output condition))))))))
+
 (defun call-with-fetch-server (function &optional (status "404 Not Found"))
   (let* ((server (usocket:socket-listen "127.0.0.1" 0 :reuse-address t))
          (thread
