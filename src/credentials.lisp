@@ -1,6 +1,8 @@
 (defpackage #:qlot/credentials
   (:use #:cl)
-  (:export #:mask-credentials))
+  (:export #:mask-credentials
+           #:*url-secrets*
+           #:url-secrets-table))
 (in-package #:qlot/credentials)
 
 ;;; Secrets are compared as octets, so that a percent-encoded character in the text
@@ -339,6 +341,11 @@ and the secrets in them."
                (< (1+ at) end) (char= (char text (1+ at)) #\[))
       (setf colon nil))
     (cond
+      ((and colon at (< colon at)
+            (= end (url-word-end text (1+ at) limit))
+            (not (find-if (lambda (char) (find char ".:")) text :start (1+ at) :end end))
+            (not (string-equal "localhost" (subseq text (1+ at) end))))
+       (values end (userinfo-secrets (subseq text start colon) (subseq text (1+ colon) end))))
       ((and colon
             (or (and at (< colon at))
                 (not (port-p text colon end))
@@ -359,9 +366,13 @@ and the secrets in them."
                        (append
                         (userinfo-secrets user (subseq text (1+ colon) first))
                         (userinfo-secrets user (subseq text (1+ colon) last)
-                                          :pieces (not host-p)))))
-             ;; The rest is cut off, as after a "#" in a qlfile
-             (values end '()))))
+                                          :pieces (not host-p))
+                        (unless host-p
+                          (list (subseq text (1+ first) last))))))
+             (let ((word-end (url-word-end text end limit)))
+               (values word-end
+                       (userinfo-secrets (subseq text start colon)
+                                         (subseq text (1+ colon) word-end)))))))
       ((and at (< start at))
        (values at (list (subseq text start at)))))))
 
@@ -400,6 +411,14 @@ and the secrets in them."
                  (when end
                    (fill marks 1 :start start :end end))
                  (repeated-forms secrets))))))
+
+(defvar *url-secrets* nil)
+
+(defun url-secrets-table (url)
+  (let* ((url (coerce url 'simple-string))
+         (secrets (mark-urls url (make-array (length url) :element-type 'bit :initial-element 0))))
+    (when secrets
+      (secrets-table secrets))))
 
 (defun host-header-value (text start)
   "Return the start and the end of the value if TEXT has a Host header with an @ at START.
@@ -594,12 +613,15 @@ repeated in another form."
         text
         (let ((known (known-secrets)))
           (if (or (credential-place-p text)
-                  (secret-p known text))
+                  (secret-p known text)
+                  (and *url-secrets* (secret-p *url-secrets* text)))
               (let* ((marks (make-array (length text) :element-type 'bit :initial-element 0))
                      (secrets (append (mark-urls text marks)
                                       (mark-host-headers text marks)
                                       (mark-credential-values text marks))))
                 (mark-secrets known text marks)
+                (when *url-secrets*
+                  (mark-secrets *url-secrets* text marks))
                 (when secrets
                   (mark-secrets (secrets-table secrets) text marks))
                 (if (find 1 marks)

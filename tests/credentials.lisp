@@ -18,6 +18,7 @@
                 #:*qlot-source-directory*)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory)
+  (:import-from #:qlot/utils/git)
   (:import-from #:qlot/http)
   (:import-from #:qlot/cache)
   (:import-from #:qlot/install)
@@ -117,6 +118,24 @@
     (dolist (text '("Host: example.invalid" "Host: example.invalid:8080" "Host: [::1]:8080" "Host:"
                     "Host: foo:bar" "Host: foo. Write to me@example.invalid" "localhost:a@b"))
       (ok (equal (mask-credentials text) text) text))))
+
+(deftest passwords-cut-off-at-a-fragment-are-masked
+  (with-credential-variables ()
+    (loop for (url . pieces) in
+          '(("http://alice:Kx@9fWq2#Lm7@127.0.0.1:1/foo.git" "9fWq2" "Lm7")
+            ("http://alice:Kx9/fWq2#Lm7@127.0.0.1:1/foo.git" "fWq2" "Lm7"))
+          do (dolist (text (list url (subseq url 0 (position #\# url))))
+               (let ((masked (mask-credentials text)))
+                 (dolist (piece pieces)
+                   (ng (search piece masked) masked)))))
+    (let ((url "http://alice:Kx@9fWq2#Lm7@127.0.0.1:1/foo.git"))
+      (qlot/utils/git::call-with-git-access
+       url (lambda (git-url options)
+             (let ((masked (mask-credentials (format nil "~A ~S" git-url options)))
+                   (fatal (mask-credentials "fatal: unable to access 'http://9fWq2#Lm7@127.0.0.1:1/foo.git/': Could not resolve host: 9fWq2")))
+               (dolist (piece '("9fWq2" "Lm7"))
+                 (ng (search piece masked) masked)
+                 (ng (search piece fatal) fatal))))))))
 
 (deftest passwords-that-start-like-a-port-after-a-dotted-user-are-masked
   (with-credential-variables ()
