@@ -16,6 +16,7 @@
   (:import-from #:qlot/http)
   (:import-from #:qlot/proxy)
   (:import-from #:dexador)
+  (:import-from #:flexi-streams)
   (:import-from #:qlot/progress)
   (:import-from #:qlot/cli)
   (:import-from #:qlot/utils/qlot)
@@ -259,7 +260,6 @@
   "Call FUNCTION with only VARIABLES among the proxy variables, without any network."
   (let* ((names '("https_proxy" "HTTPS_PROXY" "no_proxy" "NO_PROXY"))
          (saved (mapcar #'uiop:getenv names))
-         (fetch (fdefinition 'dex:fetch))
          (get (fdefinition 'dex:get))
          (qlot/proxy:*proxy* "http://plain:1")
          used)
@@ -273,24 +273,23 @@
              (let ((value (cdr (assoc name variables :test #'string=))))
                (when value
                  (setf (uiop:getenv name) value))))
-           (setf (fdefinition 'dex:fetch)
-                 (lambda (url file &rest args)
-                   (declare (ignore url file))
-                   (setf used (getf args :proxy)))
-                 (fdefinition 'dex:get)
+           (setf (fdefinition 'dex:get)
                  (lambda (url &rest args)
                    (declare (ignore url))
-                   (setf used (getf args :proxy))))
-           (funcall function
-                    (lambda (url)
-                      (qlot/http:fetch url #P"unused")
-                      (let ((fetched used))
-                        (qlot/http:get url)
-                        (if (equal fetched used)
-                            used
-                            (list :fetch fetched :get used))))))
-      (setf (fdefinition 'dex:fetch) fetch
-            (fdefinition 'dex:get) get)
+                   (setf used (getf args :proxy))
+                   (values (flexi-streams:make-in-memory-input-stream
+                            (make-array 0 :element-type '(unsigned-byte 8)))
+                           200 (make-hash-table :test 'equal))))
+           (with-tmp-directory (dir)
+             (funcall function
+                      (lambda (url)
+                        (qlot/http:fetch url (merge-pathnames "unused" dir))
+                        (let ((fetched used))
+                          (qlot/http:get url)
+                          (if (equal fetched used)
+                              used
+                              (list :fetch fetched :get used)))))))
+      (setf (fdefinition 'dex:get) get)
       (loop for name in names
             for value in saved
             do (setf (uiop:getenv name) (or value ""))))))

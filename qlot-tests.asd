@@ -8,6 +8,7 @@
                "qlot-tests/parser"
                "qlot-tests/qlfile-version"
                "qlot-tests/proxy"
+               "qlot-tests/http"
                "qlot-tests/distify/ql"
                "qlot-tests/distify/git"
                "qlot-tests/distify/http"

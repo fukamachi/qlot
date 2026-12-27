@@ -26,37 +26,21 @@
   (unless quietly
     (format t "~&; Fetching '~A'.~%" (format-fetch-url url)))
   (let ((now (get-internal-real-time)))
-    (multiple-value-bind (body-stream status headers)
-        (qlot/http:get url :want-stream t :force-binary t)
-      (declare (ignore status))
-      (let* ((body-size (gethash "content-length" headers))
-             (body-size (and body-size
-                             ;; An invalid Content-Length only disables the progress bar.
-                             #+mallet (declaim (mallet:suppress-next :no-ignore-errors))
-                             (ignore-errors
-                               (parse-integer body-size))))
-             (buffer (make-array 1024 :element-type '(unsigned-byte 8)))
-             (current-read-bytes 0)
-             (current-progress 0)
-             (width 80))
-        (with-open-file (out file
-                             :if-exists :supersede
-                             :if-does-not-exist :create
-                             :element-type '(unsigned-byte 8)
-                             :direction :output)
-          (loop for read-bytes = (read-sequence buffer body-stream)
-                until (zerop read-bytes)
-                do (incf current-read-bytes read-bytes)
-                   (write-sequence buffer out :end read-bytes)
-                   (when (and body-size (not quietly))
-                     (let ((new-progress (round
-                                          (* width
-                                             (min 1.0f0
-                                                  (/ current-read-bytes body-size))))))
-                       (loop repeat (- new-progress current-progress)
-                             do (write-char #\#))
-                       (force-output)
-                       (setf current-progress new-progress)))))))
+    (let ((current-progress 0)
+          (width 80))
+      (qlot/http:fetch url file
+                       :connect-timeout nil
+                       :read-timeout 30
+                       :progress (unless quietly
+                                   (lambda (current-read-bytes body-size)
+                                     (when (and body-size (plusp body-size))
+                                       (let ((new-progress (round (* width
+                                                                     (min 1.0f0
+                                                                          (/ current-read-bytes body-size))))))
+                                         (loop repeat (- new-progress current-progress)
+                                               do (write-char #\#))
+                                         (force-output)
+                                         (setf current-progress new-progress)))))))
     (unless quietly
       (format t "~&; Done '~A' (~$KB) in ~A seconds.~%"
               (file-namestring file)
