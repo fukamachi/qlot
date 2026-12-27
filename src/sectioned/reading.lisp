@@ -46,12 +46,18 @@
     (values (subseq content start) (subseq content 0 start))))
 
 (defun sectioned-qlfile-p (file)
-  "Whether the first character of FILE outside blank lines and comments is '('."
+  "Whether FILE is written in sections."
   ;; Latin-1 never fails to decode, and all the characters looked at are ASCII.
   (let* ((content (read-file-content file :iso-8859-1))
          (pos (skip-blank content 0 :line-comments '(#\; #\#))))
     (and (< pos (length content))
-         (char= (char content pos) #\())))
+         (char= (char content pos) #\()
+         (or (indentation content pos)
+             (starts-with "(:qlot"
+                          (string-downcase (subseq content pos (min (+ pos 6) (length content)))))
+             (let ((old-pos (skip-blank content 0 :line-comments '(#\; #\#) :block-comments nil)))
+               (not (and (< old-pos (length content))
+                         (alpha-char-p (char content old-pos)))))))))
 
 (defun blank-qlfile-p (file)
   "Whether there's no FILE, or nothing but blanks in it."
@@ -137,7 +143,7 @@ A key written right wins over a mistyped one."
   "Return the library ENTRY without what's wrong in it."
   (let* ((name (and (consp entry) (first entry)))
          (written (and (proper-list-p* entry)
-                       (entry-pairs (rest entry))))
+                       (entry-pairs (if (keywordp name) entry (rest entry)))))
          ;; The source key first: which other keys the entry takes depends on it.
          (sourced (if (source-key written)
                       written
@@ -178,7 +184,10 @@ A key written right wins over a mistyped one."
      (otherwise
       (let* ((url (find-if #'url-p args))
              (name (find-if #'text-p args :end (position url args)))
-             (version (and url (find-if #'version-p (rest (member url args))))))
+             (version (find-if #'version-p
+                               (cond (url (rest (member url args)))
+                                     (name (rest (member name args)))
+                                     (t args)))))
         (append (list :dist)
                 (and name (list name))
                 (list (or url "https://URL"))
@@ -278,8 +287,7 @@ START is where the list holding it opens. TEMPLATE is what to write if it can't 
         (refuse-unreadable reader pos (file-position stream) template e)))))
 
 (defun check-closed (reader pos list)
-  "Refuse LIST, read at POS, if a list in it starts a line: a ')' is missing before that one.
-A list written in place of the whole of LIST would delete what follows the missing ')'."
+  "Refuse LIST, read at POS, if a nested entry needs a ')' before it."
   (when (and (proper-list-p* list)
              (some #'consp list))
     (let ((content (reader-content reader))
@@ -288,8 +296,11 @@ A list written in place of the whole of LIST would delete what follows the missi
             for start = (skip-blank content end)
             when (and (consp element)
                       (char= (char content start) #\()
-                      (indentation content start))
-            do (let ((written (string-left-trim
+                      (or (indentation content start)
+                          (not (member (first list) '(:qlot :qlot-version)))))
+            do (unless (indentation content start)
+                 (refuse-span reader end end ")" "A list is not closed."))
+               (let ((written (string-left-trim
                                *whitespaces*
                                (subseq content (max pos (line-start content end)) end))))
                  (refuse reader (line-number reader end)
@@ -340,6 +351,17 @@ A section which the header holds, as its ')' is missing, is kept."
                (if (inside-block-comment-p (reader-content reader) pos)
                    "as a new line at the top of the file"
                    "as a new line above this one")))
+  (when (and (proper-list-p* form)
+             (some (lambda (item) (member item *section-names*)) (rest form)))
+    (let ((content (reader-content reader))
+          (start (1+ pos)))
+      (loop
+        (setf start (skip-blank content start))
+        (multiple-value-bind (item next) (read-datum reader start)
+          (when (member item *section-names*)
+            (refuse-span reader pos start (format nil "~A (" *header*)
+                         "The header is not closed and the section is missing its opening parenthesis."))
+          (setf start next)))))
   (check-closed reader pos form)
   (when (eq (first form) :qlot-version)
     (refuse-header reader pos end form "The header is ~A, not (:qlot-version ...)." *header*))
@@ -401,7 +423,13 @@ START is where the section opens."
                            (entry-string (list head)))))
           (cond
             ((member head '(:qlot :qlot-version))
-             (refuse-extra reader pos written "The header is written twice."))
+             (if (and (proper-list-p* form)
+                      (find-if #'consp (rest form)))
+                 (let ((start (nested-list-start (reader-content reader) pos)))
+                   (refuse-span reader pos end
+                                (subseq (reader-content reader) start (1- end))
+                                "The header is written twice."))
+                 (refuse-extra reader pos written "The header is written twice.")))
             ((stringp head)
              (refuse-span reader pos end (format nil "(:overrides ~A)" written)
                           "This entry is outside of any section."))
@@ -443,6 +471,9 @@ START is where the section opens."
         (#\)
          (refuse-extra reader pos ")" "There's an extra ')'."))
         (otherwise
+         (when (and header (char= (char content pos) #\:)
+                    (member (read-datum reader pos) *section-names*))
+           (refuse-span reader pos pos "(" "The section is missing its opening parenthesis."))
          (refuse-old-line reader pos nil))))))
 
 (defun check-duplicates (reader items)

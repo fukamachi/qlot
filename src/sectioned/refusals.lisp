@@ -118,12 +118,12 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
            (values :sharp (1+ pos)))
           (t (values :char (1+ pos)))))))
 
-(defun skip-blank (content pos &key (line-comments '(#\;)))
+(defun skip-blank (content pos &key (line-comments '(#\;)) (block-comments t))
   "Return the position of the first character at or after POS outside blanks and comments."
   (loop
     (multiple-value-bind (kind end) (scan content pos)
       (cond
-        ((member kind '(:blank :block)) (setf pos end))
+        ((or (eq kind :blank) (and block-comments (eq kind :block))) (setf pos end))
         ((and kind (member (char content pos) line-comments))
          (setf pos (line-end content pos)))
         (t (return pos))))))
@@ -248,8 +248,8 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
   (let ((first-line (line-number reader start))
         (last-line (line-number reader end)))
     (if (= first-line last-line)
-        "instead"
-        (format nil "instead of the entry on lines ~A to ~A" first-line last-line))))
+        "instead. Replace the entire line"
+        (format nil "instead of the entry on lines ~A to ~A. Replace those entire lines" first-line last-line))))
 
 (defun lines-with (reader start end text)
   "Return TEXT with what's before START and after END on their lines, so that it can replace those lines.
@@ -362,17 +362,10 @@ The ')'s which closed the section there are kept."
         (let* ((content (reader-content reader))
                (end (and (char= (char content pos) #\()
                          (list-end content pos))))
-          (refuse reader lineno "~A~%Write `~A` ~A." e
-                  (if end
-                      (lines-with reader pos end template)
-                      template)
-                  ;; A list starting a line inside means a ')' is missing: the lines up to
-                  ;; END hold other entries, which mustn't be named.
-                  (if (and end
-                           (< (line-number reader pos) (line-number reader end))
-                           (not (list-starts-line-p content pos end)))
-                      (lines-replaced reader pos end)
-                      "in place of the entry"))))))
+          (if (and end (not (list-starts-line-p content pos end)))
+              (refuse-span reader pos end template "~A" e)
+              (refuse reader lineno "~A~%Write `~A` in place of the entry starting on line ~A; keep any following entries."
+                      e template (line-number reader pos)))))))
 
 (defun entry-template (section)
   (if (eq section :dists)
@@ -385,8 +378,17 @@ The ')'s which closed the section there are kept."
          (end (or (position #\Newline content :start pos) (length content)))
          (line (string-trim *whitespaces* (subseq content pos end)))
          (definition (string-right-trim *whitespaces* (trim-comment line)))
-         ;; A ')' closing the section is not a part of the entry.
-         (body (string-right-trim (cons #\) *whitespaces*) definition)))
+         (body (if section
+                   (loop with balance = (- (count #\( definition) (count #\) definition))
+                         with body = definition
+                         while (and (minusp balance)
+                                    (plusp (length body))
+                                    (char= (char body (1- (length body))) #\)))
+                         do (setf body (string-right-trim *whitespaces*
+                                                          (subseq body 0 (1- (length body)))))
+                            (incf balance)
+                         finally (return body))
+                   definition)))
     (flet ((refuse-line (text control &optional (end end))
              (refuse-span reader pos end text control))
            ;; Outside of any section, a ')' closes nothing.
