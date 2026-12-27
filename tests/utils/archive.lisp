@@ -291,6 +291,9 @@
                      (ok (null status) output))
                     (t
                      (ok (eql status -1) output)
-                     (ok (search "Archive for mylib" output))
+                     (ok (some (lambda (line)
+                                 (and (search "qlot2:" line)
+                                      (search "mylib" line)))
+                               (uiop:split-string output :separator '(#\Newline))))
                      (ng (search "Unexpected error" output))
                      (ng (uiop:directory-exists-p (merge-pathnames "dists/mylib/" home)))))))))))))))
