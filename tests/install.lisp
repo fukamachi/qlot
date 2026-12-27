@@ -1,6 +1,7 @@
 (defpackage #:qlot-tests/install
   (:use #:cl
         #:rove)
+  (:import-from #:qlot/source)
   (:import-from #:qlot/install
                 #:install-qlfile
                 #:update-qlfile)

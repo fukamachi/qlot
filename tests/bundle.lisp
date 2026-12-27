@@ -9,6 +9,9 @@
   (:import-from #:qlot/cache
                 #:create-symlink
                 #:symlink-p)
+  (:import-from #:qlot-tests/cli)
+  (:import-from #:qlot/install/quicklisp)
+  (:import-from #:qlot/utils/shell)
   (:import-from #:qlot/utils/tmp
                 #:with-tmp-directory))
 (in-package #:qlot-tests/bundle)
@@ -263,3 +266,49 @@
             (ok (and (uiop:file-exists-p path)
                      (string= file (uiop:read-file-string path)))
                 file)))))))
+
+#+sbcl
+(deftest bundle-retries-after-abrupt-exit
+  (with-tmp-directory (root)
+    (let ((out (merge-pathnames "out/" root)))
+      (qlot/install/quicklisp:install-quicklisp (merge-pathnames ".qlot/" root))
+      (write-qlfile root)
+      (with-open-file (stream (ensure-directories-exist (merge-pathnames "README" out))
+                              :direction :output)
+        (write-line "mine" stream))
+      (with-open-file (stream (merge-pathnames "app.asd" root) :direction :output)
+        (write-line "(defsystem \"app\")" stream))
+      (dotimes (attempt 2)
+        (ok (handler-case
+                (progn
+                  (qlot/utils/shell:run-lisp
+                   `((setf asdf:*central-registry*
+                            ',(mapcar #'pathname (qlot-tests/cli::known-system-source-directories)))
+                     (asdf:load-system :qlot/cli)
+                     (asdf:load-system :qlot/bundle)
+                     (load ,(merge-pathnames ".qlot/setup.lisp" root))
+                     (setf (symbol-function (find-symbol "BUNDLE-SYSTEMS" "QL"))
+                           (lambda (&rest cl-user::args)
+                             (declare (ignore cl-user::args))
+                             (ensure-directories-exist ,(merge-pathnames "software/partial/" out))
+                             (sb-ext:exit :abort t :code 42)))
+                     (setf *default-pathname-defaults* ,root)
+                     (qlot/cli:qlot-command "bundle" "--output" "out/"))
+                   :output :string)
+                  nil)
+              (qlot/utils/shell:shell-command-error (e)
+                (ok (= 42 (slot-value e 'qlot/utils/shell::code)) (princ-to-string e)))))
+        (ok (uiop:directory-exists-p (merge-pathnames "software/partial/" out)))
+        (dotimes (i 2)
+          (multiple-value-bind (status output)
+              (qlot-tests/cli::run-cli root "bundle" "--output" "out/")
+            (ok (null status) output))
+          (ok (probe-file (merge-pathnames "setup.lisp" out)))
+          (ng (uiop:directory-exists-p (merge-pathnames "software/partial/" out)))
+          (ng (probe-file (merge-pathnames ".qlot-bundling" out)))
+          (ok (equal '("mine") (uiop:read-file-lines (merge-pathnames "README" out))))))
+      (let ((marker (merge-pathnames ".qlot-bundling" out)))
+        (with-open-file (stream marker :direction :output)
+          (write-line "mine" stream))
+        (ok (eql -1 (qlot-tests/cli::run-cli root "bundle" "--output" "out/")))
+        (ok (equal '("mine") (uiop:read-file-lines marker)))))))
