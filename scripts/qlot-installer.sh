@@ -238,6 +238,11 @@ if [ ! -d "$new_source_dir" ]; then
   exit 1
 fi
 
+if [ ! -f "$new_source_dir/bin/qlot2" ] || [ ! -x "$new_source_dir/bin/qlot2" ]; then
+  errmsg "The archive does not contain the Qlot 2 command. Select a Qlot 2 archive."
+  exit 1
+fi
+
 mkdir -p "$QLOT2_LOGS_DIR"
 install_log_path="$QLOT2_LOGS_DIR/install-$(date '+%s').log"
 echo "Setting it up. This may take a while..."

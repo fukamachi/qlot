@@ -32,8 +32,14 @@ $ unlink "$HOME/.local/bin/qlot-next"
 $ ln -s "$HOME/.local/share/qlot-next/bin/qlot2" "$HOME/.local/bin/qlot2"
 ```
 
-A `qlot` called inside `qlot2 exec` is still the released command on your PATH.
 Both versions use the ASDF system and Lisp package `qlot`, so a Lisp image or Roswell installation holds one version at a time.
+`qlot2 exec` gives the Qlot 2 source tree precedence in ASDF's source registry. To run the released command inside it, remove that setting and the project-local Quicklisp setting from the command's environment:
+
+```shell
+$ qlot2 exec env -u CL_SOURCE_REGISTRY -u QUICKLISP_HOME qlot --version
+```
+
+Use the released command on projects with a Qlot 1 `qlfile`.
 
 ## Table of Contents
 
@@ -572,7 +578,7 @@ Here's quick steps to start project-local REPL with SLIME for each text editor:
 
 ### Lem
 
-Lem's built-in Qlot commands run `qlot`, not `qlot2`, so this example starts the released Qlot.
+From the project directory, install the project's dependencies with `qlot2 install`.
 
 1. Add [lem-project/micros](https://github.com/lem-project/micros) to `.qlot/local-projects`.
 
@@ -583,10 +589,10 @@ $ git clone https://github.com/lem-project/micros .qlot/local-projects/micros
 2. Add the following function to `~/.lem/init.lisp`.
 
 ```common-lisp
-(define-command slime-qlot-exec () ()
-  (let ((command (first (lem-lisp-mode/implementation::list-roswell-with-qlot-commands))))
-    (when command
-      (lem-lisp-mode:run-slime command))))
+(define-command slime-qlot-exec (directory)
+    ((prompt-for-directory "Project directory: "))
+  (lem-lisp-mode:run-slime "qlot2 exec sbcl --load .qlot/setup.lisp"
+                         :directory directory))
 ```
 
 3. Relaunch the Lem, or reload the init file with `M-x lisp-load-file RET ~/.lem/init.lisp`.

@@ -326,6 +326,7 @@
                   "echo output of install.sh >&2"
                   (format nil "exit ~D" install-status))
     ;; The installer only looks for sbcl before running the scripts.
+    (write-script "release/qlot/bin/qlot2")
     (write-script "stubs/sbcl")
     (write-script "stubs/id" "echo 1000")
     (ensure-directories-exist (merge-pathnames "home/" dir))
