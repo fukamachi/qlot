@@ -170,14 +170,12 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (otherwise nil))
         (setf pos end)))))
 
-(defun list-starts-line-p (content start end)
-  "Whether a list inside of the one from START to END is the first thing on its line."
+(defun nested-list-p (content start end)
   (let ((pos (1+ start)))
     (loop while (< pos end)
           do (multiple-value-bind (kind next) (scan content pos)
                (when (and (eq kind :char)
-                          (char= (char content pos) #\()
-                          (indentation content pos))
+                          (char= (char content pos) #\())
                  (return t))
                (setf pos next)))))
 
@@ -346,9 +344,14 @@ The ')'s which closed the section there are kept."
                    ((closes-p rest "") ")")
                    ((closes-p rest "|#") "|#")
                    (t ")"))))
-    (refuse reader (line-number reader pos)
-            "A list or comment starting here is not closed. Write `~A` as a new line at the end of the file."
-            closer)))
+    (if (and (equal closer ")")
+             (not (find #\Newline (string-right-trim *whitespaces* rest)))
+             (nested-list-p content pos (line-end content pos)))
+        (refuse reader (line-number reader pos)
+                "A list starting here is not closed. Edit this line by hand.")
+        (refuse reader (line-number reader pos)
+                "A list or comment starting here is not closed. Write `~A` as a new line at the end of the file."
+                closer))))
 
 (defun refuse-unreadable (reader pos error-pos template e)
   "Refuse the datum at POS, which failed to be read with E at ERROR-POS. TEMPLATE is what to write."
@@ -361,11 +364,16 @@ The ')'s which closed the section there are kept."
                 (subseq line sharp))
         (let* ((content (reader-content reader))
                (end (and (char= (char content pos) #\()
-                         (list-end content pos))))
-          (if (and end (not (list-starts-line-p content pos end)))
+                         (list-end content pos)))
+               (line-pos (skip-blank content (line-start content pos))))
+          (if (and end
+                   (not (nested-list-p content pos end))
+                   (or (= line-pos pos)
+                       (not (char= (char content line-pos) #\())
+                       (list-end content line-pos)))
               (refuse-span reader pos end template "~A" e)
-              (refuse reader lineno "~A~%Write `~A` in place of the entry starting on line ~A; keep any following entries."
-                      e template (line-number reader pos)))))))
+              (refuse reader lineno "~A~%Edit the entry starting on line ~A by hand."
+                      e (line-number reader pos)))))))
 
 (defun entry-template (section)
   (if (eq section :dists)

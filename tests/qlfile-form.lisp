@@ -290,13 +290,6 @@
               (list (suggestion message))
               (subseq body end)))))
 
-(deftest refusal-replacement-scope
-  (dolist (body '(("(:overrides (\"a\" :svn \"u\"))")
-                  ("(:overrides" "  (\"a\"" "   :git https://example.com/a))")))
-    (let ((message (refusal (apply #'lines "(:qlot \"2.0\")" body))))
-      (ok (and message (search "replace" message :test #'char-equal)
-               (search "line" message)) message))))
-
 (deftest refused-suggestion-closes-what-the-line-closed
   (loop for (body . expected) in *closed*
         for message = (refusal (apply #'lines "(:qlot \"2.0\")" body))
@@ -306,14 +299,18 @@
                            (read-content (apply #'lines "(:qlot \"2.0\")" expected))))
                (format nil "~S: ~A" body message))))
 
-;; The entry after one which misses its ')' must not be named among the lines to replace.
-(deftest refused-unreadable-in-an-unclosed-entry
-  (let ((message (refusal (lines "(:qlot \"2.0\")"
-                                 "(:overrides"
-                                 "  (\"a\" :git https://example.com/a"
-                                 "  (\"b\")))"))))
-    (ok message)
-    (ng (and message (search "on lines" message)) message)))
+(deftest refused-without-safe-replacement
+  (dolist (body '(("(:overrides"
+                   "  (\"a\" :git https://example.com/a"
+                   "  (\"b\")))")
+                  ("(:overrides (\"a\" :git https://example.com/a (\"b\")))")
+                  ("(:overrides (\"a\" :git https://example.com/a (\"b\"))")
+                  ("(:overrides (\"a\" :git https://example.com/a")
+                  ("(:overrides (\"a\" :git https://example.com/a)")
+                  ("(:overrides (\"a\" :ql \"1\")")))
+    (let ((message (refusal (apply #'sectioned body))))
+      (ok message)
+      (ng (suggestion message) message))))
 
 (deftest refused-mistyped-key
   (loop for (entry written)
