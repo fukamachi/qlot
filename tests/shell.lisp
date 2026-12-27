@@ -103,7 +103,7 @@
         (when (typep condition 'shell-command-error)
           (ok (search "before" (qlot/utils/shell:shell-command-error-output condition)))
           (ok (search "after" (qlot/utils/shell:shell-command-error-output condition)))
-          (ok (= 7 (slot-value condition 'qlot/utils/shell::code))))))))
+          (ok (search "(Code=7)" (princ-to-string condition))))))))
 
 #-win32
 (deftest git-clone-with-legacy-stderr
