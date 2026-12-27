@@ -8,6 +8,7 @@
   (:import-from #:qlot/credentials
                 #:mask-credentials)
   (:import-from #:dexador)
+  (:import-from #:flexi-streams)
   (:import-from #:trivial-gray-streams
                 #:fundamental-character-output-stream
                 #:stream-write-char
@@ -92,25 +93,103 @@
 (defmacro with-masked-output (() &body body)
   `(call-with-masked-output (lambda () ,@body)))
 
-(defun fetch (url file &key basic-auth)
-  (with-masked-output ()
-    (with-retry ()
-      (apply #'dex:fetch url file
-             :if-exists :supersede
-             :keep-alive nil
-             :proxy (proxy-for url)
-             :verbose *debug*
-             (and basic-auth
-                  (list :basic-auth basic-auth))))))
+(defun response-length (headers)
+  (let ((length (gethash "content-length" headers)))
+    (etypecase length
+      (null nil)
+      (integer length)
+      (string (parse-integer length)))))
+
+(defun incomplete-response (url)
+  (error "Incomplete response from ~A." (mask-credentials url)))
+
+(defun copy-response (body status headers url out &optional progress)
+  (unwind-protect
+       (unless (member status '(204 304))
+         (let* ((size (response-length headers))
+                (expected (unless (or (gethash "content-encoding" headers)
+                                      (gethash "transfer-encoding" headers))
+                            size))
+                (buffer (make-array 8192 :element-type '(unsigned-byte 8)))
+                (total 0))
+           (loop for limit = (if expected
+                                 (min (length buffer) (- expected total))
+                                 (length buffer))
+                 until (zerop limit)
+                 for count = (handler-case (read-sequence buffer body :end limit)
+                               (error () (incomplete-response url)))
+                 do (write-sequence buffer out :end count)
+                    (incf total count)
+                    (when progress
+                      (funcall progress total size))
+                 until (< count limit))
+           (when (and expected (< total expected))
+             (incomplete-response url))))
+    (when (open-stream-p body)
+      (close body))))
+
+(defun response-octets (body status headers url)
+  (if (streamp body)
+      (flexi-streams:with-output-to-sequence (out)
+        (copy-response body status headers url out))
+      body))
+
+(defun decode-response (octets headers)
+  (dexador.body:decode-body (gethash "content-type" headers) octets))
+
+(defun decode-error-body (condition url)
+  (let ((headers (dex:response-headers condition))
+        (body (dex:response-body condition)))
+    (when (and (hash-table-p headers) body)
+      (setf (slot-value condition 'dexador.error::body)
+            (decode-response (response-octets body (dex:response-status condition) headers url)
+                             headers)))))
+
+(defun request-stream (url args)
+  (flet ((request ()
+           (with-masked-output ()
+             (handler-bind ((dex:http-request-failed
+                              (lambda (condition)
+                                (decode-error-body condition url))))
+               (with-retry ()
+                 (apply #'dex:get url
+                        :want-stream t
+                        :force-binary t
+                        :keep-alive nil
+                        :proxy (proxy-for url)
+                        :verbose *debug*
+                        args))))))
+    (if (eq dex:*dexador-backend* :winhttp)
+        (handler-case (request)
+          ((and error (not dex:http-request-failed)) (condition)
+            (error "Failed to download ~A (~A)." (mask-credentials url) (type-of condition))))
+        (request))))
+
+(defun fetch (url file &key basic-auth progress
+                            (connect-timeout dex:*default-connect-timeout*)
+                            (read-timeout dex:*default-read-timeout*))
+  (let ((file (merge-pathnames file)))
+    (uiop:with-temporary-file (:stream out :pathname temporary
+                               :directory (uiop:pathname-directory-pathname file)
+                               :type (or (pathname-type file) :unspecific)
+                               :element-type '(unsigned-byte 8))
+      (multiple-value-bind (body status headers)
+          (request-stream url (list :basic-auth basic-auth
+                                    :connect-timeout connect-timeout
+                                    :read-timeout read-timeout))
+        (copy-response body status headers url out progress))
+      :close-stream
+      (uiop:rename-file-overwriting-target temporary file))))
 
 (defun get (url &rest args &key want-stream basic-auth force-binary)
-  (declare (ignore want-stream basic-auth force-binary))
-  (with-masked-output ()
-    (with-retry ()
-      (apply #'dex:get url
-             :keep-alive nil
-             :proxy (proxy-for url)
-             :verbose *debug*
-             :connect-timeout nil
-             :read-timeout 30
-             args))))
+  (declare (ignore basic-auth))
+  (multiple-value-bind (body status headers uri)
+      (request-stream url (list* :connect-timeout nil :read-timeout 30 args))
+    (let* ((octets (response-octets body status headers url))
+           (result (if force-binary octets (decode-response octets headers))))
+      (values (if want-stream
+                  (etypecase result
+                    (string (make-string-input-stream result))
+                    (vector (flexi-streams:make-in-memory-input-stream result)))
+                  result)
+              status headers uri))))
