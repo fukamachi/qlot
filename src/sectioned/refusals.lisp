@@ -118,12 +118,12 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
            (values :sharp (1+ pos)))
           (t (values :char (1+ pos)))))))
 
-(defun skip-blank (content pos &key (line-comments '(#\;)))
+(defun skip-blank (content pos &key (line-comments '(#\;)) (block-comments t))
   "Return the position of the first character at or after POS outside blanks and comments."
   (loop
     (multiple-value-bind (kind end) (scan content pos)
       (cond
-        ((member kind '(:blank :block)) (setf pos end))
+        ((or (eq kind :blank) (and block-comments (eq kind :block))) (setf pos end))
         ((and kind (member (char content pos) line-comments))
          (setf pos (line-end content pos)))
         (t (return pos))))))
@@ -170,14 +170,12 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
           (otherwise nil))
         (setf pos end)))))
 
-(defun list-starts-line-p (content start end)
-  "Whether a list inside of the one from START to END is the first thing on its line."
+(defun nested-list-p (content start end)
   (let ((pos (1+ start)))
     (loop while (< pos end)
           do (multiple-value-bind (kind next) (scan content pos)
                (when (and (eq kind :char)
-                          (char= (char content pos) #\()
-                          (indentation content pos))
+                          (char= (char content pos) #\())
                  (return t))
                (setf pos next)))))
 
@@ -248,8 +246,8 @@ The kinds are :blank, :block (a '#| ... |#' comment), :open-block (a '#|' never 
   (let ((first-line (line-number reader start))
         (last-line (line-number reader end)))
     (if (= first-line last-line)
-        "instead"
-        (format nil "instead of the entry on lines ~A to ~A" first-line last-line))))
+        "instead. Replace the entire line"
+        (format nil "instead of the entry on lines ~A to ~A. Replace those entire lines" first-line last-line))))
 
 (defun lines-with (reader start end text)
   "Return TEXT with what's before START and after END on their lines, so that it can replace those lines.
@@ -346,9 +344,14 @@ The ')'s which closed the section there are kept."
                    ((closes-p rest "") ")")
                    ((closes-p rest "|#") "|#")
                    (t ")"))))
-    (refuse reader (line-number reader pos)
-            "A list or comment starting here is not closed. Write `~A` as a new line at the end of the file."
-            closer)))
+    (if (and (equal closer ")")
+             (not (find #\Newline (string-right-trim *whitespaces* rest)))
+             (nested-list-p content pos (line-end content pos)))
+        (refuse reader (line-number reader pos)
+                "A list starting here is not closed. Edit this line by hand.")
+        (refuse reader (line-number reader pos)
+                "A list or comment starting here is not closed. Write `~A` as a new line at the end of the file."
+                closer))))
 
 (defun refuse-unreadable (reader pos error-pos template e)
   "Refuse the datum at POS, which failed to be read with E at ERROR-POS. TEMPLATE is what to write."
@@ -361,32 +364,67 @@ The ')'s which closed the section there are kept."
                 (subseq line sharp))
         (let* ((content (reader-content reader))
                (end (and (char= (char content pos) #\()
-                         (list-end content pos))))
-          (refuse reader lineno "~A~%Write `~A` ~A." e
-                  (if end
-                      (lines-with reader pos end template)
-                      template)
-                  ;; A list starting a line inside means a ')' is missing: the lines up to
-                  ;; END hold other entries, which mustn't be named.
-                  (if (and end
-                           (< (line-number reader pos) (line-number reader end))
-                           (not (list-starts-line-p content pos end)))
-                      (lines-replaced reader pos end)
-                      "in place of the entry"))))))
+                         (list-end content pos)))
+               (line-pos (skip-blank content (line-start content pos))))
+          (if (and end
+                   (not (nested-list-p content pos end))
+                   (or (= line-pos pos)
+                       (not (char= (char content line-pos) #\())
+                       (list-end content line-pos)))
+              (refuse-span reader pos end template "~A" e)
+              (refuse reader lineno "~A~%Edit the entry starting on line ~A by hand."
+                      e (line-number reader pos)))))))
 
 (defun entry-template (section)
   (if (eq section :dists)
       "(:dist \"https://URL\")"
       "(\"NAME\")"))
 
-(defun refuse-old-line (reader pos section)
+(defun trailing-unmatched-close-p (line)
+  (and (< (count #\( line) (count #\) line))
+       (char= (char line (1- (length line))) #\))))
+
+(defun section-boundary-p (content pos boundaries)
+  (let ((head (if (char= (char content pos) #\()
+                  (skip-blank content (1+ pos))
+                  pos)))
+    (and (< head (length content))
+         (char= (char content head) #\:)
+         (member (handler-case
+                     (with-qlfile-syntax (read-from-string content nil nil :start head))
+                   (reader-error () nil)
+                   (end-of-file () nil))
+                 boundaries))))
+
+(defun section-closes-later-p (content pos boundaries)
+  (loop
+    (setf pos (skip-blank content pos :line-comments '(#\; #\#)))
+    (when (or (= pos (length content))
+              (section-boundary-p content pos boundaries))
+      (return nil))
+    (case (char content pos)
+      (#\) (return t))
+      (#\( (setf pos (list-end content pos))
+           (unless pos (return nil)))
+      (otherwise
+       (let* ((end (line-end content pos))
+              (line (string-right-trim *whitespaces* (trim-comment (subseq content pos end)))))
+         (when (trailing-unmatched-close-p line)
+           (return t))
+         (setf pos end))))))
+
+(defun refuse-old-line (reader pos section &optional boundaries)
   "Refuse the text at POS which isn't a list, telling what to write in SECTION (NIL outside of any)."
   (let* ((content (reader-content reader))
          (end (or (position #\Newline content :start pos) (length content)))
          (line (string-trim *whitespaces* (subseq content pos end)))
          (definition (string-right-trim *whitespaces* (trim-comment line)))
-         ;; A ')' closing the section is not a part of the entry.
-         (body (string-right-trim (cons #\) *whitespaces*) definition)))
+         (body (if (and section
+                        (trailing-unmatched-close-p definition)
+                        (not (section-closes-later-p content end boundaries)))
+                   (string-right-trim *whitespaces*
+                                      (subseq definition 0 (1- (length definition))))
+                   definition)))
     (flet ((refuse-line (text control &optional (end end))
              (refuse-span reader pos end text control))
            ;; Outside of any section, a ')' closes nothing.
