@@ -18,7 +18,6 @@
   (:import-from #:qlot/source/dist
                 #:source-dist
                 #:source-distribution
-                #:source-dist-project
                 #:source-distinfo-url)
   (:import-from #:ironclad)
   (:import-from #:babel)
