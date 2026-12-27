@@ -2460,11 +2460,13 @@ keeps an earlier definition from hiding a call ahead of its defun."
 
 (deftest test-dist-cache-key-ignores-string-type
   (flet ((key (type)
-           (qlot/cache::cache-key
-            (make-source :dist "example"
-                         (coerce "https://example.invalid/example.txt" type)))))
-    (ok (equal (key 'simple-base-string)
-               (key '(simple-array character (*)))))))
+           (let ((source (make-source :dist "example"
+                                      (coerce "https://example.invalid/example.txt" type))))
+             (setf (source-version source) "2024-01-01")
+             (cache-key source))))
+    (let ((base-key (key 'simple-base-string)))
+      (ok base-key)
+      (ok (equal base-key (key '(simple-array character (*))))))))
 
 (deftest test-ql-dist-cache-url-identity
   (with-tmp-directory (root)
@@ -2717,9 +2719,9 @@ keeps an earlier definition from hiding a call ahead of its defun."
                      (dolist (entry entries)
                        (let ((properties (loop for (key value) on (cdr entry) by #'cddr
                                                collect key)))
-                         (ok (equal properties
+                         (ok (equal (sort properties #'string< :key #'symbol-name)
                                     (if (equal (car entry) "custom-lib")
-                                        '(:class :initargs :version :dist-name :distinfo :distribution)
+                                        '(:class :dist-name :distinfo :distribution :initargs :version)
                                         '(:class :initargs :version)))))))))
           (with-stubbed-function (qlot/http:get (lambda (url &rest args)
                                                  (declare (ignore args))
