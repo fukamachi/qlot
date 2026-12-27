@@ -124,13 +124,14 @@ restored globally, so that new threads and child processes see those of the call
       (unless *project-root*
         (setf *project-root* project-root)))))
 
-(defun install (&key no-deps cache jobs init)
+(defun install (&key no-deps no-dev cache jobs init)
   (check-type jobs (or null (integer 1)))
   (when init
     (run-qlot "init" nil))
   (run-qlot "install"
             (append
              (and no-deps '("--no-deps"))
+             (and no-dev '("--no-dev"))
              (and cache `("--cache" ,(uiop:native-namestring cache)))
              (and jobs `("--jobs" ,jobs)))))
 

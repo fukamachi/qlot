@@ -16,7 +16,12 @@
                 #:with-secure-installer)
   (:import-from #:qlot/parser
                 #:parse-qlfile)
+  (:import-from #:qlot/utils/distify
+                #:directory-system-entries)
+  (:import-from #:qlot/utils/qlot
+                #:omitted-development-entries)
   (:import-from #:qlot/source
+                #:source-project-name
                 #:source-local
                 #:source-local-absolute-path)
   (:import-from #:qlot/cache
@@ -126,11 +131,16 @@ under a (:feature ...) form in its .asd. Their releases are installed if needed.
 
 (defun local-project-paths (project-root)
   "Return absolute directory pathnames for local projects declared in the qlfile."
-  (let ((qlfile (merge-pathnames #P"qlfile" project-root)))
+  (let ((qlfile (merge-pathnames #P"qlfile" project-root))
+        (omitted (omitted-development-entries (local-quicklisp-home project-root))))
     (when (uiop:file-exists-p qlfile)
       (loop for source in (parse-qlfile qlfile)
             when (typep source 'source-local)
-              collect (source-local-absolute-path source project-root)))))
+              if (member (source-project-name source) omitted :test #'equal)
+                collect (source-local-absolute-path source project-root) into omitted-paths
+              else
+                collect (source-local-absolute-path source project-root) into kept-paths
+            finally (return (values kept-paths omitted-paths))))))
 
 (defun local-project-link-name (path)
   "Return where the local project at PATH is linked, relative to the bundle directory."
@@ -181,7 +191,7 @@ A link at the place of a local project's link doesn't count."
       (remove-if-not #'existsp
                      (append fixed (remove "local-projects/asdf" links :test #'string=))))))
 
-(defun check-bundle-directory (directory local-project-paths)
+(defun check-bundle-directory (directory local-project-paths &optional omitted-paths)
   "Signal an error if bundling into DIRECTORY would lose files that are not of a bundle.
 Return T if DIRECTORY holds an earlier bundle."
   (flet ((refuse (reason names)
@@ -194,7 +204,8 @@ Return T if DIRECTORY holds an earlier bundle."
          (when names
            (refuse "it is not an earlier bundle and these would be replaced" names)))
        nil)
-      ((holds-local-project-p (merge-pathnames #P"software/" directory) local-project-paths)
+      ((holds-local-project-p (merge-pathnames #P"software/" directory)
+                             (append local-project-paths omitted-paths))
        (refuse "a local project of the qlfile is in a directory that would be replaced"
                '("software/")))
       (t t))))
@@ -220,21 +231,40 @@ Non-existent paths are skipped. A local project that is already there is left as
           (create-symlink (uiop:native-namestring path)
                           (uiop:native-namestring link)))))))
 
-(defun write-project-bundle (project-root bundle-directory local-project-paths &key exclude)
+(defun remove-omitted-local-project-links (omitted-paths kept-paths bundle-directory)
+  (let ((kept-names (mapcar #'local-project-link-name kept-paths)))
+    (dolist (path omitted-paths)
+      (let* ((name (local-project-link-name path))
+             (link (merge-pathnames name bundle-directory)))
+        (when (and (not (member name kept-names :test #'equal))
+                   (symlink-p link)
+                   (or (not (probe-file link))
+                       (let ((target (uiop:directory-exists-p path)))
+                         (and target
+                              (equal target (uiop:directory-exists-p link))))))
+          (remove-path link))))))
+
+(defun write-project-bundle (project-root bundle-directory local-project-paths omitted-paths &key exclude)
   (let ((quicklisp-home (local-quicklisp-home project-root)))
     (unless (find-package '#:ql)
       (load (merge-pathnames #P"setup.lisp" quicklisp-home)))
     (load-release-cache-method)
 
     (with-quicklisp-home quicklisp-home
-      (let* ((dependencies (with-package-functions #:ql-dist (find-system)
+      (let* ((local-system-names
+               (when (omitted-development-entries quicklisp-home)
+                 (loop for path in local-project-paths
+                       append (mapcar #'third (directory-system-entries path)))))
+             (dependencies (with-package-functions #:ql-dist (find-system)
                              (mapcar #'find-system
                                      (project-dependencies-in-child-process project-root quicklisp-home
                                                                             :exclude exclude
                                                                             :ignore-directories
                                                                             (list bundle-directory)
                                                                             :local-project-paths
-                                                                            local-project-paths))))
+                                                                            local-project-paths
+                                                                            :local-system-names
+                                                                            local-system-names))))
              (dep-releases (with-package-functions #:ql-dist (release name)
                              (delete-duplicates
                               (mapcar #'release dependencies)
@@ -274,9 +304,11 @@ Non-existent paths are skipped. A local project that is already there is left as
                                                               name)
                                                      (push name omitted)))
                                            (invoke-restart (find-restart (uiop:intern* '#:omit '#:ql-bundle) e))))))))
-                    (bundle-systems dependency-names
-                                    :to bundle-directory
-                                    :overwrite t)))))))
+                    (let ((ignored (uiop:find-symbol* '#:*ignored-systems* '#:ql-bundle)))
+                      (progv (list ignored) (list (append local-system-names (symbol-value ignored)))
+                        (bundle-systems dependency-names
+                                        :to bundle-directory
+                                        :overwrite t)))))))))
         ;; Delete bundle-info.sexp.
         (let ((bundle-info.sexp (merge-pathnames #P"bundle-info.sexp" bundle-directory)))
           (when (uiop:file-exists-p bundle-info.sexp)
@@ -284,11 +316,12 @@ Non-existent paths are skipped. A local project that is already there is left as
         ;; Rename bundle.lisp -> setup.lisp.
         (rename-file (merge-pathnames #P"bundle.lisp" bundle-directory)
                      (merge-pathnames #P"setup.lisp" bundle-directory))
+        (remove-omitted-local-project-links omitted-paths local-project-paths bundle-directory)
         ;; Copy local-projects/asdf, but not into a local project that is there or linked there.
         (let ((asdf-directory (merge-pathnames #P"local-projects/asdf/" quicklisp-home))
               (target (merge-pathnames #P"local-projects/asdf/" bundle-directory)))
           (when (and (uiop:directory-exists-p asdf-directory)
-                     (not (holds-local-project-p target local-project-paths)))
+                     (not (holds-local-project-p target (append local-project-paths omitted-paths))))
             (uiop:symbol-call '#:ql-bundle '#:copy-directory-tree
                               asdf-directory
                               target)))
@@ -304,30 +337,31 @@ Non-existent paths are skipped. A local project that is already there is left as
 (defun %bundle-project (project-root &key exclude output)
   (assert (uiop:absolute-pathname-p project-root))
 
-  (let ((bundle-directory (uiop:ensure-directory-pathname
-                           (merge-pathnames (or output *default-bundle-directory-name*)
-                                            project-root)))
-        (local-project-paths (local-project-paths project-root)))
-    ;; The installation can write to the bundle directory, too
-    (check-bundle-directory bundle-directory local-project-paths)
+  (multiple-value-bind (local-project-paths omitted-paths)
+      (local-project-paths project-root)
+    (let ((bundle-directory (uiop:ensure-directory-pathname
+                             (merge-pathnames (or output *default-bundle-directory-name*)
+                                              project-root))))
+      ;; The installation can write to the bundle directory, too
+      (check-bundle-directory bundle-directory local-project-paths omitted-paths)
 
-    (handler-case
-        (check-local-quicklisp project-root)
-      (qlot-directory-not-found ()
-        (ensure-package-loaded :qlot/install)
-        (uiop:symbol-call '#:qlot/install '#:install-project
-                          project-root
-                          :install-deps nil)))
+      (handler-case
+          (check-local-quicklisp project-root)
+        (qlot-directory-not-found ()
+          (ensure-package-loaded :qlot/install)
+          (uiop:symbol-call '#:qlot/install '#:install-project
+                            project-root
+                            :install-deps nil)))
 
-    (let ((earlier-bundle-p (check-bundle-directory bundle-directory local-project-paths))
-          (done nil))
-      (unwind-protect
-           (multiple-value-prog1
-               (write-project-bundle project-root bundle-directory local-project-paths
-                                     :exclude exclude)
-             (setf done t))
-        (unless (or done earlier-bundle-p)
-          (remove-partial-bundle bundle-directory local-project-paths))))))
+      (let ((earlier-bundle-p (check-bundle-directory bundle-directory local-project-paths omitted-paths))
+            (done nil))
+        (unwind-protect
+             (multiple-value-prog1
+                 (write-project-bundle project-root bundle-directory local-project-paths omitted-paths
+                                       :exclude exclude)
+               (setf done t))
+          (unless (or done earlier-bundle-p)
+            (remove-partial-bundle bundle-directory local-project-paths)))))))
 
 (defun bundle-project (object &key exclude output)
   (etypecase object

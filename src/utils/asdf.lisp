@@ -3,6 +3,8 @@
   (:import-from #:qlot/utils
                 #:starts-with
                 #:with-package-functions)
+  (:import-from #:qlot/errors
+                #:qlot-simple-error)
   (:import-from #:qlot/logger
                 #:*debug*
                 #:warn-message)
@@ -88,6 +90,8 @@
       (collect-asd-files-in-directory directory)
       #'string<
       :key #'uiop:native-namestring)))
+
+(defvar *strict-asd-reading* nil)
 
 (defvar *registry*)
 (defvar *package-system*)
@@ -243,6 +247,10 @@ and only under (:feature ...) forms. FILE is read, not loaded."
                  (read-asd-file ,system-file
                                 :eval-form ,eval-form))
              (error (c)
+               (when *strict-asd-reading*
+                 (error 'qlot-simple-error
+                        :format-control "Could not read ~A, which must be read because of --no-dev: ~A"
+                        :format-arguments (list ,system-file c)))
                (warn-message "Failed to calculate dependencies for '~A' due to an error while loading it."
                              (file-namestring ,system-file))
                (when *debug*

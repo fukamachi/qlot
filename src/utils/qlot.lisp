@@ -15,7 +15,9 @@
                 #:warn-message)
   (:export #:dump-source-registry-conf
            #:dump-qlfile-lock
-           #:write-qlfile-lock))
+           #:write-qlfile-lock
+           #:omitted-development-entries
+           #:write-omitted-development-entries))
 (in-package #:qlot/utils/qlot)
 
 (defvar *source-registry-exclusions*
@@ -96,3 +98,16 @@ If QLFILE is in sections, the entries already in the lock keep their order."
                                (sectioned-qlfile-p qlfile))
                           (in-locked-order sources (locked-entries file))
                           sources))))
+
+(defun omitted-development-entries (qlhome)
+  (let ((file (merge-pathnames "no-dev.sexp" qlhome)))
+    (when (uiop:file-exists-p file)
+      (uiop:with-safe-io-syntax ()
+        (uiop:read-file-form file)))))
+
+(defun write-omitted-development-entries (qlhome names)
+  (let ((file (merge-pathnames "no-dev.sexp" qlhome)))
+    (cond
+      (names
+       (replace-file-content file (format nil "~S~%" names)))
+      (t (uiop:delete-file-if-exists file)))))

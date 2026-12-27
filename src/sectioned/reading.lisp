@@ -502,15 +502,16 @@ Return the reader and the (section position source end) lists of the entries."
 
 (defun read-sectioned-qlfile (file)
   "Return the sources of FILE: the dists (Quicklisp first), the development dependencies, then the overrides.
-The later source wins on install."
+The later source wins on install. Return the development dependencies separately as a second value."
   (let ((items (nth-value 1 (read-items file (read-file-content file)))))
     (flet ((sources-of (section)
              (loop for (item-section nil source) in items
                    when (eq item-section section)
                    collect source)))
-      (append (stable-sort (sources-of :dists)
-                           (lambda (a b)
-                             (and (quicklisp-source-p a)
-                                  (not (quicklisp-source-p b)))))
-              (sources-of :dev-dependencies)
-              (sources-of :overrides)))))
+      (values (append (stable-sort (sources-of :dists)
+                                   (lambda (a b)
+                                     (and (quicklisp-source-p a)
+                                          (not (quicklisp-source-p b)))))
+                      (sources-of :dev-dependencies)
+                      (sources-of :overrides))
+              (sources-of :dev-dependencies)))))

@@ -25,7 +25,8 @@
   (:import-from #:qlot/utils/ql
                 #:with-quicklisp-home)
   (:import-from #:qlot/utils/qlot
-                #:dump-source-registry-conf)
+                #:dump-source-registry-conf
+                #:omitted-development-entries)
   (:import-from #:qlot/utils/project
                 #:check-local-quicklisp
                 #:*qlot-directory*
@@ -77,6 +78,11 @@
 
     (unless (find-package '#:ql)
       (load (merge-pathnames #P"setup.lisp" qlhome)))
+
+    (let ((omitted (omitted-development-entries qlhome)))
+      (setf sources (remove-if (lambda (source)
+                                 (member (source-project-name source) omitted :test #'equal))
+                               sources)))
 
     ;; Check if all dists are installed and up-to-date
     (let ((source-registry-up-to-date
