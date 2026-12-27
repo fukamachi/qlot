@@ -120,6 +120,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ros -e '(sb-ext:disable-debugger)' -s rove -s qlot-tests -e '(unless (rove:run :qlot-tests) (uiop:quit 1))'
+      - name: Run shell tests with Git for Windows
+        run: |
+          export PATH="/c/Program Files/Git/cmd:$PATH"
+          ros -e '(sb-ext:disable-debugger)' -s rove -s qlot-tests/shell -e '(unless (rove:run :qlot-tests/shell) (uiop:quit 1))'
 
   test-exec:
     name: qlot exec - ${{ matrix.lisp }} on ${{ matrix.os }}
