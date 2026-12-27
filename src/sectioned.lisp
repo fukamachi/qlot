@@ -227,8 +227,11 @@ ANCHOR is the end of the entry before it, or of the section's name."
                              pos
                              (format nil "~{~A~}" parens)
                              (and indented (indentation content start))))
-          ;; Something else is on the line: only the entry goes.
           ((or previous-on-line-p
+               (and (not parens)
+                    (or block-before-close
+                        (and indented (not (indentation content start))))
+                    (char= (char content (skip-blank content end)) #\)))
                (and (< pos (length content))
                     (not (member (char content pos) '(#\; #\Newline)))))
            (if (indentation content start)

@@ -843,7 +843,11 @@ Return the new bytes of it and whether the command failed."
                  (sectioned "(:overrides" "  (\"a\")) ; first" "  #| keep |#"))
   (check-removed (sectioned "(:overrides" "  (\"a\") ; first" "  (\"b\") #| keep |#)")
                  '("b")
-                 (sectioned "(:overrides" "  (\"a\") ; first" "   #| keep |#)")))
+                 (sectioned "(:overrides" "  (\"a\") ; first" "   #| keep |#)"))
+  (dolist (line '("  #| keep |# (\"b\")" "  (\"b\") #| keep |#"))
+    (check-removed (sectioned "(:overrides" "  (\"a\")" line ")")
+                   '("b")
+                   (sectioned "(:overrides" "  (\"a\")" "  #| keep |#" ")"))))
 
 (deftest remove-dists
   (with-distinfo
@@ -1063,9 +1067,8 @@ Return the new text of qlfile, whether the command failed, the warnings and the 
         (with-open-file (out file :direction :output :external-format :iso-8859-1)
           (write-string content out))
         (let ((before (read-bytes file)))
-          (ok (handler-case
-                  (progn (run-in tmp #'qlot/cli::qlot-command-migrate) nil)
-                (qlot-error (e) (search "already written in sections" (princ-to-string e)))))
+          (ok (signals (run-in tmp #'qlot/cli::qlot-command-migrate)
+                       'qlot/errors:qlot-simple-error))
           (ok (equalp before (read-bytes file))))))))
 
 (deftest migrate-fails
