@@ -100,11 +100,14 @@
                        file lineno line error)))))
 
 (define-condition missing-projects (qlot-error)
-  ((projects :initarg :projects))
+  ((projects :initarg :projects)
+   (installed-no-dev :initarg :installed-no-dev :initform nil))
   (:report (lambda (condition stream)
-             (with-slots (projects) condition
+             (with-slots (projects installed-no-dev) condition
                (format stream "The following libraries are missing:~%~{ * ~A~^~%~}"
-                       projects)))))
+                       projects)
+               (when installed-no-dev
+                 (format stream "~%This project was installed with --no-dev."))))))
 
 (define-condition unnecessary-projects (qlot-error)
   ((projects :initarg :projects))

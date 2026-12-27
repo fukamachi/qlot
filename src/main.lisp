@@ -194,8 +194,8 @@ restored globally, so that new threads and child processes see those of the call
 (defun migrate ()
   (run-qlot "migrate" nil))
 
-(defun check ()
-  (run-qlot "check" nil))
+(defun check (&key no-dev)
+  (run-qlot "check" (and no-dev '("--no-dev"))))
 
 (defun outdated (&optional name-or-names)
   (check-type name-or-names (or null project-name project-name-list))

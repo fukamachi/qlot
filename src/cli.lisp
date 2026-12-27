@@ -31,7 +31,8 @@
   (:import-from #:qlot/utils/project
                 #:*default-qlfile*
                 #:find-project-root
-                #:check-local-quicklisp)
+                #:check-local-quicklisp
+                #:local-quicklisp-home)
   (:import-from #:qlot/utils
                 #:split-with
                 #:ensure-cons
@@ -465,6 +466,14 @@ OPTIONS:
           (unless (uiop:file-exists-p qlfile.lock)
             (message "Run 'qlot2 install' to set up the project-local Quicklisp.")))))))
 
+(defun repair-install-command ()
+  (ensure-package-loaded :qlot/utils/qlot)
+  (if (uiop:symbol-call :qlot/utils/qlot :omitted-development-entries
+                        (local-quicklisp-home (or (find-project-root)
+                                                  *default-pathname-defaults*)))
+      "qlot2 install --no-dev"
+      "qlot2 install"))
+
 (defun qlot-command-exec (argv)
   (flet ((print-exec-usage ()
            (format *error-output* "~&qlot2 exec - Invoke the following shell-command with the project-local Quicklisp
@@ -513,9 +522,10 @@ NOTE:
     (ensure-package-loaded :qlot/check)
     (handler-case
         (uiop:symbol-call '#:qlot/check '#:check-project *default-pathname-defaults*
-                          :quiet t)
+                          :quiet t :trust-omissions t)
       ((or missing-projects unnecessary-projects qlfile-not-found qlfile-lock-not-found) ()
-        (exec-warn "Some installed libraries are different from specified versions.~%Run 'qlot2 install' to fix this problem.")))
+        (exec-warn "Some installed libraries are different from specified versions.~%Run '~A' to fix this problem."
+                   (repair-install-command))))
 
     (use-local-quicklisp)
 
@@ -745,23 +755,30 @@ DESCRIPTION:
            (format *error-output* "~&qlot2 check - Verify if dependencies are installed.
 
 SYNOPSIS:
-    qlot2 check
+    qlot2 check [--no-dev]
+
+    --no-dev
+        Read the project's .asd files again and check needed libraries.
+        After install --no-dev, check without this option reports omitted tools.
+        exec uses the recorded omissions without reading the .asd files.
 ")
            (uiop:quit -1)))
+    (let (no-dev)
+      (do-options (option argv)
+        ("--help"
+         (print-check-usage))
+        ("--debug"
+         (qlot-option-debug))
+        ("--no-dev"
+         (setf no-dev t))
+        (otherwise
+         (error-message "qlot2: extra arguments for 'qlot2 check'")
+         (warn-message "Run 'qlot2 check --help' to see the usage.")
+         (uiop:quit -1)))
 
-    ;; Parse options
-    (do-options (option argv)
-      ("--help"
-       (print-check-usage))
-      ("--debug"
-       (qlot-option-debug))
-      (otherwise
-       (error-message "qlot2: extra arguments for 'qlot2 check'")
-       (warn-message "Run 'qlot2 check --help' to see the usage.")
-       (uiop:quit -1))))
-
-  (ensure-package-loaded :qlot/check)
-  (uiop:symbol-call '#:qlot/check '#:check-project *default-pathname-defaults*))
+      (ensure-package-loaded :qlot/check)
+      (uiop:symbol-call '#:qlot/check '#:check-project *default-pathname-defaults*
+                        :no-dev no-dev))))
 
 (defun qlot-command-outdated (argv)
   (flet ((print-outdated-usage ()
@@ -942,12 +959,14 @@ OPTIONS:
              qlot/errors:qlot-directory-not-found
              qlot/errors:qlot-directory-invalid) (e)
           (error-message (princ-to-string e))
-          (warn-message "Run 'qlot2 install' to set up the project-local Quicklisp.")
+          (warn-message "Run '~A' to set up the project-local Quicklisp."
+                        (repair-install-command))
           (quit-command -1))
         ((or qlot/errors:missing-projects
              qlot/errors:unnecessary-projects) (e)
           (message "~A" (color-text :red (princ-to-string e)))
-          (message (color-text :yellow "Make it up-to-date with `qlot2 install`."))
+          (message (color-text :yellow (format nil "Make it up-to-date with `~A`."
+                                             (repair-install-command))))
           (quit-command 1))
         (qlot/errors:outdated-projects ()
           (quit-command 1))

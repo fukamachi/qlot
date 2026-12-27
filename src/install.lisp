@@ -397,7 +397,7 @@ Should be called after Quicklisp is loaded."
                              (local-quicklisp-home project-root)))
          (quicklisp-loaded-p (find-package '#:ql)))
 
-    (multiple-value-bind (sources omitted dependency-names)
+    (multiple-value-bind (sources omitted dist-systems)
         (when (and no-dev (sectioned-qlfile-p qlfile))
           (with-tmp-directory (staging)
             (unless (find-package '#:ql)
@@ -424,7 +424,7 @@ Should be called after Quicklisp is loaded."
                                   :concurrency concurrency)
           (when install-deps
             (apply #'install-dependencies project-root quicklisp-home :concurrency concurrency
-                   (when sources (list :dependency-names dependency-names)))))))
+                   (when sources (list :dependency-names (mapcar #'cdr dist-systems))))))))
 
     (message "Successfully installed.")))
 
