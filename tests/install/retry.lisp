@@ -1,9 +1,7 @@
 (defpackage #:qlot-tests/install/retry
   (:use #:cl #:rove)
   (:import-from #:qlot-tests/archive-md5)
-  (:import-from #:qlot-tests/cli)
-  (:import-from #:qlot/source)
-  (:import-from #:qlot/install))
+  (:import-from #:qlot-tests/cli))
 (in-package #:qlot-tests/install/retry)
 
 #+(and sbcl (not win32))
@@ -11,7 +9,8 @@
 
 #+(and sbcl (not win32))
 (defun retry-while-replacing-dist (project)
-  (let* ((install-source (fdefinition 'qlot/install::install-source))
+  (let* ((install-symbol (uiop:find-symbol* :install-dist :ql-dist))
+         (install-dist (fdefinition install-symbol))
          (uninstall-symbol (uiop:find-symbol* :uninstall :ql-dist))
          (uninstall (fdefinition uninstall-symbol))
          (read-symbol (uiop:find-symbol* :make-dist-from-file :ql-dist))
@@ -21,10 +20,10 @@
          (removed (sb-thread:make-semaphore)))
     (unwind-protect
          (progn
-           (setf (fdefinition 'qlot/install::install-source)
-                 (lambda (source)
-                   (let ((*installing-demo* (equal "demo" (qlot/source:source-project-name source))))
-                     (funcall install-source source)))
+           (setf (fdefinition install-symbol)
+                 (lambda (url &rest args)
+                   (let ((*installing-demo* (equal "qlot://localhost/demo.txt" url)))
+                     (apply install-dist url args)))
                  (fdefinition read-symbol)
                  (lambda (file &rest args)
                    (when (and *installing-demo* (uiop:pathname-equal file quicklisp-info))
@@ -41,7 +40,7 @@
                         (sb-thread:signal-semaphore removed)))
                      (t (funcall uninstall dist)))))
            (qlot-tests/cli::run-cli project "install" "--no-deps"))
-      (setf (fdefinition 'qlot/install::install-source) install-source
+      (setf (fdefinition install-symbol) install-dist
             (fdefinition read-symbol) read-dist
             (fdefinition uninstall-symbol) uninstall))))
 
