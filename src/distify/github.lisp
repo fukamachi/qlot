@@ -27,6 +27,7 @@
                 #:github-ratelimit-error)
   (:import-from #:yason)
   (:import-from #:local-time)
+  (:import-from #:quri)
   (:export #:distify-github))
 (in-package #:qlot/distify/github)
 
@@ -109,19 +110,26 @@
               (when cred
                 `(:basic-auth ,cred)))))))
 
+(defun encode-ref-name (name)
+  "Percent-encode each part of a tag or branch NAME for a GitHub API URL, keeping the slashes."
+  (format nil "~{~A~^/~}"
+          (mapcar #'quri:url-encode (split-with #\/ name))))
+
 (defun retrieve-source-git-ref-from-github (source)
   (let ((repos (source-github-repos source)))
     (labels ((get-tag-ref (name)
                (let ((tag-info (retrieve-from-github repos
-                                                     (format nil "/git/refs/tags/~A" name)
+                                                     (format nil "/git/refs/tags/~A"
+                                                             (encode-ref-name name))
                                                      :ref-kind "tag" :ref-name name)))
                  (when (listp tag-info)
                    (github-ref-not-found repos "tag" name))
                  (values (gethash "sha" (gethash "object" tag-info)))))
              (get-branch-ref (name)
                (let ((branch-info
-                       (retrieve-from-github repos (format nil "/branches/~A" name)
-                                                   :ref-kind "branch" :ref-name name)))
+                       (retrieve-from-github repos
+                                             (format nil "/branches/~A" (encode-ref-name name))
+                                             :ref-kind "branch" :ref-name name)))
                  (values
                   (reduce #'gethash '("sha" "commit")
                           :initial-value branch-info

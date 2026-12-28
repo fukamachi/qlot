@@ -161,6 +161,34 @@
       (ok (equal (source-github-ref source) "tag-sha"))
       (ok (null (source-published-at source))))))
 
+(deftest ref-name-is-percent-encoded
+  (let ((o-acute (string (code-char #xF3))))
+    (dolist (example
+             `((:tag ,(format nil "agnes/asunci~An" o-acute) "/git/refs/tags/agnes/asunci%C3%B3n")
+               (:tag "q&a" "/git/refs/tags/q%26a")
+               (:tag "release#1" "/git/refs/tags/release%231")
+               (:tag "50%" "/git/refs/tags/50%25")
+               (:tag "v1" "/git/refs/tags/v1")
+               (:branch ,(format nil "feature/~A" o-acute) "/branches/feature/%C3%B3")
+               (:branch "main" "/branches/main")))
+      (destructuring-bind (kind name expected-action) example
+        (testing (format nil "~(~A~) ~S" kind name)
+          (with-tmp-directory (destination)
+            (let ((source (apply #'make-source :github *repository* (list kind name)))
+                  (urls nil))
+              (with-http-stubs
+                  ((lambda (url &rest args)
+                     (declare (ignore args))
+                     (push url urls)
+                     (make-string-input-stream
+                      (ecase kind
+                        (:tag "{\"object\":{\"sha\":\"tag-sha\"}}")
+                        (:branch "{\"commit\":{\"sha\":\"branch-sha\",\"commit\":{\"committer\":{\"date\":\"2025-01-01T03:04:05Z\"}}}}")))))
+                (distify-github source destination :distinfo-only t))
+              (ok (equal urls
+                         (list (format nil "https://api.github.com/repos/~A~A"
+                                       *repository* expected-action)))))))))))
+
 (deftest unauthorized
   (let* ((token "test-secret-token")
          (stub (failing-request 401 :body (format nil "{\"message\":\"~A\"}" token)))
